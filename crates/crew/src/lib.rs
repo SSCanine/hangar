@@ -416,15 +416,37 @@ impl Crew {
             let remote = remote.clone();
             let conn = conn.clone();
             tokio::spawn(async move {
-                let (reply, blob) = match wire::read_frame::<Request>(&mut recv).await {
-                    Ok((req, blob)) => match c.handle(&remote, &conn, req, blob).await {
-                        Ok(r) => r,
-                        Err(e) => (json!({"ok": false, "error": e.to_string()}), Vec::new()),
+                let fail = |e: anyhow::Error| (json!({"ok": false, "error": e.to_string()}), Vec::new());
+                let (reply, blob) = match wire::read_head::<Request>(&mut recv).await {
+                    Ok((req, n)) => match c.admit(&remote, &req, n) {
+                        // Only a confirmed peer's proposal gets its attachment read.
+                        Ok(()) => match wire::read_blob(&mut recv, n).await {
+                            Ok(blob) => c.handle(&remote, &conn, req, blob).await.unwrap_or_else(fail),
+                            Err(e) => fail(e),
+                        },
+                        Err(e) => fail(e),
                     },
-                    Err(e) => (json!({"ok": false, "error": e.to_string()}), Vec::new()),
+                    Err(e) => fail(e),
                 };
                 let _ = wire::write_frame(&mut send, &reply, &blob).await;
             });
+        }
+    }
+
+    /// Whether a request may go on to be read in full: anything but a hello needs a confirmed
+    /// peer, and only a proposal may carry an attachment.
+    fn admit(&self, remote: &str, req: &Request, attachment: u64) -> Result<()> {
+        let carries = matches!(req, Request::RepoPropose { .. });
+        if attachment > 0 && !carries {
+            bail!("unexpected attachment");
+        }
+        if matches!(req, Request::Hello { .. }) {
+            return Ok(());
+        }
+        match self.peer(remote) {
+            None => bail!("not paired"),
+            Some(p) if !p.confirmed => bail!("{} hasn't confirmed the security code yet", self.lock().name),
+            Some(_) => Ok(()),
         }
     }
 

@@ -57,6 +57,13 @@ pub async fn write_frame<T: Serialize>(send: &mut SendStream, head: &T, blob: &[
 
 /// Reads one frame.
 pub async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<(T, Vec<u8>)> {
+    let (head, n) = read_head(recv).await?;
+    Ok((head, read_blob(recv, n).await?))
+}
+
+/// Reads a frame's JSON header and the attachment's announced length, leaving the attachment
+/// unread, so the sender can be checked before any of it is taken in.
+pub async fn read_head<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<(T, u64)> {
     let mut n4 = [0u8; 4];
     recv.read_exact(&mut n4).await.context("reading a message")?;
     let n = u32::from_be_bytes(n4) as usize;
@@ -71,11 +78,22 @@ pub async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<(T
     if m > MAX_BLOB {
         bail!("attachment too large");
     }
-    let mut blob = vec![0u8; m as usize];
-    if m > 0 {
-        recv.read_exact(&mut blob).await.context("reading an attachment")?;
+    Ok((serde_json::from_slice(&json).context("unreadable message")?, m))
+}
+
+/// Reads an attachment of `n` bytes, growing the buffer only as data actually arrives.
+pub async fn read_blob(recv: &mut RecvStream, n: u64) -> Result<Vec<u8>> {
+    if n > MAX_BLOB {
+        bail!("attachment too large");
     }
-    Ok((serde_json::from_slice(&json).context("unreadable message")?, blob))
+    let mut blob = Vec::with_capacity((n as usize).min(1 << 20));
+    let mut chunk = vec![0u8; 64 * 1024];
+    while (blob.len() as u64) < n {
+        let want = ((n - blob.len() as u64) as usize).min(chunk.len());
+        recv.read_exact(&mut chunk[..want]).await.context("reading an attachment")?;
+        blob.extend_from_slice(&chunk[..want]);
+    }
+    Ok(blob)
 }
 
 #[cfg(test)]
