@@ -48,7 +48,7 @@ pub fn find_transcript(session_id: &str, cwd: &str) -> Option<PathBuf> {
 pub struct Message {
     pub role: &'static str,
     pub text: String,
-    at: String,
+    pub at: String,
 }
 
 #[derive(Serialize)]

@@ -144,6 +144,7 @@ export type View =
   | { type: "projects" }
   | { type: "system" }
   | { type: "chats" }
+  | { type: "crew" }
   | { type: "settings" };
 
 /** One line of a Claude Code transcript: what you typed, Claude's reply, or a tool it ran. */

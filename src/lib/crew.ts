@@ -1,0 +1,196 @@
+// Crew: the Rust commands behind the Crew page, typed. Outside Tauri a small mock answers so the
+// page can be previewed in a browser.
+import { invoke } from "@tauri-apps/api/core";
+import { inTauri } from "./api";
+
+export interface CrewStatus {
+  enabled: boolean;
+  running: boolean;
+  id?: string;
+  name?: string;
+  app?: string;
+  online?: boolean;
+  /** Open invites: when each stops working (ms). */
+  invites?: number[];
+}
+
+export interface CrewPeer {
+  id: string;
+  name: string;
+  app: string;
+  code: string;
+  confirmed: boolean;
+  invited_me: boolean;
+  added: number;
+  last_seen: number;
+}
+
+export interface ChatRef {
+  id: string;
+  session_id: string;
+  cwd: string;
+  name: string;
+}
+
+export type Rule = "all" | "any";
+
+export interface CrewShare {
+  id: string;
+  kind: "chat" | "repo";
+  title: string;
+  members: { peer: string; name: string; auto: boolean }[];
+  chat: ChatRef | null;
+  branch: string | null;
+  rule: Rule | null;
+  path: string | null;
+  from: number;
+  created: number;
+  waiting: number;
+}
+
+export type SuggestionState = "waiting" | "sent" | "rejected" | "failed";
+
+export interface CrewSuggestion {
+  id: string;
+  share: string;
+  share_title: string;
+  peer: string;
+  peer_name: string;
+  text: string;
+  at: number;
+  state: SuggestionState;
+  note: string;
+}
+
+export type ProposalState = "open" | "approved" | "merged" | "rejected" | "conflict" | "closed";
+
+export interface CrewProposal {
+  id: string;
+  share: string;
+  share_title: string;
+  /** "you", "me" (the owner) or a peer id. */
+  from: string;
+  from_name: string;
+  title: string;
+  branch: string;
+  head: string;
+  state: ProposalState;
+  note: string;
+  approvals: string[];
+  rejections: string[];
+  waiting_on: string[];
+  my_vote: "approve" | "reject" | "";
+  can_vote: boolean;
+  at: number;
+  commits: string[];
+  stat: string;
+}
+
+export interface RepoClone {
+  peer: string;
+  share: string;
+  title: string;
+  path: string;
+  branch: string;
+}
+
+/** What a peer shares with me. */
+export interface RemoteShare {
+  id: string;
+  kind: "chat" | "repo";
+  title: string;
+  auto: boolean;
+  branch: string | null;
+  rule: Rule | null;
+  members: string[];
+}
+
+export interface RemoteChat {
+  title: string;
+  total: number;
+  start: number;
+  lines: { role: string; text: string; at: string }[];
+  mine: { id: string; text: string; at: number; state: SuggestionState; note: string }[];
+  /** My messages go straight to Claude. */
+  auto: boolean;
+}
+
+const now = Date.now();
+const mockPeers: CrewPeer[] = [
+  { id: "a1", name: "Riley", app: "Hangar 0.1.0", code: "4821 0937 5512 8830", confirmed: true, invited_me: false, added: now - 864e5, last_seen: now - 6e4 },
+  { id: "b2", name: "Sam", app: "Hangar 0.1.0", code: "1940 2277 6031 4415", confirmed: false, invited_me: true, added: now, last_seen: now },
+];
+const mock: Record<string, unknown> = {
+  crew_status: { enabled: true, running: true, id: "me", name: "You", app: "Hangar 0.1.0", online: true, invites: [] },
+  crew_peers: mockPeers,
+  crew_shares: [
+    { id: "s1", kind: "chat", title: "Website redesign", members: [{ peer: "a1", name: "Riley", auto: false }], chat: { id: "c", session_id: "s", cwd: "", name: "Website redesign" }, branch: null, rule: null, path: null, from: 0, created: now, waiting: 1 },
+    { id: "s2", kind: "repo", title: "game-jam", members: [{ peer: "a1", name: "Riley", auto: false }], chat: null, branch: "main", rule: "all", path: "C:\\code\\game-jam", from: 0, created: now - 1e6, waiting: 0 },
+  ],
+  crew_suggestions: [
+    { id: "g1", share: "s1", share_title: "Website redesign", peer: "a1", peer_name: "Riley", text: "Can you make the header sticky on mobile too?", at: now - 12e4, state: "waiting", note: "Waiting for approval" },
+  ],
+  crew_proposals: [
+    { id: "p1", share: "s2", share_title: "game-jam", from: "a1", from_name: "Riley", title: "Add the jump sound", branch: "riley/jump", head: "abc", state: "open", note: "", approvals: ["Riley"], rejections: [], waiting_on: ["You"], my_vote: "", can_vote: true, at: now - 3e5, commits: ["abc1234 Add jump.wav and play it on jump"], stat: "2 files changed, 14 insertions(+)" },
+  ],
+  crew_clones: [],
+  crew_remote_shares: { ok: true, owner: "Riley", shares: [{ id: "r1", kind: "chat", title: "Shader experiments", auto: false, branch: null, rule: null, members: ["You"] }, { id: "r2", kind: "repo", title: "dotfiles", auto: false, branch: "main", rule: "any", members: ["You"] }] },
+  crew_remote_chat: { ok: true, title: "Shader experiments", total: 2, start: 0, lines: [{ role: "user", text: "Make the water shimmer", at: "" }, { role: "assistant", text: "Added a **caustics** pass to `water.frag`.", at: "" }], mine: [], auto: false },
+  crew_invite: "crew1.eyJ2IjoxLCJhZGRyIjp7ImlkIjoiZXhhbXBsZSJ9LCJzZWNyZXQiOiJ4In0",
+  crew_branches: ["main", "my-work"],
+};
+
+function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (inTauri) return invoke<T>(cmd, args);
+  return new Promise((r) => setTimeout(() => r((mock[cmd] ?? null) as T), 120));
+}
+
+export const crew = {
+  status: () => call<CrewStatus>("crew_status"),
+  enable: (on: boolean) => call<CrewStatus>("crew_enable", { on }),
+  setName: (name: string) => call<void>("crew_set_name", { name }),
+  invite: () => call<string>("crew_invite"),
+  cancelInvites: () => call<void>("crew_cancel_invites"),
+  join: (invite: string) => call<CrewPeer>("crew_join", { invite }),
+  peers: () => call<CrewPeer[]>("crew_peers"),
+  confirm: (peer: string, matches: boolean) => call<void>("crew_confirm", { peer, matches }),
+  remove: (peer: string) => call<void>("crew_remove", { peer }),
+
+  shares: () => call<CrewShare[]>("crew_shares"),
+  shareChat: (chat: ChatRef, title: string, peers: string[], history: boolean) => call<string>("crew_share_chat", { chat, title, peers, history }),
+  setMembers: (share: string, peers: string[]) => call<void>("crew_set_members", { share, peers }),
+  setAuto: (share: string, peer: string, auto: boolean) => call<void>("crew_set_auto", { share, peer, auto }),
+  unshare: (share: string) => call<void>("crew_unshare", { share }),
+  suggestions: () => call<CrewSuggestion[]>("crew_suggestions"),
+  decide: (id: string, approve: boolean, text?: string) => call<void>("crew_decide", { id, approve, text: text ?? null }),
+
+  remoteShares: (peer: string) => call<{ owner: string; shares: RemoteShare[] }>("crew_remote_shares", { peer }),
+  remoteChat: (peer: string, share: string, after: number) => call<RemoteChat>("crew_remote_chat", { peer, share, after }),
+  remoteSuggest: (peer: string, share: string, text: string) => call<{ id: string; state: SuggestionState; note?: string }>("crew_remote_suggest", { peer, share, text }),
+
+  shareRepo: (path: string, peers: string[], rule: Rule) => call<string>("crew_share_repo", { path, peers, ruleName: rule }),
+  setRule: (share: string, rule: Rule) => call<void>("crew_set_rule", { share, ruleName: rule }),
+  proposals: (share?: string) => call<CrewProposal[]>("crew_proposals", { share: share ?? null }),
+  proposeLocal: (share: string, branch: string, title: string) => call<string>("crew_propose_local", { share, branch, title }),
+  voteLocal: (id: string, approve: boolean) => call<void>("crew_vote_local", { id, approve }),
+  mergeNow: (id: string) => call<void>("crew_merge_now", { id }),
+
+  clones: () => call<RepoClone[]>("crew_clones"),
+  repoClone: (peer: string, share: string, dest: string) => call<RepoClone>("crew_repo_clone", { peer, share, dest }),
+  repoSync: (peer: string, share: string) => call<{ changed: boolean; note: string }>("crew_repo_sync", { peer, share }),
+  repoPropose: (peer: string, share: string, branch: string, title: string) => call<{ id: string; state: ProposalState }>("crew_repo_propose", { peer, share, branch, title }),
+  remoteProposals: (peer: string, share: string) => call<{ proposals: CrewProposal[] }>("crew_remote_proposals", { peer, share }),
+  remoteProposalFetch: (peer: string, share: string, proposal: string) => call<string>("crew_remote_proposal_fetch", { peer, share, proposal }),
+  remoteVote: (peer: string, share: string, proposal: string, approve: boolean) => call<{ state: ProposalState }>("crew_remote_vote", { peer, share, proposal, approve }),
+  branchOff: (peer: string, share: string) => call<void>("crew_branch_off", { peer, share }),
+  branches: (path: string) => call<string[]>("crew_branches", { path }),
+};
+
+export function ago(ms: number): string {
+  if (!ms) return "never";
+  const s = (Date.now() - ms) / 1000;
+  if (s < 90) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return new Date(ms).toLocaleDateString();
+}

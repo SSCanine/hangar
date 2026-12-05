@@ -1,0 +1,26 @@
+[package]
+name = "hangar-crew"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Crew: pair two desktop apps across the internet with a checked security code, then share chosen Claude chats and git repos"
+
+[lib]
+name = "crew"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+getrandom = "0.3"
+hex = "0.4"
+iroh = "1"
+n0-error = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+
+[dev-dependencies]
+tempfile = "3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

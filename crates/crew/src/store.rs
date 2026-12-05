@@ -1,0 +1,209 @@
+//! Crew's saved state: people paired with, what is shared with whom, waiting messages, proposals
+//! and the repos cloned from others. One JSON file in the app's data folder.
+
+use crate::host::ChatRef;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// Who a proposal or vote comes from when it is this machine's user.
+pub const ME: &str = "me";
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct State {
+    /// The name others see.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub peers: Vec<Peer>,
+    #[serde(default)]
+    pub shares: Vec<Share>,
+    #[serde(default)]
+    pub suggestions: Vec<Suggestion>,
+    #[serde(default)]
+    pub proposals: Vec<Proposal>,
+    #[serde(default)]
+    pub clones: Vec<RepoClone>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Peer {
+    /// Their public key (endpoint id).
+    pub id: String,
+    pub name: String,
+    /// Their app and version, e.g. "Hangar 0.1.0".
+    #[serde(default)]
+    pub app: String,
+    /// The last address we know for them (an iroh EndpointAddr as JSON), when we have one.
+    #[serde(default)]
+    pub addr: Option<serde_json::Value>,
+    /// The security code shown when we paired.
+    pub code: String,
+    /// This machine's user checked the code. Nothing but the pairing hello is answered before this.
+    #[serde(default)]
+    pub confirmed: bool,
+    /// They sent the invite (so we joined them).
+    #[serde(default)]
+    pub invited_me: bool,
+    #[serde(default)]
+    pub added: i64,
+    #[serde(default)]
+    pub last_seen: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareKind {
+    Chat,
+    Repo,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Rule {
+    /// Everyone else in the repo approves.
+    All,
+    /// Any one other person approves.
+    Any,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct RepoShare {
+    /// The repo folder on this machine. Never sent to anyone.
+    pub path: String,
+    /// The shared branch, e.g. "main".
+    pub branch: String,
+    pub rule: Rule,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Member {
+    pub peer: String,
+    /// Chats only: their messages go straight in without waiting for approval.
+    #[serde(default)]
+    pub auto: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Share {
+    pub id: String,
+    pub kind: ShareKind,
+    pub title: String,
+    #[serde(default)]
+    pub chat: Option<ChatRef>,
+    #[serde(default)]
+    pub repo: Option<RepoShare>,
+    /// Chats only: guests see messages from this index on (0 = the whole chat).
+    #[serde(default)]
+    pub from: usize,
+    pub members: Vec<Member>,
+    pub created: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestionState {
+    Waiting,
+    Sent,
+    Rejected,
+    Failed,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Suggestion {
+    pub id: String,
+    pub share: String,
+    pub peer: String,
+    pub text: String,
+    pub at: i64,
+    pub state: SuggestionState,
+    /// Why it is waiting or failed, in words.
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalState {
+    Open,
+    /// Enough approvals; waiting for the owner's folder to be ready to merge.
+    Approved,
+    Merged,
+    Rejected,
+    /// Doesn't merge cleanly: the proposer should get the latest and propose again.
+    Conflict,
+    /// Withdrawn by the proposer.
+    Closed,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Proposal {
+    pub id: String,
+    pub share: String,
+    /// `ME` or a peer id.
+    pub from: String,
+    pub title: String,
+    pub branch: String,
+    /// The commit the work starts from and its tip.
+    pub base: String,
+    pub head: String,
+    pub approvals: Vec<String>,
+    pub rejections: Vec<String>,
+    pub state: ProposalState,
+    #[serde(default)]
+    pub note: String,
+    pub at: i64,
+}
+
+/// A repo someone else shares, cloned onto this machine.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct RepoClone {
+    pub peer: String,
+    pub share: String,
+    pub title: String,
+    pub path: String,
+    pub branch: String,
+}
+
+pub fn file(dir: &Path) -> PathBuf {
+    dir.join("crew.json")
+}
+
+pub fn load(dir: &Path) -> State {
+    std::fs::read_to_string(file(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Writes through a temporary file so a crash never leaves half a file.
+pub fn save(dir: &Path, st: &State) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join("crew.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(st)?)?;
+    std::fs::rename(tmp, file(dir))
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_and_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let mut st = State { name: "A".into(), ..Default::default() };
+        st.peers.push(Peer { id: "k".into(), name: "B".into(), code: "1".into(), ..Default::default() });
+        save(d.path(), &st).unwrap();
+        let back = load(d.path());
+        assert_eq!(back.name, "A");
+        assert_eq!(back.peers[0].name, "B");
+    }
+
+    #[test]
+    fn a_missing_or_broken_file_is_an_empty_state() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(load(d.path()).peers.is_empty());
+        std::fs::write(file(d.path()), "{not json").unwrap();
+        assert!(load(d.path()).peers.is_empty());
+    }
+}

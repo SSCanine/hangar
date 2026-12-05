@@ -1,0 +1,1071 @@
+import clsx from "clsx";
+import {
+  Check,
+  Copy,
+  FolderGit2,
+  FolderOpen,
+  GitBranch,
+  GitMerge,
+  Link2,
+  MessageSquare,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Split,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { open as pickFolder } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
+import { api, errText, inTauri } from "../lib/api";
+import { copyText } from "../lib/clipboard";
+import { mdComponents } from "../lib/markdown";
+import { useStore } from "../lib/store";
+import type { ChatSession } from "../lib/types";
+import {
+  ago,
+  crew,
+  type CrewPeer,
+  type CrewProposal,
+  type CrewShare,
+  type CrewStatus,
+  type CrewSuggestion,
+  type RemoteChat,
+  type RemoteShare,
+  type RepoClone,
+  type Rule,
+} from "../lib/crew";
+
+const btn = "h-8 px-3 rounded-md text-[13.5px] inline-flex items-center gap-1.5 disabled:opacity-40";
+const primary = clsx(btn, "bg-gold text-night font-medium");
+const ghost = clsx(btn, "text-dim hover:text-moon hover:bg-raise");
+const card = "rounded-2xl border border-line bg-panel/50 p-5";
+
+function useRun() {
+  const toast = useStore((s) => s.toast);
+  const [busy, setBusy] = useState<string | null>(null);
+  const run = useCallback(
+    async <T,>(key: string, p: () => Promise<T>, done?: string): Promise<T | undefined> => {
+      setBusy(key);
+      try {
+        const r = await p();
+        if (done) toast(done);
+        return r;
+      } catch (e) {
+        toast(errText(e), "bad");
+      } finally {
+        setBusy(null);
+      }
+    },
+    [toast],
+  );
+  return { busy, run };
+}
+
+function Section({ title, hint, children, actions }: { title: string; hint?: string; children: React.ReactNode; actions?: React.ReactNode }) {
+  return (
+    <section className="mb-7">
+      <div className="flex items-end gap-3 mb-2.5">
+        <div className="flex-1">
+          <h2 className="text-[15px] font-semibold">{title}</h2>
+          {hint && <p className="text-[12.5px] text-faint mt-0.5">{hint}</p>}
+        </div>
+        {actions}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function PeerPicker({ peers, chosen, onChange }: { peers: CrewPeer[]; chosen: string[]; onChange: (v: string[]) => void }) {
+  const ok = peers.filter((p) => p.confirmed);
+  if (!ok.length) return <p className="text-[13px] text-faint">Pair with someone first.</p>;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {ok.map((p) => {
+        const on = chosen.includes(p.id);
+        return (
+          <button
+            key={p.id}
+            onClick={() => onChange(on ? chosen.filter((x) => x !== p.id) : [...chosen, p.id])}
+            className={clsx("h-7 px-2.5 rounded-full border text-[13px] inline-flex items-center gap-1", on ? "border-gold bg-gold/15 text-moon" : "border-line text-dim hover:text-moon")}
+          >
+            {on && <Check size={12} />} {p.name}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ---------------- people ---------------- */
+
+function CodeCheck({ peer, onDone }: { peer: CrewPeer; onDone: () => void }) {
+  const { busy, run } = useRun();
+  const set = useStore((s) => s.set);
+  return (
+    <div className="rounded-xl border border-gold/50 bg-gold/5 p-4 mb-2">
+      <div className="flex items-center gap-2 text-[13.5px] font-medium">
+        <ShieldCheck size={16} className="text-gold" /> Check this code with {peer.name}
+      </div>
+      <p className="text-[12.5px] text-dim mt-1">
+        Their screen shows a code too. Compare them by voice, video or in person, not over the app you sent the invite with. Nothing is shared until you confirm.
+      </p>
+      <div className="font-mono text-[28px] tracking-[0.12em] text-gold my-2 select-all">{peer.code}</div>
+      <div className="flex gap-2">
+        <button disabled={!!busy} className={primary} onClick={() => void run("y", () => crew.confirm(peer.id, true), `${peer.name} is paired`).then(onDone)}>
+          <Check size={14} /> The codes match
+        </button>
+        <button
+          disabled={!!busy}
+          className={ghost}
+          onClick={() =>
+            set({
+              confirm: {
+                title: "Throw this pairing away?",
+                body: `If the codes differ, someone may be in the middle. ${peer.name} is removed; you can pair again with a new invite.`,
+                action: "They don't match",
+                danger: true,
+                onYes: () => void run("n", () => crew.confirm(peer.id, false), "Pairing removed").then(onDone),
+              },
+            })
+          }
+        >
+          They don't match
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function People({ status, peers, reload }: { status: CrewStatus; peers: CrewPeer[]; reload: () => void }) {
+  const { busy, run } = useRun();
+  const set = useStore((s) => s.set);
+  const [invite, setInvite] = useState<string | null>(null);
+  const [joining, setJoining] = useState(false);
+  const [ticket, setTicket] = useState("");
+  const pending = peers.filter((p) => !p.confirmed);
+  const paired = peers.filter((p) => p.confirmed);
+  const left = status.invites?.length ? Math.max(0, Math.round((Math.max(...status.invites) - Date.now()) / 60000)) : 0;
+
+  return (
+    <Section
+      title="People"
+      hint="Each person pairs once. Only what you share with them is ever visible to them."
+      actions={
+        <div className="flex gap-1.5">
+          <button className={ghost} onClick={() => setJoining((v) => !v)}>
+            <Link2 size={14} /> Use an invite
+          </button>
+          <button
+            className={primary}
+            disabled={!!busy}
+            onClick={() => void run("inv", () => crew.invite()).then((t) => t && (setInvite(t), reload()))}
+          >
+            <UserPlus size={14} /> Invite someone
+          </button>
+        </div>
+      }
+    >
+      {invite && (
+        <div className={clsx(card, "mb-2")}>
+          <div className="text-[13.5px] font-medium">Send this invite privately</div>
+          <p className="text-[12.5px] text-dim mt-0.5">
+            It works once, for one person{left ? `, for ${left} more min` : ""}. When they use it, you'll both see a code to compare.
+          </p>
+          <div className="flex gap-2 mt-2.5">
+            <div className="flex-1 min-w-0 font-mono text-[12px] bg-night border border-line rounded-md px-2.5 py-2 truncate select-all">{invite}</div>
+            <button className={primary} onClick={() => copyText(invite, "Invite copied")}>
+              <Copy size={14} /> Copy
+            </button>
+            <button
+              className={ghost}
+              title="Cancel open invites"
+              onClick={() => void run("c", () => crew.cancelInvites(), "Invites cancelled").then(() => (setInvite(null), reload()))}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+      {joining && (
+        <div className={clsx(card, "mb-2")}>
+          <div className="text-[13.5px] font-medium">Paste the invite someone sent you</div>
+          <textarea
+            value={ticket}
+            onChange={(e) => setTicket(e.target.value)}
+            placeholder="crew1.…"
+            rows={2}
+            className="mt-2 w-full font-mono text-[12px] bg-night border border-line rounded-md px-2.5 py-2 resize-none outline-none focus:border-gold"
+          />
+          <div className="flex justify-end gap-1.5 mt-2">
+            <button className={ghost} onClick={() => setJoining(false)}>
+              Cancel
+            </button>
+            <button
+              className={primary}
+              disabled={!ticket.trim() || !!busy}
+              onClick={() =>
+                void run("join", () => crew.join(ticket)).then((p) => {
+                  if (p) {
+                    setTicket("");
+                    setJoining(false);
+                    reload();
+                  }
+                })
+              }
+            >
+              {busy === "join" ? "Connecting…" : "Join"}
+            </button>
+          </div>
+        </div>
+      )}
+      {pending.map((p) => (
+        <CodeCheck key={p.id} peer={p} onDone={reload} />
+      ))}
+      {paired.length === 0 && pending.length === 0 && !invite && !joining && (
+        <p className="text-[13px] text-faint">No one yet. Invite someone, or paste an invite they sent you.</p>
+      )}
+      <div className="grid gap-1.5">
+        {paired.map((p) => (
+          <div key={p.id} className="flex items-center gap-2.5 h-10 px-3 rounded-lg border border-line bg-night text-[13.5px]">
+            <span className={clsx("led", Date.now() - p.last_seen < 5 * 60e3 ? "on" : "idle")} />
+            <span className="font-medium">{p.name}</span>
+            <span className="text-faint text-[12.5px]">{p.app}</span>
+            <span className="flex-1" />
+            <span className="text-faint text-[12.5px]" title={`Security code ${p.code}`}>
+              seen {ago(p.last_seen)}
+            </span>
+            <button
+              title={`Unpair ${p.name}`}
+              className="w-7 h-7 grid place-items-center rounded text-dim hover:text-bad hover:bg-raise"
+              onClick={() =>
+                set({
+                  confirm: {
+                    title: `Unpair ${p.name}?`,
+                    body: "They lose access to everything you shared, right away. Their waiting messages are dropped. You can pair again later.",
+                    action: "Unpair",
+                    danger: true,
+                    onYes: () => void run("rm", () => crew.remove(p.id), `${p.name} unpaired`).then(reload),
+                  },
+                })
+              }
+            >
+              <Trash2 size={14} />
+            </button>
+          </div>
+        ))}
+      </div>
+    </Section>
+  );
+}
+
+/* ---------------- waiting for you ---------------- */
+
+function SuggestionCard({ g, reload }: { g: CrewSuggestion; reload: () => void }) {
+  const { busy, run } = useRun();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(g.text);
+  return (
+    <div className={clsx(card, "p-4")}>
+      <div className="flex items-center gap-2 text-[12.5px] text-dim">
+        <MessageSquare size={13} /> <span className="text-moon font-medium">{g.peer_name}</span> wants to send in <span className="text-moon">{g.share_title}</span>
+        <span className="flex-1" />
+        <span className="text-faint">{ago(g.at)}</span>
+      </div>
+      {editing ? (
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          rows={Math.min(8, Math.max(2, text.split("\n").length))}
+          className="mt-2 w-full text-[13.5px] bg-night border border-line rounded-md px-2.5 py-2 outline-none focus:border-gold"
+        />
+      ) : (
+        <p className="mt-2 text-[13.5px] whitespace-pre-wrap selectable">{g.text}</p>
+      )}
+      {g.note && g.note !== "Waiting for approval" && <p className="mt-1.5 text-[12px] text-warn">{g.note}</p>}
+      <div className="flex gap-1.5 mt-3">
+        <button
+          className={primary}
+          disabled={!!busy || !text.trim()}
+          onClick={() => void run("ok", () => crew.decide(g.id, true, editing ? text : undefined), "Sent to Claude").then(reload)}
+        >
+          <Send size={13} /> {editing ? "Send my version" : "Send to Claude"}
+        </button>
+        {!editing && (
+          <button className={ghost} onClick={() => setEditing(true)}>
+            Edit first
+          </button>
+        )}
+        <button className={ghost} disabled={!!busy} onClick={() => void run("no", () => crew.decide(g.id, false), "Not sent").then(reload)}>
+          Don't send
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ProposalCard({
+  p,
+  onVote,
+  onMerge,
+  onLook,
+  busy,
+}: {
+  p: CrewProposal;
+  onVote?: (approve: boolean) => void;
+  onMerge?: () => void;
+  onLook?: () => void;
+  busy: boolean;
+}) {
+  const tone = p.state === "merged" ? "text-live" : p.state === "rejected" || p.state === "conflict" ? "text-bad" : p.state === "closed" ? "text-faint" : "text-gold";
+  const label: Record<string, string> = {
+    open: p.waiting_on.length ? `waiting on ${p.waiting_on.map((n) => (n === "You" ? "you" : n)).join(", ")}` : "open",
+    approved: "approved",
+    merged: "merged",
+    rejected: "rejected",
+    conflict: "clashes with newer work",
+    closed: "withdrawn",
+  };
+  return (
+    <div className={clsx(card, "p-4")}>
+      <div className="flex items-center gap-2">
+        <GitBranch size={14} className="text-dim" />
+        <span className="font-medium text-[13.5px]">{p.title}</span>
+        <span className="text-[12px] text-faint">
+          {p.from === "you" ? "by you" : `by ${p.from_name}`} · {p.share_title} · {p.branch}
+        </span>
+        <span className="flex-1" />
+        <span className={clsx("text-[12px]", tone)}>{label[p.state] ?? p.state}</span>
+      </div>
+      {p.commits.length > 0 && (
+        <ul className="mt-2 font-mono text-[12px] text-dim space-y-0.5 selectable">
+          {p.commits.slice(0, 6).map((c) => (
+            <li key={c} className="truncate">
+              {c}
+            </li>
+          ))}
+          {p.commits.length > 6 && <li className="text-faint">and {p.commits.length - 6} more</li>}
+        </ul>
+      )}
+      {p.stat && <p className="text-[12px] text-faint mt-1">{p.stat}</p>}
+      {(p.approvals.length > 0 || p.rejections.length > 0) && (
+        <p className="text-[12px] text-faint mt-1">
+          {p.approvals.length > 0 && <>Approved by {p.approvals.join(", ")}. </>}
+          {p.rejections.length > 0 && <>Rejected by {p.rejections.join(", ")}.</>}
+        </p>
+      )}
+      {p.note && <p className="text-[12px] text-warn mt-1">{p.note}</p>}
+      <div className="flex gap-1.5 mt-3">
+        {onLook && (
+          <button className={ghost} disabled={busy} onClick={onLook}>
+            <FolderGit2 size={13} /> Get it to review
+          </button>
+        )}
+        {p.can_vote && onVote && (
+          <>
+            <button className={primary} disabled={busy} onClick={() => onVote(true)}>
+              <Check size={13} /> Approve
+            </button>
+            <button className={ghost} disabled={busy} onClick={() => onVote(false)}>
+              Reject
+            </button>
+          </>
+        )}
+        {p.from === "you" && p.state === "open" && onVote && (
+          <button className={ghost} disabled={busy} onClick={() => onVote(false)}>
+            Withdraw
+          </button>
+        )}
+        {onMerge && (p.state === "approved" || p.state === "conflict") && (
+          <button className={primary} disabled={busy} onClick={onMerge}>
+            <GitMerge size={13} /> Merge now
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- you share ---------------- */
+
+function ShareChatForm({ peers, onDone }: { peers: CrewPeer[]; onDone: () => void }) {
+  const { busy, run } = useRun();
+  const [chats, setChats] = useState<ChatSession[]>([]);
+  const [pick, setPick] = useState("");
+  const [who, setWho] = useState<string[]>([]);
+  const [history, setHistory] = useState(true);
+  useEffect(() => {
+    void api.chatsList(false).then(setChats).catch(() => setChats([]));
+  }, []);
+  const chat = chats.find((c) => c.id === pick);
+  return (
+    <div className={clsx(card, "mb-2 space-y-3")}>
+      <div className="text-[13.5px] font-medium">Share a chat</div>
+      <select value={pick} onChange={(e) => setPick(e.target.value)} className="w-full h-9 bg-night border border-line rounded-md px-2 text-[13.5px]">
+        <option value="">Pick a chat…</option>
+        {chats.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name || c.id} {c.cwd ? `· ${c.cwd.split(/[\\/]/).pop()}` : ""}
+          </option>
+        ))}
+      </select>
+      <div>
+        <div className="text-[12.5px] text-dim mb-1.5">With</div>
+        <PeerPicker peers={peers} chosen={who} onChange={setWho} />
+      </div>
+      <label className="flex items-center gap-2 text-[13px] text-dim cursor-pointer">
+        <input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} /> Let them see the earlier messages too
+      </label>
+      <p className="text-[12px] text-faint">They read the chat and suggest messages. You approve each one before Claude sees it.</p>
+      <div className="flex justify-end gap-1.5">
+        <button className={ghost} onClick={onDone}>
+          Cancel
+        </button>
+        <button
+          className={primary}
+          disabled={!chat || !who.length || !!busy}
+          onClick={() =>
+            chat &&
+            void run("s", () => crew.shareChat({ id: chat.id, session_id: chat.session_id, cwd: chat.cwd, name: chat.name }, chat.name, who, history), "Chat shared").then(
+              (id) => id && onDone(),
+            )
+          }
+        >
+          Share
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ShareRepoForm({ peers, onDone }: { peers: CrewPeer[]; onDone: () => void }) {
+  const { busy, run } = useRun();
+  const [path, setPath] = useState("");
+  const [who, setWho] = useState<string[]>([]);
+  const [rule, setRule] = useState<Rule>("all");
+  return (
+    <div className={clsx(card, "mb-2 space-y-3")}>
+      <div className="text-[13.5px] font-medium">Share a repo</div>
+      <div className="flex gap-2">
+        <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="Repo folder" className="flex-1 h-9 bg-night border border-line rounded-md px-2.5 text-[13.5px] font-mono" />
+        <button className={ghost} onClick={() => void pickFolder({ directory: true }).then((d) => typeof d === "string" && setPath(d))}>
+          <FolderOpen size={14} /> Browse
+        </button>
+      </div>
+      <div>
+        <div className="text-[12.5px] text-dim mb-1.5">With</div>
+        <PeerPicker peers={peers} chosen={who} onChange={setWho} />
+      </div>
+      <RulePicker value={rule} onChange={setRule} />
+      <p className="text-[12px] text-faint">
+        They get their own copy. Changes come back as proposals and go into your folder's current branch only once approved. Your folder's path is never shown to them.
+      </p>
+      <div className="flex justify-end gap-1.5">
+        <button className={ghost} onClick={onDone}>
+          Cancel
+        </button>
+        <button className={primary} disabled={!path.trim() || !who.length || !!busy} onClick={() => void run("s", () => crew.shareRepo(path.trim(), who, rule), "Repo shared").then((id) => id && onDone())}>
+          Share
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function RulePicker({ value, onChange }: { value: Rule; onChange: (r: Rule) => void }) {
+  const opts: { id: Rule; name: string; hint: string }[] = [
+    { id: "all", name: "Everyone approves", hint: "every other person in the repo says yes" },
+    { id: "any", name: "Any one approves", hint: "one other person saying yes is enough" },
+  ];
+  return (
+    <div className="flex gap-1.5">
+      {opts.map((o) => (
+        <button
+          key={o.id}
+          title={o.hint}
+          onClick={() => onChange(o.id)}
+          className={clsx("h-8 px-3 rounded-md border text-[13px]", value === o.id ? "border-gold bg-gold/15 text-moon" : "border-line text-dim hover:text-moon")}
+        >
+          {o.name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ShareRow({ s, peers, reload }: { s: CrewShare; peers: CrewPeer[]; reload: () => void }) {
+  const { busy, run } = useRun();
+  const set = useStore((st) => st.set);
+  const [editing, setEditing] = useState(false);
+  const [who, setWho] = useState(s.members.map((m) => m.peer));
+  const [proposing, setProposing] = useState(false);
+  const Icon = s.kind === "chat" ? MessageSquare : FolderGit2;
+  return (
+    <div className="rounded-xl border border-line bg-night p-3.5">
+      <div className="flex items-center gap-2.5">
+        <Icon size={15} className="text-gold" />
+        <span className="font-medium text-[13.5px]">{s.title}</span>
+        {s.kind === "repo" && <span className="text-[12px] text-faint">{s.branch}</span>}
+        {s.waiting > 0 && <span className="text-[11.5px] px-1.5 rounded-full bg-warn text-night font-semibold">{s.waiting} waiting</span>}
+        <span className="flex-1" />
+        {s.kind === "repo" && (
+          <button className={ghost} onClick={() => setProposing((v) => !v)}>
+            <GitBranch size={13} /> Propose a branch
+          </button>
+        )}
+        <button className={ghost} onClick={() => setEditing((v) => !v)}>
+          <Users size={13} /> People
+        </button>
+        <button
+          className={ghost}
+          onClick={() =>
+            set({
+              confirm: {
+                title: `Stop sharing ${s.title}?`,
+                body: "Everyone it's shared with loses access right away. Copies of a repo they already have stay on their computers.",
+                action: "Stop sharing",
+                danger: true,
+                onYes: () => void run("u", () => crew.unshare(s.id), "Stopped sharing").then(reload),
+              },
+            })
+          }
+        >
+          Stop
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
+        {s.members.map((m) => (
+          <span key={m.peer} className="h-7 pl-2.5 pr-1 rounded-full border border-line text-[12.5px] inline-flex items-center gap-1.5">
+            {m.name}
+            {s.kind === "chat" && (
+              <button
+                title={m.auto ? "Their messages go straight to Claude. Click to approve each one instead." : "You approve each of their messages. Click to let them straight in."}
+                onClick={() => void run("a", () => crew.setAuto(s.id, m.peer, !m.auto)).then(reload)}
+                className={clsx("h-5 px-1.5 rounded-full text-[11px]", m.auto ? "bg-live/20 text-live" : "bg-raise text-faint hover:text-moon")}
+              >
+                {m.auto ? "auto-accept" : "you approve"}
+              </button>
+            )}
+          </span>
+        ))}
+        {s.kind === "repo" && s.rule && (
+          <span className="ml-1">
+            <RulePicker value={s.rule} onChange={(r) => void run("r", () => crew.setRule(s.id, r)).then(reload)} />
+          </span>
+        )}
+      </div>
+      {s.kind === "chat" && s.members.some((m) => m.auto) && (
+        <p className="text-[12px] text-faint mt-2">Auto-accept only works while this chat asks before edits and commands. A chat running without those prompts holds every guest message for you.</p>
+      )}
+      {editing && (
+        <div className="mt-3 space-y-2">
+          <PeerPicker peers={peers} chosen={who} onChange={setWho} />
+          <div className="flex justify-end gap-1.5">
+            <button className={ghost} onClick={() => setEditing(false)}>
+              Cancel
+            </button>
+            <button className={primary} disabled={!!busy} onClick={() => void run("m", () => crew.setMembers(s.id, who), "Updated").then(() => (setEditing(false), reload()))}>
+              Save
+            </button>
+          </div>
+        </div>
+      )}
+      {proposing && s.path && <ProposeForm path={s.path} exclude={s.branch ?? ""} onPropose={(b, t) => crew.proposeLocal(s.id, b, t)} onDone={() => (setProposing(false), reload())} />}
+    </div>
+  );
+}
+
+function ProposeForm({ path, exclude, onPropose, onDone }: { path: string; exclude: string; onPropose: (branch: string, title: string) => Promise<unknown>; onDone: () => void }) {
+  const { busy, run } = useRun();
+  const [branches, setBranches] = useState<string[]>([]);
+  const [branch, setBranch] = useState("");
+  const [title, setTitle] = useState("");
+  useEffect(() => {
+    void crew
+      .branches(path)
+      .then((b) => {
+        const list = (b ?? []).filter((x) => x !== exclude);
+        setBranches(list);
+        setBranch(list[0] ?? "");
+      })
+      .catch(() => setBranches([]));
+  }, [path, exclude]);
+  return (
+    <div className="mt-3 flex flex-wrap gap-2 items-center">
+      <select value={branch} onChange={(e) => setBranch(e.target.value)} className="h-8 bg-panel border border-line rounded-md px-2 text-[13px]">
+        {branches.length === 0 && <option value="">No other branches</option>}
+        {branches.map((b) => (
+          <option key={b}>{b}</option>
+        ))}
+      </select>
+      <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="What it does" className="flex-1 min-w-[180px] h-8 bg-panel border border-line rounded-md px-2.5 text-[13px]" />
+      <button className={primary} disabled={!branch || !!busy} onClick={() => void run("p", () => onPropose(branch, title), "Proposed").then((r) => r !== undefined && onDone())}>
+        Propose
+      </button>
+    </div>
+  );
+}
+
+/* ---------------- shared with you ---------------- */
+
+function ChatPanel({ peer, share, owner, onClose }: { peer: string; share: RemoteShare; owner: string; onClose: () => void }) {
+  const toast = useStore((s) => s.toast);
+  const [chat, setChat] = useState<RemoteChat | null>(null);
+  const [lines, setLines] = useState<RemoteChat["lines"]>([]);
+  const [err, setErr] = useState("");
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const end = useRef<HTMLDivElement>(null);
+  const count = useRef(0);
+
+  const tick = useCallback(async () => {
+    try {
+      const c = await crew.remoteChat(peer, share.id, count.current);
+      if (!c) return;
+      setErr("");
+      setChat(c);
+      if (c.total < count.current) {
+        count.current = 0;
+        setLines([]);
+        return;
+      }
+      if (c.lines.length) {
+        count.current = c.start + c.lines.length;
+        setLines((old) => [...old.slice(0, c.start), ...c.lines]);
+      }
+    } catch (e) {
+      setErr(errText(e));
+    }
+  }, [peer, share.id]);
+
+  useEffect(() => {
+    void tick();
+    const t = setInterval(() => void tick(), 2500);
+    return () => clearInterval(t);
+  }, [tick]);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" });
+  }, [lines.length, chat?.mine.length]);
+
+  async function send() {
+    setSending(true);
+    try {
+      const r = await crew.remoteSuggest(peer, share.id, text);
+      setText("");
+      toast(r?.state === "sent" ? "Sent to Claude" : `Sent to ${owner} for approval`);
+      void tick();
+    } catch (e) {
+      toast(errText(e), "bad");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  const waiting = chat?.mine.filter((m) => m.state !== "sent") ?? [];
+  return (
+    <div className="fixed inset-0 z-40 bg-night/70 grid place-items-center p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="w-full max-w-3xl h-full max-h-[86vh] rounded-2xl border border-line bg-panel flex flex-col min-h-0 shadow-2xl">
+        <div className="flex items-center gap-2.5 px-5 h-14 border-b border-line">
+          <MessageSquare size={16} className="text-gold" />
+          <div className="flex-1 min-w-0">
+            <div className="font-medium truncate">{share.title}</div>
+            <div className="text-[12px] text-faint">{owner}'s chat · read live</div>
+          </div>
+          <button className="w-8 h-8 grid place-items-center rounded-md text-dim hover:text-moon hover:bg-raise" onClick={onClose} aria-label="Close">
+            <X size={16} />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3 min-h-0">
+          {err && <p className="text-[13px] text-bad">{err}</p>}
+          {!err && !chat && <p className="text-[13px] text-faint">Connecting…</p>}
+          {chat && lines.length === 0 && <p className="text-[13px] text-faint">No messages yet.</p>}
+          {lines.map((m, i) => (
+            <div key={i} className={clsx("rounded-xl px-3.5 py-2.5 text-[13.5px] md selectable", m.role === "user" ? "bg-raise ml-10" : "bg-night mr-10")}>
+              <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+                {m.text}
+              </ReactMarkdown>
+            </div>
+          ))}
+          {waiting.map((m) => (
+            <div key={m.id} className="ml-10 rounded-xl px-3.5 py-2.5 text-[13.5px] border border-dashed border-line text-dim">
+              <div className="whitespace-pre-wrap">{m.text}</div>
+              <div className={clsx("text-[11.5px] mt-1", m.state === "waiting" ? "text-gold" : "text-bad")}>
+                {m.state === "waiting" ? `Waiting for ${owner} to approve` : m.state === "rejected" ? `${owner} didn't send this` : m.note || "Couldn't send"}
+              </div>
+            </div>
+          ))}
+          <div ref={end} />
+        </div>
+        <div className="border-t border-line p-3">
+          <div className="flex gap-2 items-end">
+            <textarea
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && text.trim() && !sending) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+              rows={Math.min(6, Math.max(1, text.split("\n").length))}
+              placeholder={chat?.auto ? "Message Claude" : `Suggest a message (${owner} approves it first)`}
+              className="flex-1 resize-none bg-night border border-line rounded-lg px-3 py-2 text-[13.5px] outline-none focus:border-gold"
+            />
+            <button className={primary} disabled={!text.trim() || sending} onClick={() => void send()}>
+              <Send size={14} /> {chat?.auto ? "Send" : "Suggest"}
+            </button>
+          </div>
+          <p className="text-[11.5px] text-faint mt-1.5">
+            {chat?.auto ? "Your messages go straight to Claude, signed with your name." : `${owner} sees your message first and decides whether Claude gets it.`}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RemoteRepo({ peer, owner, share, clone, reload }: { peer: string; owner: string; share: RemoteShare; clone?: RepoClone; reload: () => void }) {
+  const { busy, run } = useRun();
+  const set = useStore((s) => s.set);
+  const toast = useStore((s) => s.toast);
+  const [open, setOpen] = useState(false);
+  const [proposing, setProposing] = useState(false);
+  const [props, setProps] = useState<CrewProposal[] | null>(null);
+  const load = useCallback(() => void crew.remoteProposals(peer, share.id).then((r) => setProps(r?.proposals ?? [])).catch((e) => toast(errText(e), "bad")), [peer, share.id, toast]);
+  useEffect(() => {
+    if (open) load();
+  }, [open, load]);
+
+  return (
+    <div className="rounded-xl border border-line bg-night p-3.5">
+      <div className="flex items-center gap-2.5">
+        <FolderGit2 size={15} className="text-gold" />
+        <span className="font-medium text-[13.5px]">{share.title}</span>
+        <span className="text-[12px] text-faint">
+          {share.branch} · {share.rule === "any" ? "any one approves" : "everyone approves"}
+        </span>
+        <span className="flex-1" />
+        {clone ? (
+          <>
+            <button className={ghost} disabled={!!busy} onClick={() => void run("sync", () => crew.repoSync(peer, share.id)).then((r) => r && toast(r.note))}>
+              <RefreshCw size={13} /> Get latest
+            </button>
+            <button className={ghost} onClick={() => setProposing((v) => !v)}>
+              <GitBranch size={13} /> Propose
+            </button>
+            <button className={ghost} onClick={() => setOpen((v) => !v)}>
+              Proposals
+            </button>
+            <button
+              className={ghost}
+              title="Stop following and keep your copy as your own"
+              onClick={() =>
+                set({
+                  confirm: {
+                    title: "Branch off?",
+                    body: `Your copy at ${clone.path} stays exactly as it is, as your own repo. It stops getting ${owner}'s updates and you can't propose from it any more.`,
+                    action: "Branch off",
+                    onYes: () => void run("off", () => crew.branchOff(peer, share.id), "Branched off").then(reload),
+                  },
+                })
+              }
+            >
+              <Split size={13} />
+            </button>
+          </>
+        ) : (
+          <button
+            className={primary}
+            disabled={!!busy}
+            onClick={() =>
+              void pickFolder({ directory: true, title: "Pick where the copy goes" }).then((d) => {
+                if (typeof d !== "string") return;
+                const dest = `${d.replace(/[\\/]+$/, "")}\\${share.title}`;
+                void run("clone", () => crew.repoClone(peer, share.id, dest), `Copied to ${dest}`).then(reload);
+              })
+            }
+          >
+            {busy === "clone" ? "Copying…" : "Get a copy"}
+          </button>
+        )}
+      </div>
+      {clone && <p className="text-[12px] text-faint mt-1.5 font-mono truncate">{clone.path}</p>}
+      {proposing && clone && (
+        <ProposeForm
+          path={clone.path}
+          exclude={clone.branch}
+          onPropose={(b, t) => crew.repoPropose(peer, share.id, b, t)}
+          onDone={() => {
+            setProposing(false);
+            setOpen(true);
+            load();
+          }}
+        />
+      )}
+      {open && (
+        <div className="mt-3 space-y-2">
+          {props === null && <p className="text-[13px] text-faint">Loading…</p>}
+          {props?.length === 0 && <p className="text-[13px] text-faint">No proposals yet.</p>}
+          {props?.map((p) => (
+            <ProposalCard
+              key={p.id}
+              p={p}
+              busy={!!busy}
+              onLook={() =>
+                void run("look", () => crew.remoteProposalFetch(peer, share.id, p.id)).then(
+                  (r) => r && toast(`In your copy as ${r.replace("refs/remotes/", "")}. Ask your Claude to review it.`),
+                )
+              }
+              onVote={(yes) => void run("v", () => crew.remoteVote(peer, share.id, p.id, yes)).then(load)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SharedWithMe({ peers, clones, reload }: { peers: CrewPeer[]; clones: RepoClone[]; reload: () => void }) {
+  const ok = useMemo(() => peers.filter((p) => p.confirmed), [peers]);
+  const [lists, setLists] = useState<Record<string, { owner: string; shares: RemoteShare[] } | { error: string }>>({});
+  const [chat, setChat] = useState<{ peer: string; owner: string; share: RemoteShare } | null>(null);
+  const key = ok.map((p) => p.id).join(",");
+  const load = useCallback(() => {
+    for (const p of ok) {
+      void crew
+        .remoteShares(p.id)
+        .then((r) => r && setLists((l) => ({ ...l, [p.id]: r })))
+        .catch((e) => setLists((l) => ({ ...l, [p.id]: { error: errText(e) } })));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 20000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  if (!ok.length) return null;
+  return (
+    <Section
+      title="Shared with you"
+      hint="What the people you paired with chose to share."
+      actions={
+        <button className={ghost} onClick={load}>
+          <RefreshCw size={13} /> Refresh
+        </button>
+      }
+    >
+      <div className="space-y-4">
+        {ok.map((p) => {
+          const l = lists[p.id];
+          return (
+            <div key={p.id}>
+              <div className="text-[12px] uppercase tracking-wider text-faint mb-1.5">{p.name}</div>
+              {!l && <p className="text-[13px] text-faint">Asking…</p>}
+              {l && "error" in l && <p className="text-[13px] text-faint">{l.error}</p>}
+              {l && "shares" in l && l.shares.length === 0 && <p className="text-[13px] text-faint">Nothing shared with you yet.</p>}
+              {l && "shares" in l && (
+                <div className="grid gap-1.5">
+                  {l.shares.map((s) =>
+                    s.kind === "chat" ? (
+                      <div key={s.id} className="flex items-center gap-2.5 h-11 px-3.5 rounded-xl border border-line bg-night">
+                        <MessageSquare size={15} className="text-gold" />
+                        <span className="font-medium text-[13.5px]">{s.title}</span>
+                        <span className="text-[12px] text-faint">{s.auto ? "your messages go straight in" : `${l.owner} approves your messages`}</span>
+                        <span className="flex-1" />
+                        <button className={primary} onClick={() => setChat({ peer: p.id, owner: l.owner || p.name, share: s })}>
+                          Open
+                        </button>
+                      </div>
+                    ) : (
+                      <RemoteRepo key={s.id} peer={p.id} owner={l.owner || p.name} share={s} clone={clones.find((c) => c.peer === p.id && c.share === s.id)} reload={reload} />
+                    ),
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {chat && <ChatPanel peer={chat.peer} owner={chat.owner} share={chat.share} onClose={() => setChat(null)} />}
+    </Section>
+  );
+}
+
+/* ---------------- page ---------------- */
+
+function Off({ onOn, busy }: { onOn: () => void; busy: boolean }) {
+  return (
+    <div className={clsx(card, "p-7 max-w-2xl")}>
+      <h2 className="flex items-center gap-2.5 text-[17px] font-semibold">
+        <Users size={18} className="text-gold" /> Work on things together
+      </h2>
+      <ul className="mt-3 space-y-2 text-[13.5px] text-dim list-disc pl-5">
+        <li>Pair with friends who use Hangar (or another app built on Crew), at home or anywhere else. Each pairing is checked with a code you compare together.</li>
+        <li>Share a Claude chat: they read it live and suggest messages. You approve each one, or let a person straight in.</li>
+        <li>Share a git repo: everyone works on their own copy with their own Claude. Changes come back as proposals and go in once everyone approves.</li>
+        <li>Nothing else on this computer is visible to them: no other chats, files or history.</li>
+      </ul>
+      <p className="mt-3 text-[12.5px] text-faint">
+        Connections are encrypted end to end. They go directly between the two computers when the network allows, otherwise through a public relay that only passes along encrypted data.
+      </p>
+      <button className={clsx(primary, "mt-5")} disabled={busy} onClick={onOn}>
+        Turn on Crew
+      </button>
+    </div>
+  );
+}
+
+export function CrewView() {
+  const { busy, run } = useRun();
+  const [status, setStatus] = useState<CrewStatus | null>(null);
+  const [peers, setPeers] = useState<CrewPeer[]>([]);
+  const [shares, setShares] = useState<CrewShare[]>([]);
+  const [suggestions, setSuggestions] = useState<CrewSuggestion[]>([]);
+  const [proposals, setProposals] = useState<CrewProposal[]>([]);
+  const [clones, setClones] = useState<RepoClone[]>([]);
+  const [adding, setAdding] = useState<"chat" | "repo" | null>(null);
+  const [name, setName] = useState("");
+
+  const reload = useCallback(async () => {
+    const st = await crew.status().catch(() => null);
+    setStatus(st);
+    if (!st?.running) return;
+    if (st.name) setName((n) => n || st.name || "");
+    const [p, s, g, pr, c] = await Promise.all([
+      crew.peers().catch(() => []),
+      crew.shares().catch(() => []),
+      crew.suggestions().catch(() => []),
+      crew.proposals().catch(() => []),
+      crew.clones().catch(() => []),
+    ]);
+    setPeers(p ?? []);
+    setShares(s ?? []);
+    setSuggestions(g ?? []);
+    setProposals(pr ?? []);
+    setClones(c ?? []);
+  }, []);
+
+  useEffect(() => {
+    void reload();
+    const t = setInterval(() => void reload(), 4000);
+    let un: (() => void) | undefined;
+    if (inTauri) void listen("hangar://crew", () => void reload()).then((f) => (un = f));
+    return () => {
+      clearInterval(t);
+      un?.();
+    };
+  }, [reload]);
+
+  if (!status) return <div className="p-10 text-dim">Loading…</div>;
+
+  const waitingSuggestions = suggestions.filter((g) => g.state === "waiting");
+  const myVotes = proposals.filter((p) => p.can_vote || (p.state === "approved" && p.note) || p.state === "conflict");
+  const recent = proposals.filter((p) => !myVotes.includes(p)).slice(0, 8);
+
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="max-w-4xl mx-auto px-8 py-7">
+        <div className="flex items-center gap-3 mb-6">
+          <h1 className="text-[22px] font-semibold flex-1 flex items-center gap-2.5">
+            <Users size={20} className="text-gold" /> Crew
+          </h1>
+          {status.running && (
+            <span className="flex items-center gap-2 text-[12.5px] text-dim">
+              <span className={clsx("led", status.online ? "on" : "busy")} /> {status.online ? "Online" : "Connecting…"}
+            </span>
+          )}
+          {status.enabled && (
+            <button className={ghost} disabled={!!busy} onClick={() => void run("off", () => crew.enable(false), "Crew is off").then(() => void reload())}>
+              Turn off
+            </button>
+          )}
+        </div>
+
+        {!status.running ? (
+          <Off busy={!!busy} onOn={() => void run("on", () => crew.enable(true), "Crew is on").then(() => void reload())} />
+        ) : (
+          <>
+            <div className="flex items-center gap-2 mb-6 text-[13.5px]">
+              <span className="text-dim">Others see you as</span>
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Your name"
+                className={clsx("h-8 w-48 bg-night border rounded-md px-2.5 outline-none focus:border-gold", status.name ? "border-line" : "border-gold")}
+              />
+              {name.trim() && name.trim() !== status.name && (
+                <button className={primary} onClick={() => void run("name", () => crew.setName(name), "Saved").then(() => void reload())}>
+                  Save
+                </button>
+              )}
+              {!status.name && <span className="text-[12.5px] text-gold">Set a name before inviting anyone</span>}
+            </div>
+
+            {(waitingSuggestions.length > 0 || myVotes.length > 0) && (
+              <Section title="Waiting for you">
+                <div className="space-y-2">
+                  {waitingSuggestions.map((g) => (
+                    <SuggestionCard key={g.id} g={g} reload={() => void reload()} />
+                  ))}
+                  {myVotes.map((p) => (
+                    <ProposalCard
+                      key={p.id}
+                      p={p}
+                      busy={!!busy}
+                      onVote={(yes) => void run("v", () => crew.voteLocal(p.id, yes)).then(() => void reload())}
+                      onMerge={() => void run("m", () => crew.mergeNow(p.id)).then(() => void reload())}
+                    />
+                  ))}
+                </div>
+              </Section>
+            )}
+
+            <People status={status} peers={peers} reload={() => void reload()} />
+
+            <Section
+              title="You share"
+              hint="Only the people you pick see each one."
+              actions={
+                <div className="flex gap-1.5">
+                  <button className={ghost} onClick={() => setAdding(adding === "repo" ? null : "repo")}>
+                    <FolderGit2 size={14} /> Share a repo
+                  </button>
+                  <button className={ghost} onClick={() => setAdding(adding === "chat" ? null : "chat")}>
+                    <MessageSquare size={14} /> Share a chat
+                  </button>
+                </div>
+              }
+            >
+              {adding === "chat" && <ShareChatForm peers={peers} onDone={() => (setAdding(null), void reload())} />}
+              {adding === "repo" && <ShareRepoForm peers={peers} onDone={() => (setAdding(null), void reload())} />}
+              {shares.length === 0 && !adding && <p className="text-[13px] text-faint">Nothing shared yet.</p>}
+              <div className="grid gap-1.5">
+                {shares.map((s) => (
+                  <ShareRow key={s.id} s={s} peers={peers} reload={() => void reload()} />
+                ))}
+              </div>
+              {recent.length > 0 && (
+                <div className="mt-4 space-y-2">
+                  <div className="text-[12px] uppercase tracking-wider text-faint">Recent proposals</div>
+                  {recent.map((p) => (
+                    <ProposalCard key={p.id} p={p} busy={!!busy} onVote={(yes) => void run("v", () => crew.voteLocal(p.id, yes)).then(() => void reload())} />
+                  ))}
+                </div>
+              )}
+            </Section>
+
+            <SharedWithMe peers={peers} clones={clones} reload={() => void reload()} />
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -14,6 +14,7 @@ Hangar has no account and no server of its own. What leaves your PC is listed un
 - **Chats panel.** Every Claude Code session on the PC, background jobs included. Read them as a conversation, reply, attach files, open a live terminal, or start a new one.
 - **Bell and notifications.** A chime and a Windows notification when Claude finishes or needs you, with "Open conversation" and "Read aloud" buttons.
 - **Phone remote.** A phone page for your chats, tools and meters, served by Hangar on your home Wi-Fi only. Each phone pairs once with a code. Off until you switch it on.
+- **Crew.** Work with friends who also run Hangar, anywhere: pair once with a security code you compare together, then share chosen Claude chats (they suggest messages, you approve them) and git repos (they propose changes, they go in once approved). Off until you switch it on. See [Crew](#crew).
 - **Claude usage meter** in the title bar, read from Claude Code's own status line (Pro and Max plans report usage).
 
 ## Requirements
@@ -142,6 +143,16 @@ Use the full path of `pythonw.exe` if it isn't on PATH. Then run `powershell -Ex
 | `HANGAR_STT_MODEL` | Whisper model for the mic | `small` |
 | `HANGAR_HIDE_CWD` | Hide Claude sessions whose folder contains this text (helper processes) | not set |
 
+## Crew
+
+Crew pairs your Hangar with someone else's, at home or across the internet, and lets you share chosen things with them. Nothing else on your PC is visible to them: no other chats, files or history. Turn it on in the **Crew** page.
+
+1. **Pair.** Press *Invite someone* and send the invite text privately. It works once, for 30 minutes. When they paste it into their own Crew page, both screens show a 16-digit security code. Compare the two by voice, video or in person, then press *The codes match*. A side that hasn't confirmed answers nothing.
+2. **Share a chat.** Pick a chat and the people who may see it, and whether they see the earlier messages. They read it live and suggest messages. Each suggestion waits in *Waiting for you* until you send it (as is, or edited) or drop it. You can set a person to *auto-accept* in one chat; that only works while the chat asks before edits and commands, so a chat running in "Allow edits" or "Never ask" mode holds every guest message for you.
+3. **Share a repo.** Pick a git repo folder, the people, and the rule: *everyone approves* or *any one approves*. They get their own copy (*Get a copy*), work on branches with their own Claude, and *Propose* a branch. You propose your own branches the same way. A proposal merges into your folder's shared branch once the rule is met; when that branch is checked out with uncommitted changes, it waits until you press *Merge now*. *Get latest* brings everyone's copy up to date. *Branch off* keeps your copy as your own and stops following.
+
+How it connects: each Hangar has its own key (in `%APPDATA%\app.hangar.desktop\crew`). Connections use [iroh](https://iroh.computer): encrypted end to end, direct between the two PCs when the network allows it, otherwise through a public relay that only passes encrypted data along. Repos travel as git bundles over the same connection, so no one needs a GitHub account. The code is in `crates/crew`, so other apps can use the same protocol and pair with Hangar.
+
 ## Ports
 
 | Port | What |
@@ -156,10 +167,12 @@ What stays on your PC:
 - Hangar's data in `%APPDATA%\app.hangar.desktop`: settings, the inbox of Claude replies, logs, phone pairing (token hashes only) and files attached from the phone.
 - The phone remote only answers your home network and this PC, and every request needs a paired phone's token.
 - The assistant talks only to the local model servers in your tool list.
+- Crew (when on) keeps its key, pairings, shares and waiting messages in `%APPDATA%\app.hangar.desktop\crew`.
 
 What leaves it:
 - Claude Code chats talk to Anthropic, as Claude Code always does. "Phone access" (Claude phone app) goes through Anthropic too, and only while switched on.
 - The speech-to-text server downloads its Whisper model from Hugging Face on first use.
+- Crew, while on, connects to iroh's public relay and address-lookup servers so paired people can reach you, and sends the people you paired with only what you shared with them.
 
 On your PC, Hangar also registers the `hangar://` link type for your user (HKCU) on each start, so notification buttons can open it. `hooks\register.ps1` adds the notification app id the same way.
 

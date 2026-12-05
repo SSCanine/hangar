@@ -363,8 +363,8 @@ pub async fn chats_new(cwd: String, name: String, prompt: String) -> Result<Stri
 pub struct Sent {
     /// The session the message went to. Differs from the one asked for when Claude Code
     /// had already forgotten that job and the chat continued as a new session.
-    id: String,
-    session_id: String,
+    pub(crate) id: String,
+    pub(crate) session_id: String,
     /// Claude was mid-task, so the message sits in Claude Code's queue until the current step ends.
     queued: bool,
 }
@@ -443,6 +443,25 @@ fn resume_flags(job: Option<&Value>) -> Vec<String> {
     } else {
         flags
     }
+}
+
+/// True when the chat runs without Claude asking before it edits files or runs commands: its own
+/// launch flags say so, or (for a chat Hangar knows no flags for) the mode set in Settings does.
+/// Only Claude's normal prompts and plan mode count as prompts on.
+pub(crate) fn prompts_off(id: &str) -> bool {
+    let flags: Vec<String> = job_state(id)
+        .and_then(|j| j["respawnFlags"].as_array().cloned())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    mode_is_off(&flags, &permission_mode())
+}
+
+fn mode_is_off(flags: &[String], setting: &str) -> bool {
+    if flags.iter().any(|f| f == "--dangerously-skip-permissions" || f == "--allow-dangerously-skip-permissions") {
+        return true;
+    }
+    let mode = flags.iter().position(|f| f == "--permission-mode").and_then(|i| flags.get(i + 1)).map(String::as_str);
+    !matches!(mode.unwrap_or(setting), "default" | "plan")
 }
 
 /// What `claude attach` prints when the daemon refuses to start a job again.
@@ -935,5 +954,15 @@ mod tests {
         assert_eq!(rows[0].name, "live");
         assert!(rows[0].running && !rows[1].running);
         assert!(valid("bbbb2222") && !valid("a b") && !valid(""));
+    }
+
+    #[test]
+    fn only_normal_prompts_and_plan_mode_count_as_prompts_on() {
+        let f = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!mode_is_off(&f(&[]), "default"));
+        assert!(mode_is_off(&f(&[]), "bypassPermissions"));
+        assert!(mode_is_off(&f(&["--permission-mode", "acceptEdits"]), "default"));
+        assert!(!mode_is_off(&f(&["--permission-mode", "plan"]), "bypassPermissions"));
+        assert!(mode_is_off(&f(&["--dangerously-skip-permissions"]), "default"));
     }
 }

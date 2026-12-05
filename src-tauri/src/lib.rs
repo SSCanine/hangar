@@ -4,6 +4,7 @@ mod attach;
 mod cache;
 mod chats;
 mod closeout;
+mod crew_app;
 mod pty;
 mod assistant;
 mod sessions;
@@ -39,8 +40,10 @@ pub fn run() {
             pty::init(app.handle().clone());
             attach::install_drop_bridge(app.handle());
             let dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("hangar"));
+            app.manage(crew_app::CrewState::new(dir.clone()));
             app.manage(remote::RemoteState::new(dir));
             remote::autostart(app.handle());
+            crew_app::autostart(app.handle());
             Ok(())
         })
         .manage(assistant::Streams::default())
@@ -115,6 +118,40 @@ pub fn run() {
             remote::remote_pair,
             remote::remote_pair_cancel,
             remote::remote_revoke,
+            crew_app::crew_status,
+            crew_app::crew_enable,
+            crew_app::crew_set_name,
+            crew_app::crew_invite,
+            crew_app::crew_cancel_invites,
+            crew_app::crew_join,
+            crew_app::crew_peers,
+            crew_app::crew_confirm,
+            crew_app::crew_remove,
+            crew_app::crew_shares,
+            crew_app::crew_share_chat,
+            crew_app::crew_set_members,
+            crew_app::crew_set_auto,
+            crew_app::crew_unshare,
+            crew_app::crew_suggestions,
+            crew_app::crew_decide,
+            crew_app::crew_remote_shares,
+            crew_app::crew_remote_chat,
+            crew_app::crew_remote_suggest,
+            crew_app::crew_share_repo,
+            crew_app::crew_set_rule,
+            crew_app::crew_proposals,
+            crew_app::crew_propose_local,
+            crew_app::crew_vote_local,
+            crew_app::crew_merge_now,
+            crew_app::crew_clones,
+            crew_app::crew_repo_clone,
+            crew_app::crew_repo_sync,
+            crew_app::crew_repo_propose,
+            crew_app::crew_remote_proposals,
+            crew_app::crew_remote_proposal_fetch,
+            crew_app::crew_remote_vote,
+            crew_app::crew_branch_off,
+            crew_app::crew_branches,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Hangar")
@@ -122,6 +159,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 phone::shutdown(app);
                 remote::shutdown(app);
+                crew_app::shutdown(app);
             }
         });
 }

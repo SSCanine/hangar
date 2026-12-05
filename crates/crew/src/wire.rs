@@ -1,0 +1,98 @@
+//! The messages two crew apps exchange. Every request opens its own QUIC stream and carries one
+//! frame each way: a JSON header plus an optional binary attachment (a git bundle).
+//!
+//! Frame: `[u32 json length][json][u64 attachment length][attachment]`, big-endian.
+
+use anyhow::{bail, Context, Result};
+use iroh::endpoint::{RecvStream, SendStream};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+/// The QUIC protocol name. Bump the trailing number only for a change older apps cannot read.
+pub const ALPN: &[u8] = b"hangar-crew/1";
+/// Protocol version sent in `Hello`. Newer apps keep answering older ones.
+pub const PROTO: u32 = 1;
+
+const MAX_JSON: usize = 8 << 20;
+/// Largest attachment accepted (a repo bundle).
+pub const MAX_BLOB: u64 = 1 << 30;
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Request {
+    /// First message on a new pairing (with `invite`) or a reconnect (without).
+    Hello { proto: u32, name: String, app: String, invite: Option<String> },
+    /// What this peer has shared with me.
+    Shares,
+    /// Messages of a shared chat from index `after`, plus my suggestions in it.
+    ChatRead { share: String, after: usize },
+    /// A message I'd like sent to a shared chat.
+    Suggest { share: String, text: String },
+    /// A bundle of the shared branch. `have` is the commit I already have, so only newer work comes.
+    RepoFetch { share: String, have: Option<String> },
+    /// Propose my branch. The attachment is a bundle `base..branch`.
+    RepoPropose { share: String, title: String, branch: String, base: String },
+    /// The shared repo's proposals.
+    RepoProposals { share: String },
+    /// A bundle of one proposal, to look at it before voting.
+    RepoProposalFetch { share: String, proposal: String, have: Option<String> },
+    /// Approve or reject a proposal. A proposer rejecting their own proposal withdraws it.
+    RepoVote { share: String, proposal: String, approve: bool },
+}
+
+/// Writes one frame and closes the sending side.
+pub async fn write_frame<T: Serialize>(send: &mut SendStream, head: &T, blob: &[u8]) -> Result<()> {
+    let json = serde_json::to_vec(head)?;
+    if json.len() > MAX_JSON {
+        bail!("message too large");
+    }
+    send.write_all(&(json.len() as u32).to_be_bytes()).await?;
+    send.write_all(&json).await?;
+    send.write_all(&(blob.len() as u64).to_be_bytes()).await?;
+    if !blob.is_empty() {
+        send.write_all(blob).await?;
+    }
+    send.finish()?;
+    Ok(())
+}
+
+/// Reads one frame.
+pub async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<(T, Vec<u8>)> {
+    let mut n4 = [0u8; 4];
+    recv.read_exact(&mut n4).await.context("reading a message")?;
+    let n = u32::from_be_bytes(n4) as usize;
+    if n > MAX_JSON {
+        bail!("message too large");
+    }
+    let mut json = vec![0u8; n];
+    recv.read_exact(&mut json).await.context("reading a message")?;
+    let mut n8 = [0u8; 8];
+    recv.read_exact(&mut n8).await.context("reading a message")?;
+    let m = u64::from_be_bytes(n8);
+    if m > MAX_BLOB {
+        bail!("attachment too large");
+    }
+    let mut blob = vec![0u8; m as usize];
+    if m > 0 {
+        recv.read_exact(&mut blob).await.context("reading an attachment")?;
+    }
+    Ok((serde_json::from_slice(&json).context("unreadable message")?, blob))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_round_trip_as_json() {
+        let r = Request::Suggest { share: "s1".into(), text: "hi".into() };
+        let j = serde_json::to_string(&r).unwrap();
+        assert!(j.contains("\"op\":\"suggest\""));
+        let back: Request = serde_json::from_str(&j).unwrap();
+        assert!(matches!(back, Request::Suggest { text, .. } if text == "hi"));
+    }
+
+    #[test]
+    fn an_unknown_op_is_an_error_not_a_panic() {
+        assert!(serde_json::from_str::<Request>(r#"{"op":"format_disk"}"#).is_err());
+    }
+}

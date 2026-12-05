@@ -26,7 +26,8 @@ Work through these in order. Ask before installing software or editing anything 
 ## Rules for this repo
 
 - `registry/tools.json`, `registry/projects.json` and `registry/model-roles.json` are the user's own and are gitignored (the `*.example.json` files are the committed defaults). Never commit them, and never put a real user name, home folder path, address or private hostname in a committed file. Use `%VARIABLE%` and `{hangar}` in examples.
-- The phone remote is home-network only by design. Don't add internet tunnels or relays to it.
+- The phone remote is home-network only by design. Don't add internet tunnels or relays to it. Crew is the separate, opt-in feature that crosses the internet, and only with paired people who checked the security code.
+- Crew never lets a guest message reach a chat that runs without permission prompts unless the chat's owner approves it. Keep it that way.
 - Chats Hangar starts use Claude Code's normal permission prompts unless the user picks another mode in Settings > Claude chats. Never change that default or turn on `bypassPermissions` for the user without asking them.
 - Deleting user files goes to the Recycle Bin (the `trash` crate), never a permanent delete.
 
@@ -40,6 +41,7 @@ Work through these in order. Ask before installing software or editing anything 
 | `src-tauri/src/assistant.rs`, `roles.rs` | Local-model chat (OpenAI-compatible), model jobs, TTS/STT proxies |
 | `src-tauri/src/chats.rs`, `sessions.rs`, `pty.rs`, `closeout.rs`, `attach.rs` | Claude Code sessions: list, read, send, terminal, close, attachments |
 | `src-tauri/src/remote.rs`, `toolproxy.rs`, `remote/index.html` | Phone remote server and page |
+| `crates/crew/`, `src-tauri/src/crew_app.rs`, `src/views/CrewView.tsx` | Crew: pairing over iroh, shared chats and repos. The crate is app-neutral; keep Hangar specifics in `crew_app.rs` |
 | `src/` | The React UI; `src/lib/api.ts` wraps every Rust command and mocks them in a plain browser |
 | `hooks/` | The Claude Code notification hook and its Windows toast helper |
 
@@ -49,6 +51,7 @@ Checks before you call a change done:
 npx tsc --noEmit
 npm test
 cd src-tauri; cargo test --lib
+cd ..\crates\crew; cargo test   # add -- --ignored to also pair two endpoints through the public relays
 ```
 
 `cargo test` tests marked `#[ignore]` start real Claude sessions or servers; run them only on purpose.

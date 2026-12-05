@@ -14,6 +14,8 @@ import { ProjectsView } from "./views/ProjectsView";
 import { SettingsView } from "./views/SettingsView";
 import { SystemView } from "./views/SystemView";
 import { ChatsView } from "./views/ChatsView";
+import { CrewView } from "./views/CrewView";
+import { crew } from "./lib/crew";
 import { InboxPanel } from "./components/InboxPanel";
 import { ConversationModal } from "./components/ConversationModal";
 import { invoke } from "@tauri-apps/api/core";
@@ -161,6 +163,29 @@ function useLinks() {
   }, []);
 }
 
+/** The Crew badge in the rail: messages and proposals waiting on you. */
+function useCrewBadge() {
+  useEffect(() => {
+    if (!inTauri) return;
+    const tick = async () => {
+      const st = await crew.status().catch(() => null);
+      let n = 0;
+      if (st?.running) {
+        const [g, p] = await Promise.all([crew.suggestions().catch(() => []), crew.proposals().catch(() => [])]);
+        n = (g ?? []).filter((x) => x.state === "waiting").length + (p ?? []).filter((x) => x.can_vote).length;
+      }
+      if (useStore.getState().crewWaiting !== n) useStore.getState().set({ crewWaiting: n });
+    };
+    void tick();
+    const t = setInterval(tick, 8000);
+    const un = listen("hangar://crew", () => void tick());
+    return () => {
+      clearInterval(t);
+      void un.then((f) => f());
+    };
+  }, []);
+}
+
 function useShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -191,6 +216,7 @@ export default function App() {
   useInbox();
   useLinks();
   useToolMessages();
+  useCrewBadge();
   const view = useStore((s) => s.view);
   const dockOpen = useStore((s) => s.dockOpen);
   const railOpen = useStore((s) => s.railOpen);
@@ -217,6 +243,7 @@ export default function App() {
           {view.type === "settings" && <SettingsView />}
           {view.type === "system" && <SystemView />}
           {view.type === "chats" && <ChatsView />}
+          {view.type === "crew" && <CrewView />}
           <ToolHost />
           {registry && view.type === "tool" && !registry.tools.some((t) => t.id === view.id) && (
             <div className="p-10 text-dim">That tool isn't in the tool list ({registryPath}).</div>

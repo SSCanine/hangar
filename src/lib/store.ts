@@ -77,6 +77,8 @@ interface Live {
   registryError: string | null;
   /** Claude sessions waiting on you, for the Chats badge. */
   chatsWaiting: number;
+  /** Crew messages and proposals waiting on you. */
+  crewWaiting: number;
   /** A chat to open in the Chats view (from a hangar://chat link or an embedded tool). */
   chatFocus: { id: string; session_id?: string; name?: string; cwd?: string } | null;
   /** Messages typed into Claude chats that are on their way in, per chat id. Kept here, not in
@@ -159,6 +161,7 @@ export const useStore = create<State>()(
       registryPath: "",
       registryError: null,
       chatsWaiting: 0,
+      crewWaiting: 0,
       chatFocus: null,
       outbox: {},
       roles: null,
