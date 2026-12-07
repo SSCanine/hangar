@@ -28,6 +28,34 @@ pub fn allowed_ext(name: &str) -> bool {
     }
 }
 
+/// Pictures a chat can show: (extension, content type). HEIC is left out because only Safari draws it.
+pub const IMAGE_TYPES: &[(&str, &str)] = &[("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("png", "image/png"), ("gif", "image/gif"), ("webp", "image/webp"), ("bmp", "image/bmp")];
+/// Biggest picture handed to a chat view.
+pub const IMAGE_MAX: u64 = 64 * 1024 * 1024;
+
+/// The content type of a picture file name, by its extension (any case).
+pub fn image_type(name: &str) -> Option<&'static str> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    IMAGE_TYPES.iter().find(|(e, _)| *e == ext).map(|(_, t)| *t)
+}
+
+/// The saved picture a chat message names, for the phone. Only the last two parts of `raw`
+/// are used (`<date>/<file>`), and the path is rebuilt under `dir/uploads`, so nothing outside
+/// that folder can ever be read, whatever the request says.
+pub fn find_image(dir: &Path, raw: &str) -> Option<(PathBuf, &'static str)> {
+    let mut parts = raw.rsplit(['/', '\\']);
+    let name = parts.next()?;
+    let date = parts.next()?;
+    let date_ok = date.len() == 10 && date.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+    if !date_ok || name.is_empty() || name.starts_with('.') || sanitize_name(name) != name {
+        return None;
+    }
+    let kind = image_type(name)?;
+    let path = dir.join("uploads").join(date).join(name);
+    let meta = std::fs::metadata(&path).ok()?;
+    (meta.is_file() && meta.len() <= IMAGE_MAX).then_some((path, kind))
+}
+
 /// Today's date on this PC's clock, `YYYY-MM-DD`.
 #[cfg(windows)]
 pub fn local_date() -> String {
@@ -142,6 +170,28 @@ mod tests {
         assert!(id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
         assert_eq!(rest, "-my_pic.jpg");
         assert_eq!(std::fs::read(&p).unwrap(), b"abc");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_image_only_inside_uploads() {
+        let dir = std::env::temp_dir().join(format!("hangar-uploads-find-{}", std::process::id()));
+        let p = save_upload(&dir, "pic.jpg", b"jpg").unwrap();
+        let doc = save_upload(&dir, "notes.pdf", b"pdf").unwrap();
+        std::fs::write(dir.join("secret.png"), b"no").unwrap();
+        let (found, kind) = find_image(&dir, p.to_str().unwrap()).unwrap();
+        assert_eq!((found.as_path(), kind), (p.as_path(), "image/jpeg"));
+        // Forward slashes and a made-up prefix still land on the same file under uploads.
+        let name = p.file_name().unwrap().to_str().unwrap();
+        assert_eq!(find_image(&dir, &format!("D:/else/{}/{name}", local_date())).unwrap().0, p);
+        assert!(find_image(&dir, doc.to_str().unwrap()).is_none(), "not a picture");
+        assert!(find_image(&dir, dir.join("secret.png").to_str().unwrap()).is_none(), "outside uploads/<date>");
+        let missing = format!("{}/missing.png", local_date());
+        for bad in ["", "x.png", "../secret.png", "uploads/../secret.png", "2026-12-01/../secret.png", "2026-12-01/..", missing.as_str()] {
+            assert!(find_image(&dir, bad).is_none(), "{bad}");
+        }
+        assert_eq!(image_type("A.PNG"), Some("image/png"));
+        assert_eq!(image_type("a.heic"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

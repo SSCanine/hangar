@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, errText, inTauri } from "./api";
 import { useStore } from "./store";
 
-export { attachBlock, baseName, isImage } from "./attachText";
+export { attachBlock, baseName, isImage, shownName, splitAttached } from "./attachText";
 
 type WebView2 = { postMessageWithAdditionalObjects?: (msg: string, objs: ArrayLike<File>) => void };
 const webview = (): WebView2 | undefined => (window as unknown as { chrome?: { webview?: WebView2 } }).chrome?.webview;

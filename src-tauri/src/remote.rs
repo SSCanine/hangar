@@ -6,7 +6,7 @@
 //! tool start and stop, and the meters. Home network only: there is no internet relay.
 
 use crate::toolproxy::ToolPath;
-use crate::{chat_colors, chat_names, chats, inbox, registry, roles, sessions, system, toolproxy, tools, uploads, usage};
+use crate::{chat_colors, chat_names, chat_projects, chat_thumbs, chats, inbox, registry, roles, sessions, system, toolproxy, tools, uploads, usage};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as UrlPath, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -381,6 +381,8 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/chat/color", post(chat_color))
         .route("/api/chat/name", post(chat_name))
         .route("/api/chat/upload", post(chat_upload).layer(DefaultBodyLimit::max(uploads::UPLOAD_MAX)))
+        .route("/api/chat/file", get(chat_file))
+        .route("/api/chat/thumb", get(chat_thumb))
         .route("/api/term", get(term_stream))
         .route("/api/term/write", post(term_write))
         .route("/api/term/resize", post(term_resize))
@@ -730,7 +732,29 @@ async fn tool_proxy(State(ctx): State<Arc<Ctx>>, req: Request) -> Response {
 // ---------- Chats ----------
 
 async fn chats_list(State(ctx): State<Arc<Ctx>>) -> ApiResult {
-    Ok(Json(with_colors(to_json(chats::chats_list(true).await?), &ctx.dir)))
+    Ok(Json(with_projects(with_colors(to_json(chats::chats_list(true).await?), &ctx.dir), &ctx.dir, &chat_projects::all_projects())))
+}
+
+/// Adds each chat's project as Hangar last worked it out (name and group), and, for a chat with no
+/// picture of its own, the picture of that project's folder.
+fn with_projects(mut list: Value, dir: &std::path::Path, projects: &[chat_projects::Project]) -> Value {
+    if projects.is_empty() {
+        return list;
+    }
+    let thumbs = chat_thumbs::saved(dir);
+    for c in list.as_array_mut().into_iter().flatten() {
+        let (id, session, cwd) = (c["id"].as_str().unwrap_or("").to_string(), c["session_id"].as_str().unwrap_or("").to_string(), c["cwd"].as_str().unwrap_or("").to_string());
+        let Some(p) = chat_projects::known(dir, projects, &id, &session, &cwd) else { continue };
+        let own = thumbs.name_of(&id, &session, "").is_some();
+        let thumb = (!own).then(|| thumbs.name_of("", "", &p.path).filter(|f| chat_thumbs::path_of(dir, f).is_some()).map(str::to_string)).flatten();
+        let Some(obj) = c.as_object_mut() else { continue };
+        obj.insert("project".into(), Value::String(p.name));
+        obj.insert("project_group".into(), Value::String(p.group));
+        if let Some(thumb) = thumb {
+            obj.insert("thumb".into(), Value::String(thumb));
+        }
+    }
+    list
 }
 
 /// Adds what Hangar itself keeps about each chat to the list: its color tag, and the name it was
@@ -738,14 +762,20 @@ async fn chats_list(State(ctx): State<Arc<Ctx>>) -> ApiResult {
 fn with_colors(mut list: Value, dir: &std::path::Path) -> Value {
     let colors = chat_colors::read(dir).unwrap_or_default();
     let names = chat_names::read(dir);
-    if colors.is_empty() && names.is_empty() {
+    let thumbs = chat_thumbs::saved(dir);
+    if colors.is_empty() && names.is_empty() && thumbs.is_empty() {
         return list;
     }
     for c in list.as_array_mut().into_iter().flatten() {
         let (id, session) = (c["id"].as_str().unwrap_or("").to_string(), c["session_id"].as_str().unwrap_or("").to_string());
         let color = chat_colors::color_of(&colors, &id, &session).map(str::to_string);
         let name = chat_names::name_of(&names, &id, &session).map(str::to_string);
+        // The picture given to the chat or its project folder in Hangar: the file's name, fetched from /api/chat/thumb.
+        let thumb = thumbs.name_of(&id, &session, c["cwd"].as_str().unwrap_or("")).filter(|f| chat_thumbs::path_of(dir, f).is_some()).map(str::to_string);
         let Some(obj) = c.as_object_mut() else { continue };
+        if let Some(thumb) = thumb {
+            obj.insert("thumb".into(), Value::String(thumb));
+        }
         if let Some(color) = color {
             obj.insert("color".into(), Value::String(color));
         }
@@ -1014,6 +1044,46 @@ async fn chat_upload(State(ctx): State<Arc<Ctx>>, Query(q): Query<UploadQuery>, 
     let path = uploads::save_upload(&ctx.dir, &name, &body)?;
     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(Json(json!({ "path": path.to_string_lossy(), "name": file, "size": body.len() })))
+}
+
+
+#[derive(Deserialize)]
+struct ThumbQuery {
+    #[serde(default)]
+    f: String,
+}
+
+/// A chat's picture (set in Hangar's Chats view), by the file name /api/chats gave. Only Hangar's
+/// own copies in `chat-thumbs/` (see `chat_thumbs::path_of`); the gate has checked the token.
+async fn chat_thumb(State(ctx): State<Arc<Ctx>>, Query(q): Query<ThumbQuery>) -> Response {
+    let gone = || ApiErr(StatusCode::NOT_FOUND, "That picture isn't there anymore.".into()).into_response();
+    let Some(path) = chat_thumbs::path_of(&ctx.dir, &q.f) else {
+        return gone();
+    };
+    let kind = if q.f.ends_with(".png") { "image/png" } else { "image/jpeg" };
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, kind)], bytes).into_response(),
+        Err(_) => gone(),
+    }
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    #[serde(default)]
+    path: String,
+}
+
+/// A picture attached to a chat message, so the phone can show it. Only files under
+/// Hangar's own `uploads/<date>/` (see `uploads::find_image`); the gate has checked the token.
+async fn chat_file(State(ctx): State<Arc<Ctx>>, Query(q): Query<FileQuery>) -> Response {
+    let gone = || ApiErr(StatusCode::NOT_FOUND, "That picture isn't on the PC anymore.".into()).into_response();
+    let Some((path, kind)) = uploads::find_image(&ctx.dir, &q.path) else {
+        return gone();
+    };
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, kind)], bytes).into_response(),
+        Err(_) => gone(),
+    }
 }
 
 // ---------- Server lifecycle + Settings commands ----------
@@ -1869,6 +1939,85 @@ mod tests {
         assert_eq!(v["size"], 10);
         assert_eq!(v["name"], p.file_name().unwrap().to_str().unwrap());
         assert_eq!(std::fs::read(&p).unwrap(), vec![7; 10]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chat_list_names_pictures_and_thumb_serves_them() {
+        let ctx = test_ctx("thumbget");
+        let token = pair_test_device(&ctx, "d1");
+        let jpg = [0xFFu8, 0xD8, 0xFF, 0xE0, 5, 6];
+        chat_thumbs::set(&ctx.dir, "project", "D:/Work/Game", Some(&jpg)).unwrap();
+        let list = json!([{ "id": "job1", "session_id": "sess-1", "cwd": "D:\\Work\\Game", "name": "a" }, { "id": "job2", "session_id": "sess-2", "cwd": "D:\\Other", "name": "b" }]);
+        let out = with_colors(list, &ctx.dir);
+        let name = out[0]["thumb"].as_str().expect("the project's picture").to_string();
+        assert!(out[1].get("thumb").is_none());
+        let base = serve_test(ctx.clone()).await;
+        let get = |f: &str, auth: bool| {
+            let mut r = test_client().get(format!("{base}/api/chat/thumb")).query(&[("f", f)]);
+            if auth {
+                r = r.header("Authorization", format!("Bearer {token}"));
+            }
+            r.send()
+        };
+        assert_eq!(get(&name, false).await.unwrap().status(), 401);
+        let r = get(&name, true).await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "image/jpeg");
+        assert_eq!(r.bytes().await.unwrap().to_vec(), jpg);
+        for bad in ["../chat-thumbs.json", "../remote.json", "ffffffff.jpg", ""] {
+            assert_eq!(get(bad, true).await.unwrap().status(), 404, "{bad}");
+        }
+    }
+
+    #[test]
+    fn chat_list_names_the_project_and_uses_its_picture() {
+        let ctx = test_ctx("projlist");
+        let projects = vec![chat_projects::Project { name: "Game".into(), group: "Games".into(), path: "D:\\Work\\Game".into() }];
+        let jpg = [0xFFu8, 0xD8, 0xFF, 0xE0, 5, 6];
+        chat_thumbs::set(&ctx.dir, "project", "D:/Work/Game", Some(&jpg)).unwrap();
+        chat_thumbs::set(&ctx.dir, "chat", "sess-2", Some(&jpg)).unwrap();
+        chat_projects::set(&ctx.dir, "sess-1", Some("Game")).unwrap();
+        chat_projects::set(&ctx.dir, "sess-2", Some("Game")).unwrap();
+        let list = json!([
+            { "id": "job1", "session_id": "sess-1", "cwd": "D:\\Work", "name": "a" },
+            { "id": "job2", "session_id": "sess-2", "cwd": "D:\\Work", "name": "b" },
+            { "id": "job3", "session_id": "sess-3", "cwd": "D:\\Work", "name": "c" }
+        ]);
+        let out = with_projects(with_colors(list, &ctx.dir), &ctx.dir, &projects);
+        assert_eq!(out[0]["project"], "Game");
+        assert_eq!(out[0]["project_group"], "Games");
+        let project_pic = out[0]["thumb"].as_str().expect("the project's picture").to_string();
+        assert_ne!(out[1]["thumb"], project_pic, "a chat's own picture is kept");
+        assert!(out[1]["thumb"].is_string());
+        assert!(out[2].get("project").is_none() && out[2].get("thumb").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn file_serves_uploaded_pictures_only() {
+        let ctx = test_ctx("fileget");
+        let token = pair_test_device(&ctx, "d1");
+        let base = serve_test(ctx.clone()).await;
+        let up: Value = upload_post(&base, Some(&token), "?name=shot.jpg", vec![9; 20]).await.json().await.unwrap();
+        let path = up["path"].as_str().unwrap().to_string();
+        let get = |p: String, t: Option<&str>| {
+            let mut r = test_client().get(format!("{base}/api/chat/file")).query(&[("path", p)]);
+            if let Some(t) = t {
+                r = r.header("Authorization", format!("Bearer {t}"));
+            }
+            r.send()
+        };
+        assert_eq!(get(path.clone(), None).await.unwrap().status(), 401);
+        let r = get(path.clone(), Some(&token)).await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "image/jpeg");
+        assert_eq!(r.bytes().await.unwrap().to_vec(), vec![9; 20]);
+        // Anything that is not a picture in uploads/<date>/ is refused.
+        std::fs::write(ctx.dir.join("remote.png"), b"x").unwrap();
+        let doc: Value = upload_post(&base, Some(&token), "?name=a.pdf", vec![1]).await.json().await.unwrap();
+        let outside = ctx.dir.join("remote.png").to_string_lossy().into_owned();
+        for bad in [outside, doc["path"].as_str().unwrap().to_string(), r"C:\Windows\win.ini".to_string(), String::new()] {
+            assert_eq!(get(bad.clone(), Some(&token)).await.unwrap().status(), 404, "{bad}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

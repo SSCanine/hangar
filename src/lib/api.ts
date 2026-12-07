@@ -5,7 +5,9 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import type { ChatSession, ClaudeConversation, Note, NoteFields, PhoneStatus, RemoteStatus, GpuStats, LoadedModel, Overview, Registry, RolesConfig, SysStats, Tool, ToolStatus } from "./types";
 import type { ProcSnapshot } from "./procmatch";
-import { mockChats, mockConversation, mockInbox } from "./chatMocks";
+import { mockChats, mockConversation, mockInbox, mockProjectList, mockProjects, mockThumbs } from "./chatMocks";
+import type { ChatThumbs } from "./chatThumbs";
+import type { ChatProjects, ProjectRef } from "./chatProjects";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -116,6 +118,9 @@ export const api = {
   clipboardGrab: (): Promise<{ files: string[]; text: string | null }> => (inTauri ? invoke("clipboard_grab") : Promise.resolve({ files: [], text: null })),
   /** Saves a dropped file that has no path on disk (base64 bytes); returns where it went. */
   attachSave: (name: string, data: string): Promise<string> => invoke("attach_save", { name, data }),
+  /** A picture's bytes, for showing it in a chat. Outside the app (browser preview) Hangar's own mark stands in. */
+  imageRead: (path: string): Promise<ArrayBuffer> =>
+    inTauri ? invoke<ArrayBuffer>("image_read", { path }) : fetch("/hangar-mark.png").then((r) => r.arrayBuffer()),
   onDrop: (cb: (e: { token: string; paths: string[] }) => void): Promise<UnlistenFn> =>
     inTauri ? listen<{ token: string; paths: string[] }>("hangar://drop", (e) => cb(e.payload)) : Promise.resolve(() => {}),
   chatsSend: (id: string, sessionId: string, cwd: string, name: string, text: string): Promise<SentResult> =>
@@ -127,6 +132,9 @@ export const api = {
   sessionStamp: (sessionId: string, cwd: string): Promise<[number, number] | null> =>
     inTauri ? invoke("session_stamp", { sessionId, cwd }) : Promise.resolve([1, 1]),
   chatsStop: (id: string): Promise<void> => invoke("chats_stop", { id }),
+  /** The model a chat started in this folder will use (from Claude Code's settings). */
+  chatsDefaultModel: (cwd: string): Promise<{ model: string; source: string }> =>
+    inTauri ? invoke("chats_default_model", { cwd }) : Promise.resolve({ model: "fable", source: "C:\\Users\\me\\.claude\\settings.json" }),
   /** Chat color tags saved on the PC (shared with the phone page); null = nothing saved yet. */
   chatColorsGet: (): Promise<Record<string, string> | null> => (inTauri ? invoke("chat_colors_get") : Promise.resolve(null)),
   chatColorSet: (id: string, sessionId: string, color: string | null): Promise<Record<string, string>> => invoke("chat_color_set", { id, sessionId, color }),
@@ -134,6 +142,16 @@ export const api = {
   chatNamesGet: (): Promise<Record<string, string>> => (inTauri ? invoke("chat_names_get") : Promise.resolve({})),
   chatNameSet: (id: string, sessionId: string, name: string): Promise<Record<string, string>> => invoke("chat_name_set", { id, sessionId, name }),
   chatColorsImport: (colors: Record<string, string>): Promise<Record<string, string>> => invoke("chat_colors_import", { colors }),
+  /** Pictures on chats and project folders: key -> path of Hangar's own small copy. */
+  chatThumbsGet: (): Promise<ChatThumbs> => (inTauri ? invoke("chat_thumbs_get") : Promise.resolve(mockThumbs())),
+  /** Sets one picture (base64 JPEG or PNG) or takes it off (null). scope: "chat" (key = session or job id) or "project" (key = folder). */
+  chatThumbSet: (scope: "chat" | "project", key: string, data: string | null): Promise<ChatThumbs> => invoke("chat_thumb_set", { scope, key, data }),
+  /** Each chat's project, worked out from the folders it worked in (cached on the PC). */
+  chatProjectsGet: (chats: { id: string; session_id: string; cwd: string }[]): Promise<ChatProjects> =>
+    inTauri ? invoke("chat_projects_get", { chats }) : Promise.resolve(mockProjects()),
+  /** Picks a chat's project by hand ("" = none); null hands it back to the automatic pick. */
+  chatProjectSet: (key: string, project: string | null): Promise<void> => invoke("chat_project_set", { key, project }),
+  chatProjectsList: (): Promise<ProjectRef[]> => (inTauri ? invoke("chat_projects_list") : Promise.resolve(mockProjectList())),
   chatsNew: (cwd: string, name: string, prompt: string): Promise<string> => invoke("chats_new", { cwd, name, prompt }),
   chatsOpenExternal: (id: string, title: string): Promise<void> => invoke("chats_open_external", { id, title }),
   /** Stops the chat if needed and moves its files to ~/.claude/chat-archive. Returns that folder ("" if nothing was on disk). */

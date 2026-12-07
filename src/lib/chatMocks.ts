@@ -17,6 +17,10 @@ export function mockChats(): ChatSession[] {
       id: "c9d0e1f2", session_id: "c9d0e1f2-0000-4000-8000-000000000003", name: "VS Code session", cwd: "D:\\Projects",
       kind: "interactive", status: "idle", state: "", detail: "", updated: now - 600_000, running: true,
     },
+    {
+      id: "0d1e2f3a", session_id: "0d1e2f3a-0000-4000-8000-000000000004", name: "phone photos", cwd: "D:\\Projects\\notes-app",
+      kind: "background", status: "waiting", state: "blocked", detail: "Asked which build to ship", updated: now - 240_000, running: true,
+    },
   ];
 }
 
@@ -24,6 +28,8 @@ export function mockConversation(sessionId: string): ClaudeConversation {
   return {
     session_id: sessionId, title: "", cwd: "D:\\Projects\\notes-app", path: "", modified: 0, total: 6,
     messages: [
+      { role: "user", text: "What is this error?\n\nAttached files:\n- C:\\Users\\me\\Pictures\\IMG_0042.jpg\n- C:\\Users\\me\\Pictures\\shot two.png\n- D:\\notes\\log.txt", at: "" },
+      { role: "user", text: "Attached files:\n- C:\\Users\\me\\Pictures\\solo.png", at: "" },
       { role: "user", text: "Can the notes list get a search box?", at: "" },
       { role: "assistant", text: "Yes. Let me look at how the list is built first.", at: "" },
       { role: "tool", text: "Read: D:\\Projects\\notes-app\\src\\NotesList.tsx", at: "" },
@@ -53,4 +59,26 @@ export function mockInbox(): InboxItem[] {
       text: "Nothing has been deleted yet; I need one yes from you first.\n\n**1. Old builds**\n- 14 build folders are older than a month, 4.1 GB in all.\n- They would go to the Recycle Bin.\n\n**2. Logs**\nThe log folder is 300 MB; I left it alone.\n\nReply yes to move the old builds to the Recycle Bin.",
     },
   ];
+}
+
+/** Preview only: the first chat has its own picture, and every chat in one folder shares another. */
+export function mockThumbs(): { chats: Record<string, string>; projects: Record<string, string> } {
+  return { chats: { "a1b2c3d4-0000-4000-8000-000000000001": "C:/preview/own.png" }, projects: { "d:/projects/dashboard": "C:/preview/project.png" } };
+}
+
+/** Preview only. */
+export function mockProjectList(): { name: string; group: string; path: string }[] {
+  return [
+    { name: "Notes app", group: "Apps", path: "D:\\Projects\\notes-app" },
+    { name: "Dashboard", group: "Apps", path: "D:\\Projects\\dashboard" },
+    { name: "Garden planner", group: "Home", path: "D:\\Projects\\garden" },
+  ];
+}
+export function mockProjects(): Record<string, { name: string; group: string; path: string; manual: boolean }> {
+  const [notes, dash] = mockProjectList();
+  return {
+    "a1b2c3d4-0000-4000-8000-000000000001": { ...notes, manual: false },
+    "0d1e2f3a-0000-4000-8000-000000000004": { ...notes, manual: true },
+    "e5f6a7b8-0000-4000-8000-000000000002": { ...dash, manual: false },
+  };
 }

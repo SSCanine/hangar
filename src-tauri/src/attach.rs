@@ -109,6 +109,25 @@ pub async fn attach_save(app: tauri::AppHandle, name: String, data: String) -> R
         .map_err(|e| e.to_string())?
 }
 
+/// The bytes of a picture named in a chat message, for the thumbnail and the viewer in Chats.
+/// Pictures only (by extension), read as they are; nothing is copied or changed.
+#[tauri::command]
+pub async fn image_read(path: String) -> Result<tauri::ipc::Response, String> {
+    let p = PathBuf::from(&path);
+    if !p.is_absolute() || crate::uploads::image_type(&path).is_none() {
+        return Err("Not a picture Hangar can show.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let meta = std::fs::metadata(&p).map_err(|_| "That picture isn't there anymore.".to_string())?;
+        if !meta.is_file() || meta.len() > crate::uploads::IMAGE_MAX {
+            return Err("That picture is too big to show here.".to_string());
+        }
+        std::fs::read(&p).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// The page sends `{"hangarDrop": "<token>"}` with the dropped File objects through
 /// `chrome.webview.postMessageWithAdditionalObjects`; WebView2 hands the host each file's real
 /// path, which goes back as a `hangar://drop` event `{token, paths}`. Tauri's own IPC handler

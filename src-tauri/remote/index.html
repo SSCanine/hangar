@@ -33,7 +33,7 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--g
 /* Layout */
 #app { display: flex; flex-direction: column; height: var(--app-h, 100%); }
 /* Full-screen layers follow --app-h too (see fitHeight: iOS can report a short viewport). */
-.sheet, #dialog, #pair { bottom: auto !important; height: var(--app-h, 100%); top: var(--app-top, 0px) !important; }
+.sheet, #dialog, #pair, #viewer { bottom: auto !important; height: var(--app-h, 100%); top: var(--app-top, 0px) !important; }
 /* Keyboard open: it covers the home bar, so the composer sits right on top of the keyboard. */
 html.kb { --bottom: 0px; }
 /* One screen at a time, like a native app: while a chat or form is open the tab screen behind it
@@ -85,6 +85,7 @@ nav.tabs svg { width: 24px; height: 24px; }
 .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sub { color: var(--dim); font-size: 13px; }
 .faint { color: var(--faint); font-size: 12px; }
+.cthumb { width: 46px; height: 46px; border-radius: 10px; flex: none; background: var(--night) center / cover no-repeat; }
 .clip2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 99px; font-size: 12px;
   background: var(--raise); color: var(--dim); white-space: nowrap; }
@@ -157,6 +158,34 @@ h2.sec:first-child { margin-top: 4px; }
 .msg.user { margin-left: auto; background: color-mix(in srgb, var(--gold) 20%, var(--panel)); border-bottom-right-radius: 5px; }
 .msg.assistant { background: var(--panel); border: 1px solid var(--line); border-bottom-left-radius: 5px; }
 .msg.pending { opacity: .6; }
+/* Photos and files sent with a message. Tiles keep one size, so a photo arriving never moves the list. */
+.pics { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.pics:first-child { margin-top: 0; }
+.pic { width: 104px; height: 104px; padding: 0; border-radius: 10px; overflow: hidden; flex: none; background: var(--night);
+  color: var(--faint); font-size: 11px; line-height: 1.25; display: grid; place-items: center; text-align: center; }
+.pics.solo .pic { width: 208px; height: 208px; }
+.pic img { width: 100%; height: 100%; object-fit: cover; display: block; -webkit-user-drag: none; -webkit-touch-callout: none; }
+.pic.gone, .pics.solo .pic.gone { width: 104px; height: 64px; padding: 0 8px; }
+.fchip { display: inline-flex; align-items: center; gap: 6px; height: 30px; max-width: 100%; padding: 0 10px; border-radius: 9px;
+  background: var(--night); font-size: 12.5px; }
+.fchip svg { width: 14px; height: 14px; flex: none; color: var(--dim); }
+.fchip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Full-screen photo viewer */
+#viewer { position: fixed; inset: 0; z-index: 45; background: #000; display: flex; flex-direction: column; }
+.vbar { min-height: calc(var(--top) + 34px); padding: calc(var(--top) + 8px) 12px 6px; text-align: center; color: #fff; font-size: 14px;
+  font-variant-numeric: tabular-nums; opacity: .8; }
+#vStage { flex: 1; min-height: 0; position: relative; overflow: hidden; touch-action: none; }
+/* The photo's menu: save it to the phone, or go back to the chat. */
+.vmenu { display: flex; gap: 10px; padding: 10px 14px calc(var(--bottom) + 12px); }
+.vmenu button { flex: 1; height: 50px; border-radius: 14px; background: rgba(255,255,255,.14); color: #fff; font-size: 15.5px; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.vmenu button:active { background: rgba(255,255,255,.26); }
+.vmenu #vSave { background: var(--gold); color: var(--night); }
+.vmenu #vSave:disabled { opacity: .5; }
+.vmenu svg { width: 20px; height: 20px; }
+#vImg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transform-origin: 50% 50%; will-change: transform;
+  -webkit-user-drag: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: default; }
+#vNote { position: absolute; inset: 0; display: grid; place-items: center; color: rgba(255,255,255,.6); font-size: 14px; pointer-events: none; }
 .msg .t { font-size: 11px; color: var(--faint); margin-top: 4px; }
 .md p { margin: 0 0 .5em; } .md p:last-child { margin-bottom: 0; }
 .md code { background: var(--night); padding: .1em .35em; border-radius: 5px; font-size: .9em; }
@@ -243,6 +272,14 @@ h2.sec:first-child { margin-top: 4px; }
 </div>
 <div id="toast"></div>
 <div id="dialog" class="hidden"></div>
+<div id="viewer" class="hidden" role="dialog" aria-label="Photo">
+  <div class="vbar"><span id="vCount"></span></div>
+  <div id="vStage"><div id="vNote"></div><img id="vImg" alt="" draggable="false"></div>
+  <div class="vmenu">
+    <button type="button" id="vSave"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Save to iPhone</button>
+    <button type="button" id="vClose"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>Back to chat</button>
+  </div>
+</div>
 <div id="pair" class="hidden">
   <img src="/icon.png" alt="">
   <h1>Pair with Hangar</h1>
@@ -681,11 +718,13 @@ function renderChats() {
   const shown = S.onlyTag ? S.chats.filter(c => c.color === S.onlyTag) : S.chats;
   const live = shown.filter(c => c.running), past = shown.filter(c => !c.running).slice(0, 25);
   const card = c => `<button class="card${tagOf(c) ? " tag" : ""}" style="width:100%;text-align:left;display:block${tagOf(c) ? ";--tag:" + tagOf(c).hex : ""}" data-chat="${esc(c.id)}">
+      <div class="row" style="align-items:flex-start">${c.thumb ? `<span class="cthumb" data-thumb="${esc(c.thumb)}"></span>` : ""}<div class="grow" style="min-width:0">
       <div class="row"><div class="grow title">${esc(chatName(c))}</div>${chatChip(c)}</div>
       ${c.detail ? `<div class="sub clip2" style="margin-top:4px">${esc(c.detail)}</div>` : ""}
-      <div class="faint" style="margin-top:4px">${esc(base(c.cwd))} · ${ago(c.updated)}</div></button>`;
+      <div class="faint" style="margin-top:4px">${esc(c.project || base(c.cwd))} · ${ago(c.updated)}</div></div></div></button>`;
   setHTML(m, openTiles() + bar + (live.length ? `<h2 class="sec">Running</h2>` + live.map(card).join("") : S.onlyTag ? "" : `<div class="empty">No Claude sessions running.<br>Tap New to start one.</div>`)
     + (past.length ? `<h2 class="sec">Recent</h2>` + past.map(card).join("") : ""));
+  hydrateThumbs(m);
 }
 
 function chatSheet() {
@@ -722,6 +761,8 @@ function chatSheet() {
   $("#msgJump").onclick = () => pin.toBottom(true);
   // Tapping the conversation puts the keyboard away, like Messages (not when selecting text or tapping a link).
   $("#msgs").addEventListener("click", e => {
+    const pic = e.target.closest("[data-pic]");
+    if (pic) { ta.blur(); openViewer(pic); return; }
     if (document.activeElement === ta && !e.target.closest("a") && !String(getSelection() || "")) ta.blur();
   });
   pin.attach($("#msgs"));
@@ -831,6 +872,7 @@ function showChatSheet() {
   paintMsgs(true);
 }
 function closeChat() {
+  closeViewer();
   termClose(); S.chat = null; $("#chatSheet")?.classList.add("hidden");
   // The list behind was not redrawn while the chat was open: show a rename or new color at once.
   if (S.tab === "chats") renderChats();
@@ -898,8 +940,9 @@ function msgEl(m, key, fresh) {
   const el = document.createElement("div");
   el.className = "msg " + m.role + (fresh ? " new" : "");
   el.dataset.key = key;
-  el.innerHTML = `<div class="md">${md(m.text)}</div>${m.at ? `<div class="t">${esc(msgTime(m.at))}</div>` : ""}`;
+  el.innerHTML = `<div class="md">${bodyHtml(m)}</div>${m.at ? `<div class="t">${esc(msgTime(m.at))}</div>` : ""}`;
   el.__m = { role: m.role, text: m.text, at: m.at };
+  hydratePics(el);
   if (fresh) el.addEventListener("animationend", () => el.classList.remove("new"), { once: true });
   return el;
 }
@@ -925,7 +968,7 @@ function syncList(animate) {
     const key = first + i;
     const el = byKey.get(key);
     if (el) {
-      if (el.__m.text !== m.text) { el.firstChild.innerHTML = md(m.text); el.__m.text = m.text; }
+      if (el.__m.text !== m.text) { el.firstChild.innerHTML = bodyHtml(m); el.__m.text = m.text; hydratePics(el); }
       if (el.__m.at !== m.at) { el.__m.at = m.at; const t = el.querySelector(".t"); if (t) t.textContent = msgTime(m.at); }
     } else if (key > last) {
       frag.append(msgEl(m, key, animate && els.length > 0));
@@ -945,8 +988,9 @@ function paintMsgs(forceBottom) {
     const note = !ch.session_id ? "Starting the session…" : !ch.messages ? "Loading…"
       : (!ch.messages.length && !ch.pending.length) ? "No messages yet." : "";
     setHTML($("#msgNote"), note ? `<div class="empty">${esc(note)}</div>` : "");
-    setHTML($("#msgPend"), ch.pending.map(p => `<div class="msg user pending"><div class="md">${md(p.text)}</div><div class="t">${esc(p.state)}</div>`
+    setHTML($("#msgPend"), ch.pending.map(p => `<div class="msg user pending"><div class="md">${bodyHtml({ role: "user", text: p.text })}</div><div class="t">${esc(p.state)}</div>`
       + `${p.dialog ? `<button class="btn small gold" data-open-term>Answer in Terminal</button>` : ""}</div>`).join(""));
+    hydratePics($("#msgPend"));
     // Trim the oldest once there are lots, but only while following the bottom (nothing up there is in view).
     const list = $("#msgList");
     if (pin.stuck && !pin.touching) while (list.children.length > MAX_KEPT) list.firstChild.remove();
@@ -1244,6 +1288,237 @@ function wireTerm(el) {
   };
 }
 
+// ---------- Photos in the conversation ----------
+// A message with attachments ends in "Attached files:" and one "- path" line each (attachBlock).
+// Photos saved under Hangar's uploads folder show as thumbnails; tapping one opens the viewer.
+// They come from /api/chat/file with the device token, so they are fetched here, not by <img src>.
+const UP_IMG = /[\\/]uploads[\\/]\d{4}-\d\d-\d\d[\\/][^\\/]+\.(jpe?g|png|gif|webp|bmp)$/i;
+function splitAttached(text) {
+  const s = String(text || "").replace(/\s+$/, "");
+  const mark = "Attached files:\n";
+  const at = s.lastIndexOf(mark);
+  if (at < 0 || (at > 0 && s[at - 1] !== "\n")) return { text: s, files: [] };
+  const lines = s.slice(at + mark.length).split("\n");
+  if (!lines.every(l => /^- \S/.test(l))) return { text: s, files: [] };
+  return { text: s.slice(0, at).trim(), files: lines.map(l => l.slice(2).trim()) };
+}
+// The name as it was sent: the last part of the path, without the id Hangar puts in front.
+function fileName(p) { return (String(p).split(/[\\/]/).filter(Boolean).pop() || String(p)).replace(/^[0-9a-f]{8}-(?=.)/, ""); }
+function bodyHtml(m) {
+  if (m.role !== "user") return md(m.text);
+  const a = splitAttached(m.text);
+  if (!a.files.length) return md(m.text);
+  const items = a.files.map(p => UP_IMG.test(p)
+    ? `<button class="pic" type="button" data-pic="${esc(p)}" aria-label="Open photo ${esc(fileName(p))}"></button>`
+    : `<span class="fchip">${ICON.clip}<span>${esc(fileName(p))}</span></span>`).join("");
+  const solo = a.files.length === 1 && UP_IMG.test(a.files[0]);
+  return (a.text ? md(a.text) : "") + `<div class="pics${solo ? " solo" : ""}">${items}</div>`;
+}
+const pics = new Map(); // path -> { promise, blob, url }
+function keepPic(path, blob) {
+  const p = { blob, url: URL.createObjectURL(blob) };
+  p.promise = Promise.resolve(p);
+  pics.set(path, p);
+  return p;
+}
+function loadPic(path, from) {
+  let p = pics.get(path);
+  if (p) return p.promise;
+  p = {};
+  p.promise = fetch(from || "/api/chat/file?path=" + encodeURIComponent(path), { headers: { Authorization: "Bearer " + token } })
+    .then(r => {
+      if (r.status === 404) { const e = new Error("This photo isn't on the PC anymore."); e.gone = true; throw e; }
+      if (!r.ok) throw new Error("Couldn't load the photo.");
+      return r.blob();
+    }, () => { throw new Error("Can't reach Hangar."); })
+    .then(b => { p.blob = b; p.url = URL.createObjectURL(b); return p; })
+    .catch(e => { if (!e.gone) pics.delete(path); throw e; }); // a missing file stays missing; anything else can be tried again
+  pics.set(path, p);
+  return p.promise;
+}
+function fillPic(b) {
+  const path = b.dataset.pic;
+  loadPic(path).then(p => {
+    b.classList.remove("gone");
+    b.innerHTML = `<img alt="" draggable="false" src="${p.url}">`;
+  }, e => {
+    b.classList.add("gone");
+    b.textContent = e.gone ? "Not on the PC anymore" : "Tap to load";
+  });
+}
+// Photos load when they come near the screen, so a long chat does not download every one at once.
+// (The margin only counts with the scrolling list itself as the root, so the watcher is made once the chat exists.)
+let picSeen = null;
+function hydratePics(root) {
+  if (!root) return;
+  if (!picSeen && "IntersectionObserver" in window && $("#msgs")) {
+    picSeen = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { picSeen.unobserve(e.target); fillPic(e.target); } }),
+      { root: $("#msgs"), rootMargin: "600px 0px" });
+  }
+  root.querySelectorAll("[data-pic]:not([data-on])").forEach(b => {
+    b.dataset.on = "1";
+    const p = pics.get(b.dataset.pic);
+    if (p && p.url) b.innerHTML = `<img alt="" draggable="false" src="${p.url}">`;
+    else if (picSeen) picSeen.observe(b);
+    else fillPic(b);
+  });
+}
+
+// Chat pictures (set in Hangar's Chats view, per chat or per project folder) on the chat cards.
+function hydrateThumbs(root) {
+  root.querySelectorAll("[data-thumb]:not([data-on])").forEach(el => {
+    el.dataset.on = "1";
+    const f = el.dataset.thumb, key = "thumb:" + f;
+    const show = p => { el.style.backgroundImage = `url("${p.url}")`; };
+    const have = pics.get(key);
+    if (have && have.url) show(have);
+    else loadPic(key, "/api/chat/thumb?f=" + encodeURIComponent(f)).then(show, () => el.remove());
+  });
+}
+
+// The viewer: pinch or double-tap to zoom, drag to move, swipe sideways for the next photo of the
+// same message, swipe down or the X to close. Save hands the photo to the iPhone's share sheet.
+const V = { list: [], i: 0, s: 1, x: 0, y: 0, pts: new Map(), one: null, two: null, lastTap: 0, axis: "" };
+const V_MAX = 6;
+function vPaint(smooth) {
+  const img = $("#vImg");
+  img.style.transition = smooth ? "transform .2s ease-out" : "none";
+  img.style.transform = `translate(${V.x}px, ${V.y}px) scale(${V.s})`;
+}
+// Keeps a zoomed photo from being dragged off the screen.
+function vClamp() {
+  const r = $("#vStage").getBoundingClientRect();
+  const mx = Math.max(0, r.width * (V.s - 1) / 2), my = Math.max(0, r.height * (V.s - 1) / 2);
+  V.x = Math.min(mx, Math.max(-mx, V.x));
+  V.y = Math.min(my, Math.max(-my, V.y));
+}
+function vShow(i) {
+  V.i = (i + V.list.length) % V.list.length;
+  V.s = 1; V.x = 0; V.y = 0;
+  const path = V.list[V.i];
+  const img = $("#vImg");
+  img.removeAttribute("src");
+  vPaint(false);
+  $("#vCount").textContent = V.list.length > 1 ? `${V.i + 1} of ${V.list.length}` : "";
+  $("#vNote").textContent = "Loading…";
+  loadPic(path).then(p => {
+    if (V.list[V.i] !== path) return;
+    img.src = p.url;
+    $("#vNote").textContent = "";
+  }, e => { if (V.list[V.i] === path) $("#vNote").textContent = e.message; });
+}
+function openViewer(tile) {
+  const all = [...(tile.closest(".msg") || tile.parentNode).querySelectorAll("[data-pic]")];
+  if (tile.classList.contains("gone") && !pics.has(tile.dataset.pic)) fillPic(tile); // "Tap to load"
+  V.list = all.map(b => b.dataset.pic);
+  V.pts.clear(); V.one = V.two = null;
+  $("#viewer").classList.remove("hidden");
+  vShow(Math.max(0, all.indexOf(tile)));
+}
+function closeViewer() {
+  const el = $("#viewer");
+  if (!el || el.classList.contains("hidden")) return;
+  el.classList.add("hidden");
+  $("#vImg").removeAttribute("src");
+  V.list = []; V.pts.clear();
+}
+async function saveViewed() {
+  const path = V.list[V.i];
+  if (!path) return;
+  const btn = $("#vSave");
+  btn.disabled = true;
+  try {
+    const p = await loadPic(path);
+    const type = p.blob.type || "image/jpeg";
+    const file = new File([p.blob], fileName(path), { type });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file] }); // the iPhone's sheet: Save Image puts it in Photos
+    } else {
+      // No share sheet for this page (it needs the https address): the photo's own menu can still save it.
+      toast("Press and hold the photo, then tap Save to Photos.");
+    }
+  } catch (e) {
+    if (e.name !== "AbortError") toast(e.message || "Couldn't save the photo.", true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+(function wireViewer() {
+  const stage = $("#vStage");
+  const mid = () => { const [a, b] = [...V.pts.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 }; };
+  const center = () => { const r = stage.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+  const startOne = () => { const [a] = [...V.pts.values()]; V.one = { x: a.x, y: a.y, t: Date.now(), ox: V.x, oy: V.y, moved: 0 }; V.axis = ""; };
+  $("#vClose").onclick = closeViewer;
+  $("#vSave").onclick = saveViewed;
+  stage.addEventListener("pointerdown", e => {
+    if (V.pts.size >= 2) return;
+    try { stage.setPointerCapture(e.pointerId); } catch {}
+    V.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (V.pts.size === 1) startOne();
+    else { V.one = null; V.two = { ...mid(), s: V.s, ox: V.x, oy: V.y }; }
+  });
+  stage.addEventListener("pointermove", e => {
+    const pt = V.pts.get(e.pointerId);
+    if (!pt) return;
+    pt.x = e.clientX; pt.y = e.clientY;
+    if (V.pts.size === 2 && V.two) {
+      // Zoom around the spot between the fingers: what was under them stays under them.
+      const m = mid(), c = center(), t = V.two;
+      V.s = Math.min(V_MAX, Math.max(1, t.s * m.d / t.d));
+      const k = V.s / t.s;
+      V.x = (m.x - c.x) - ((t.x - c.x) - t.ox) * k;
+      V.y = (m.y - c.y) - ((t.y - c.y) - t.oy) * k;
+      vClamp();
+      vPaint(false);
+    } else if (V.pts.size === 1 && V.one) {
+      const dx = pt.x - V.one.x, dy = pt.y - V.one.y;
+      V.one.moved = Math.max(V.one.moved, Math.hypot(dx, dy));
+      if (V.s > 1) { V.x = V.one.ox + dx; V.y = V.one.oy + dy; vClamp(); }
+      else {
+        if (!V.axis && V.one.moved > 10) V.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+        V.x = V.axis === "x" && V.list.length > 1 ? dx : 0;
+        V.y = V.axis === "y" ? Math.max(0, dy) : 0;
+      }
+      vPaint(false);
+    }
+  });
+  const up = e => {
+    const pt = V.pts.get(e.pointerId);
+    if (!pt) return;
+    V.pts.delete(e.pointerId);
+    if (V.pts.size === 1) { V.two = null; startOne(); V.one.moved = 99; return; } // one finger left after a pinch: keep dragging, no tap
+    if (V.pts.size) return;
+    const one = V.one;
+    V.one = V.two = null;
+    if (!one) { if (V.s < 1.05) { V.s = 1; V.x = V.y = 0; } vClamp(); vPaint(true); return; }
+    const dx = pt.x - one.x, dy = pt.y - one.y, now = Date.now();
+    if (one.moved < 10 && now - one.t < 350 && e.type === "pointerup") {
+      if (now - V.lastTap < 320) {
+        // Double tap: zoom in on that spot, or back out.
+        V.lastTap = 0;
+        if (V.s > 1) { V.s = 1; V.x = V.y = 0; }
+        else { const c = center(); V.s = 2.5; V.x = -(pt.x - c.x) * 1.5; V.y = -(pt.y - c.y) * 1.5; vClamp(); }
+        vPaint(true);
+      } else V.lastTap = now;
+      return;
+    }
+    if (V.s <= 1) {
+      if (V.axis === "x" && Math.abs(dx) > 60 && V.list.length > 1) { vShow(V.i + (dx < 0 ? 1 : -1)); return; }
+      if (V.axis === "y" && dy > 110) { closeViewer(); return; }
+      V.x = V.y = 0;
+    } else vClamp();
+    vPaint(true);
+  };
+  stage.addEventListener("pointerup", up);
+  stage.addEventListener("pointercancel", up);
+  addEventListener("keydown", e => {
+    if ($("#viewer").classList.contains("hidden")) return;
+    if (e.key === "Escape") closeViewer();
+    if (e.key === "ArrowRight" && V.list.length > 1) vShow(V.i + 1);
+    if (e.key === "ArrowLeft" && V.list.length > 1) vShow(V.i - 1);
+  });
+})();
+
 // ---------- Attachments (paperclip in the reply composer and the New chat sheet) ----------
 // Photos are re-encoded here (JPEG, long edge at most 2048 px, which also drops EXIF and GPS),
 // uploaded only when the message is sent, and listed by their path on the PC at the end of it.
@@ -1309,6 +1584,7 @@ async function uploadFile(item) {
     headers: { Authorization: "Bearer " + token, "Content-Type": item.blob.type || "application/octet-stream" },
     body: item.blob,
   });
+  if (/^image\//.test(item.blob.type) && UP_IMG.test(r.path)) keepPic(r.path, item.blob);
   return r.path;
 }
 // Uploads in order; an item keeps its path, so a retry after a failed send doesn't upload it twice.
@@ -1722,6 +1998,7 @@ function checkPage() {
   if (!now || now === PAGE_VERSION || PAGE_VERSION.startsWith("__")) return;
   if (typing() || replyBusy || $("#chatIn")?.value.trim() || S.attach.reply.length || S.attach.fresh.length) return;
   if (T) return; // not in the middle of answering something in the Terminal
+  if (!$("#viewer").classList.contains("hidden")) return; // not while looking at a photo
   if (!$("#dialog").classList.contains("hidden") || document.querySelector("body > .sheet:not(.hidden):not(#chatSheet)")) return;
   const ch = S.chat;
   history.replaceState(null, "", ch && ch.session_id ? `/#chat=${encodeURIComponent(ch.session_id)}&cwd=${encodeURIComponent(ch.cwd || "")}` : "/");

@@ -1,9 +1,10 @@
-// Read-aloud player: one voice at a time, long text in sentence chunks so speech starts in a
-// second or two, the next chunk prepared while the current one plays, stoppable any time.
+// Read-aloud player: one voice at a time. The reply is first turned into a speech script
+// (speechScript.ts): whole sentences with the pause that follows each. Lines are prepared a
+// couple ahead of the one playing, so speech starts in a second or two and never waits mid-reply.
 import { api, errText, inTauri } from "./api";
 import { ensureRunning } from "./actions";
 import { useStore } from "./store";
-import { speakable } from "./voice";
+import { speechScript, type Line } from "./speechScript";
 
 type Listener = (playingKey: string | null, loading: boolean) => void;
 
@@ -21,22 +22,6 @@ export function onSpeech(l: Listener): () => void {
   listeners.add(l);
   l(playingKey, loading);
   return () => listeners.delete(l);
-}
-
-/** Splits text into chunks of whole sentences, about `size` characters each. */
-export function chunks(text: string, size = 320): string[] {
-  const sentences = text.match(/[^.!?\n]+[.!?]*\s*|\n+/g) ?? [text];
-  const out: string[] = [];
-  let cur = "";
-  for (const s of sentences) {
-    if (cur && (cur + s).length > size) {
-      out.push(cur.trim());
-      cur = "";
-    }
-    cur += s;
-  }
-  if (cur.trim()) out.push(cur.trim());
-  return out.filter((c) => /[A-Za-z0-9]/.test(c));
 }
 
 async function synth(text: string): Promise<Blob> {
@@ -66,26 +51,54 @@ function playBlob(blob: Blob, my: number): Promise<void> {
   });
 }
 
+/** How many lines to have ready beyond the one playing. */
+const AHEAD = 2;
+
+/** The script for a reply, shaped for the chosen voice. */
+export function scriptFor(markdown: string): Line[] {
+  return speechScript(markdown);
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
 /** Reads `text` aloud. Pressing play on the same key again stops it. */
 export async function speak(key: string, markdown: string): Promise<void> {
   if (!inTauri) return;
   if (playingKey === key) return stop();
   stop();
   const my = ++run;
-  const parts = chunks(speakable(markdown, 100_000));
-  if (!parts.length) return;
+  const lines = scriptFor(markdown);
+  if (!lines.length) return;
   playingKey = key;
   loading = true;
   emit();
+  // Lines are prepared in order, one request at a time, up to AHEAD beyond the one playing.
+  const ready: Promise<Blob>[] = [];
+  const prepare = (upTo: number) => {
+    while (ready.length <= Math.min(upTo, lines.length - 1)) {
+      const i = ready.length;
+      const before: Promise<unknown> = i ? ready[i - 1].catch(() => {}) : Promise.resolve();
+      ready.push(
+        before.then(() => {
+          if (my !== run) throw new Error("stopped");
+          return synth(lines[i].text);
+        }),
+      );
+      ready[i].catch(() => {}); // a line that is never played must not raise an unhandled error
+    }
+  };
   try {
-    let next: Promise<Blob> | null = synth(parts[0]);
-    for (let i = 0; i < parts.length && my === run; i++) {
-      const blob: Blob = await next!;
-      next = i + 1 < parts.length ? synth(parts[i + 1]) : null;   // prepare the next chunk meanwhile
+    const speed = Math.min(Math.max(useStore.getState().ttsSpeed || 1, 0.5), 2);
+    for (let i = 0; i < lines.length && my === run; i++) {
+      prepare(i + AHEAD);
+      const blob = await ready[i];
       if (my !== run) break;
       loading = false;
       emit();
       await playBlob(blob, my);
+      if (my === run && lines[i].pause) await wait(lines[i].pause / speed);
     }
   } catch (e) {
     if (my === run) useStore.getState().toast(`Couldn't read it aloud: ${errText(e)}`, "bad");

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import clsx from "clsx";
 import { useEffect, useState } from "react";
 import { inTauri } from "../lib/api";
+import { UsagePanel } from "./UsagePanel";
 
 // Reads %APPDATA%\app.hangar.desktop\claude-usage.json (written by tools/claude-usage-statusline.mjs
 // from Claude Code's status line). Read-only: no credentials, no usage API.
@@ -62,6 +63,7 @@ const pctText = (w: UsageWindow | null) => (w ? `${Math.round(w.pct)}%` : "--");
 export function ClaudeMeter() {
   const [usage, setUsage] = useState<ClaudeUsage | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [open, setOpen] = useState(false);
   const [, setTick] = useState(0);
 
   useEffect(() => {
@@ -109,9 +111,17 @@ export function ClaudeMeter() {
       : lines.join(" / ");
 
   return (
-    <div
-      className={clsx("flex items-center gap-2 h-7 text-[12px] num shrink-0 transition-opacity", stale && "opacity-50", textRed ? "text-bad" : textAmber ? "text-warn" : "text-dim")}
-      title={title}
+    <>
+    <button
+      id="hangar-claude-meter"
+      onClick={() => setOpen((o) => !o)}
+      className={clsx(
+        "flex items-center gap-2 h-7 px-1.5 -mx-1.5 rounded-lg text-[12px] num shrink-0 transition-[opacity,background-color] hover:bg-raise/60",
+        open && "bg-raise",
+        stale && "opacity-50",
+        textRed ? "text-bad" : textAmber ? "text-warn" : "text-dim",
+      )}
+      title={`${title}\nClick for the breakdown by machine`}
     >
       <span className="text-faint hidden min-[1536px]:inline">Claude</span>
       <div className="h-1.5 w-12 rounded-full bg-raise overflow-hidden hidden min-[1536px]:block">
@@ -123,6 +133,8 @@ export function ClaudeMeter() {
       <span className="inline-block min-[1536px]:hidden w-[76px] text-right whitespace-nowrap">
         {pctText(week)} <span className="text-faint">·</span> {pctText(five)}
       </span>
-    </div>
+    </button>
+    {open && <UsagePanel week={week} five={five} anchor="hangar-claude-meter" onClose={() => setOpen(false)} />}
+    </>
   );
 }

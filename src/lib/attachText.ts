@@ -13,3 +13,18 @@ export const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ??
 
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 export const isImage = (p: string) => IMAGE.test(p);
+
+const MARK = "Attached files:\n";
+
+/** The reverse of attachBlock: what was typed, and the paths that were sent with it. */
+export function splitAttached(message: string): { text: string; files: string[] } {
+  const s = message.replace(/\s+$/, "");
+  const at = s.lastIndexOf(MARK);
+  if (at < 0 || (at > 0 && s[at - 1] !== "\n")) return { text: s, files: [] };
+  const lines = s.slice(at + MARK.length).split("\n");
+  if (!lines.every((l) => /^- \S/.test(l))) return { text: s, files: [] };
+  return { text: s.slice(0, at).trim(), files: lines.map((l) => l.slice(2).trim()) };
+}
+
+/** A file's name as it was sent: Hangar's uploads get an 8-character id in front, which is left off. */
+export const shownName = (p: string) => baseName(p).replace(/^[0-9a-f]{8}-(?=.)/, "");

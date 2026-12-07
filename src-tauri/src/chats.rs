@@ -107,7 +107,7 @@ fn ms(v: &Value) -> i64 {
 }
 
 /// "2026-10-19T06:54:12.345Z" -> epoch ms (UTC). Enough for sorting and "5 min ago".
-fn parse_iso_ms(s: &str) -> Option<i64> {
+pub(crate) fn parse_iso_ms(s: &str) -> Option<i64> {
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
@@ -381,6 +381,52 @@ pub async fn chats_new(cwd: String, name: String, prompt: String) -> Result<Stri
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The model a new chat started in a folder will use, and where that is set.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct DefaultModel {
+    /// As written in the settings ("fable", "claude-opus-5-5"); empty = Claude Code's own default.
+    model: String,
+    /// The settings file (or "ANTHROPIC_MODEL") that sets it; empty when nothing does.
+    source: String,
+}
+
+/// Claude Code's own order: the ANTHROPIC_MODEL variable beats the `model` setting, and the
+/// folder's settings.local.json beats its settings.json, which beats the user's settings.json.
+/// `files` come most specific first, each with its text (None = missing).
+pub fn pick_model(files: &[(String, Option<String>)], env_model: Option<String>) -> DefaultModel {
+    let parsed: Vec<(&String, Value)> = files.iter().filter_map(|(p, t)| Some((p, serde_json::from_str::<Value>(t.as_deref()?).ok()?))).collect();
+    let text = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    for (path, v) in &parsed {
+        if let Some(m) = text(&v["env"]["ANTHROPIC_MODEL"]) {
+            return DefaultModel { model: m, source: format!("ANTHROPIC_MODEL in {path}") };
+        }
+    }
+    if let Some(m) = env_model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) {
+        return DefaultModel { model: m, source: "ANTHROPIC_MODEL".into() };
+    }
+    for (path, v) in &parsed {
+        if let Some(m) = text(&v["model"]) {
+            return DefaultModel { model: m, source: (*path).clone() };
+        }
+    }
+    DefaultModel { model: String::new(), source: String::new() }
+}
+
+/// What model a chat started in `cwd` will use (read from the settings files; nothing is started).
+#[tauri::command]
+pub fn chats_default_model(cwd: String) -> DefaultModel {
+    let mut paths: Vec<std::path::PathBuf> = Vec::new();
+    if std::path::Path::new(&cwd).is_dir() {
+        paths.push(std::path::Path::new(&cwd).join(".claude").join("settings.local.json"));
+        paths.push(std::path::Path::new(&cwd).join(".claude").join("settings.json"));
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        paths.push(std::path::Path::new(&home).join(".claude").join("settings.json"));
+    }
+    let files: Vec<(String, Option<String>)> = paths.iter().map(|p| (p.display().to_string(), std::fs::read_to_string(p).ok())).collect();
+    pick_model(&files, std::env::var("ANTHROPIC_MODEL").ok())
 }
 
 #[derive(Serialize, Debug)]
@@ -693,6 +739,23 @@ pub fn chats_open_external(id: String, title: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_chat_model_follows_claude_codes_order() {
+        let f = |p: &str, t: &str| (p.to_string(), Some(t.to_string()));
+        let user = f("user", r#"{"model":"fable"}"#);
+        // Only the user setting.
+        assert_eq!(pick_model(&[("local".into(), None), user.clone()], None), DefaultModel { model: "fable".into(), source: "user".into() });
+        // The folder's own setting wins over the user's; local wins over project.
+        let got = pick_model(&[f("local", r#"{"model":"haiku"}"#), f("project", r#"{"model":"sonnet"}"#), user.clone()], None);
+        assert_eq!(got.model, "haiku");
+        // ANTHROPIC_MODEL beats any `model` setting, wherever it is set.
+        assert_eq!(pick_model(&[user.clone()], Some("opus".into())).source, "ANTHROPIC_MODEL");
+        let got = pick_model(&[f("project", r#"{"model":"sonnet"}"#), f("user", r#"{"model":"fable","env":{"ANTHROPIC_MODEL":"claude-opus-5-5"}}"#)], Some("haiku".into()));
+        assert_eq!(got.model, "claude-opus-5-5");
+        // Nothing set, or a broken file: Claude Code's own default.
+        assert_eq!(pick_model(&[f("user", "{ not json")], None).model, "");
+    }
+
     use serde_json::json;
 
     #[test]

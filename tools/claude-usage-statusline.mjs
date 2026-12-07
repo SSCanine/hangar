@@ -6,9 +6,21 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const OUT_DIR = path.join(process.env.APPDATA || path.join(os.homedir(), '.config'), 'app.hangar.desktop');
 const OUT = path.join(OUT_DIR, 'claude-usage.json');
+// One line each time the weekly % changes: {"t":epoch,"pct":79,"resets_at":epoch}. Hangar's usage
+// panel compares these with this PC's own token use to split the % into "this PC" and
+// "everything else" (src/lib/usageSplit.ts).
+const HISTORY = path.join(OUT_DIR, 'claude-usage-history.jsonl');
+
+/** True when the weekly reading is new: another value, or another week. */
+export function changed(now, before) {
+  if (!now) return false;
+  if (!before) return true;
+  return now.pct !== before.pct || Math.abs((now.resets_at || 0) - (before.resets_at || 0)) > 120;
+}
 
 function windowOf(rl, key) {
   const w = rl && rl[key];
@@ -27,6 +39,21 @@ function resetLabel(epoch) {
   return `${day} ${h}${m ? ':' + String(m).padStart(2, '0') : ''}${ampm}`;
 }
 
+// Every open session runs this status line once a minute, and each one only knows the numbers
+// from its OWN last reply. An idle session's old number used to overwrite a busy session's fresh
+// one, so the meter jumped around (seen 2026-11-22: 78% -> 68% -> 77% within a minute). Usage
+// only goes up inside one window, so: a later window wins, and inside the same window the
+// higher number wins.
+export function newest(mine, saved) {
+  if (!mine) return saved || null;
+  if (!saved) return mine;
+  const a = mine.resets_at || 0;
+  const b = saved.resets_at || 0;
+  // Reset times of the same window can differ by a few seconds between sessions.
+  if (Math.abs(a - b) > 120) return a > b ? mine : saved;
+  return mine.pct >= saved.pct ? mine : saved;
+}
+
 function save(five, week, sessionId) {
   const now = Math.floor(Date.now() / 1000);
   let prev = {};
@@ -35,12 +62,17 @@ function save(five, week, sessionId) {
   } catch {}
   const keep = (w) => (w && (!w.resets_at || w.resets_at > now) ? w : null);
   const data = {
-    five_hour: five || keep(prev.five_hour),
-    seven_day: week || keep(prev.seven_day),
+    five_hour: newest(five, keep(prev.five_hour)),
+    seven_day: newest(week, keep(prev.seven_day)),
     updated_at: now,
     session_id: sessionId || null,
   };
   fs.mkdirSync(OUT_DIR, { recursive: true });
+  if (changed(data.seven_day, prev.seven_day) && data.seven_day.resets_at) {
+    try {
+      fs.appendFileSync(HISTORY, JSON.stringify({ t: now, pct: data.seven_day.pct, resets_at: data.seven_day.resets_at }) + '\n');
+    } catch {}
+  }
   const tmp = `${OUT}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(data));
   // Every Claude session runs this status line, so on Windows the rename often hits a moment
@@ -59,9 +91,11 @@ function save(five, week, sessionId) {
   } catch {}
 }
 
+// Runs as the status line; a test that imports this file only wants newest().
+const direct = !!process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
 let raw = '';
-process.stdin.on('data', (d) => (raw += d));
-process.stdin.on('end', () => {
+if (direct) process.stdin.on('data', (d) => (raw += d));
+if (direct) process.stdin.on('end', () => {
   let j = {};
   try {
     j = JSON.parse(raw);

@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Archive, Code2, Copy, ExternalLink, FileText, FolderOpen, Image as ImageIcon, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Wrench, X } from "lucide-react";
+import { Archive, Code2, Copy, ExternalLink, FileText, FolderKanban, FolderOpen, Image as ImageIcon, Sparkles, ImagePlus, LayoutGrid, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Wrench, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -15,9 +15,15 @@ import { copyText } from "../lib/clipboard";
 import { openMenu, type MenuEntry } from "../components/ContextMenu";
 import type { ChatSession, ClaudeChatRef, ClaudeMessage, OutItem, PhoneStatus } from "../lib/types";
 import { countSaid, stripPasted } from "../lib/pasted";
-import { attachBlock, baseName, isImage, useAttachments } from "../lib/attach";
+import { attachBlock, baseName, isImage, splitAttached, useAttachments } from "../lib/attach";
+import { ChatAttachments } from "../components/ChatAttachments";
 import { SpeakButton } from "../components/InboxPanel";
 import { CHAT_COLORS, colorOf, withColor, type ChatColor } from "../lib/chatColors";
+import { ChatBoard, ChatThumb, ProjectChip, STAGES, SectionHead, ago, folderName, needsYou, stageOf, type StageId } from "../components/ChatCards";
+import { groupColor, menuSections, projectKeyOf, projectOf, type ChatProject, type ChatProjects, type ProjectRef } from "../lib/chatProjects";
+import { PixelFlame } from "../components/PixelFlame";
+import { NO_THUMBS, ownThumb, projectThumb, type ChatThumbs } from "../lib/chatThumbs";
+import { makeThumb } from "../lib/chatThumbMake";
 
 /** Terminals kept alive while you switch; the oldest detaches past this. */
 const MAX_LIVE = 6;
@@ -40,8 +46,6 @@ function ensureListener() {
   });
 }
 
-const needsYou = (c: ChatSession) => c.running && (c.state === "blocked" || c.status === "waiting");
-
 /** A chat only Hangar remembers: Claude Code has dropped it from `claude agents`. */
 const ARCHIVED = "archived";
 
@@ -50,15 +54,6 @@ function light(c: ChatSession): string {
   if (needsYou(c)) return "bg-warn";
   if (c.status === "busy" || c.status === "shell") return "bg-live animate-pulse";
   return "bg-live";
-}
-
-function ago(ms: number): string {
-  if (!ms) return "";
-  const m = Math.max(0, (Date.now() - ms) / 60000);
-  if (m < 1) return "now";
-  if (m < 60) return `${Math.floor(m)}m`;
-  if (m < 48 * 60) return `${Math.floor(m / 60)}h`;
-  return `${Math.floor(m / 1440)}d`;
 }
 
 /** How a session opens as a terminal inside Hangar. Background jobs Claude Code still
@@ -209,10 +204,13 @@ function Steps({ lines }: { lines: string[] }) {
 
 function Bubble({ m, note, speakId }: { m: ClaudeMessage; note?: string; speakId?: string }) {
   if (m.role === "user") {
+    // Files sent with the message show as pictures and chips, not as a list of paths.
+    const said = splitAttached(stripPasted(m.text));
     return (
-      <div className="flex flex-col items-end">
-        <div className="selectable max-w-[85%] rounded-2xl rounded-br-md bg-raise px-3.5 py-2.5 whitespace-pre-wrap">{stripPasted(m.text)}</div>
-        {note && <span className="mt-1 text-[11.5px] text-faint">{note}</span>}
+      <div className="flex flex-col items-end gap-1.5">
+        {said.text && <div className="selectable max-w-[85%] rounded-2xl rounded-br-md bg-raise px-3.5 py-2.5 whitespace-pre-wrap">{said.text}</div>}
+        <ChatAttachments files={said.files} />
+        {note && <span className="-mt-0.5 text-[11.5px] text-faint">{note}</span>}
       </div>
     );
   }
@@ -348,6 +346,7 @@ function ChatPane({ c, termOpen, onMoved, onTerminal }: { c: ChatSession; termOp
     async function tick() {
       try {
         const s = await api.sessionStamp(c.session_id, c.cwd);
+        if (!alive) return; // a reader that was replaced must not mark the transcript as read
         const key = s ? `${s[0]}:${s[1]}` : "none";
         if (key === stamp.current) return;
         stamp.current = key;
@@ -494,6 +493,15 @@ function ChatPane({ c, termOpen, onMoved, onTerminal }: { c: ChatSession; termOp
   );
 }
 
+/** "fable" -> "Fable", "claude-opus-5-5" -> "Opus 5.5": the model as people say it. */
+export function modelLabel(model: string): string {
+  const m = model.trim().replace(/\[.*\]$/, "");
+  if (!m) return "";
+  const id = m.match(/^claude-([a-z]+)-(\d+)-(\d+)/i);
+  if (id) return `${id[1][0].toUpperCase()}${id[1].slice(1)} ${id[2]}.${id[3]}`;
+  return /^[a-z]+$/i.test(m) ? `${m[0].toUpperCase()}${m.slice(1)}` : m;
+}
+
 function NewChat({ onDone }: { onDone: (id: string) => void }) {
   const { toast } = useStore();
   const [cwd, setCwd] = useState("");
@@ -502,6 +510,16 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const att = useAttachments();
+  // The model this chat will run on: Claude Code's setting for this folder (it can differ per folder).
+  const [model, setModel] = useState<{ model: string; source: string } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const t = setTimeout(() => void api.chatsDefaultModel(cwd.trim()).then((m) => alive && setModel(m)).catch(() => alive && setModel(null)), 250);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [cwd]);
   async function start() {
     const text = attachBlock(prompt, att.files);
     if (!text || busy || att.busy) return;
@@ -540,6 +558,13 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
           className="w-full px-3.5 py-3 rounded-xl bg-night border border-line focus:outline-none focus:border-gold resize-none text-[14.5px]"
         />
         <AttachBar files={att.files} busy={att.busy} onRemove={att.remove} />
+        {model && (
+          <p className="flex items-center gap-2 text-[13px]" title={model.source ? `Set by ${model.source}` : "No model is set in Claude Code's settings for this folder"}>
+            <span className="text-faint">Model</span>
+            <span className="px-2 h-6 inline-flex items-center rounded-md bg-raise text-moon font-medium">{modelLabel(model.model) || "Claude Code's default"}</span>
+            <span className="text-faint">{model.model ? "from your Claude Code settings" : "nothing is set for this folder"}</span>
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1 h-9 pl-2.5 pr-1 rounded-lg bg-night border border-line min-w-0 flex-1">
             <span className="text-faint shrink-0">Folder</span>
@@ -669,25 +694,38 @@ function PhoneAccess() {
   );
 }
 
-function Row({ c, active, open, color, onClick, menu }: { c: ChatSession; active: boolean; open: boolean; color?: ChatColor; onClick: () => void; menu: () => MenuEntry[] }) {
+/** One chat in the list: its picture, name and what it is doing. A chat Claude is working on has a small fire along its bottom edge. */
+function Row({ c, stage, thumb, project, active, open, color, onClick, menu }: { c: ChatSession; stage: StageId; thumb?: string; project?: ChatProject; active: boolean; open: boolean; color?: ChatColor; onClick: () => void; menu: () => MenuEntry[] }) {
+  const s = STAGES[stage];
+  const hot = stage === "needs" || stage === "working";
   return (
     <button
       onClick={onClick}
       onContextMenu={(e) => openMenu(e, menu())}
       title={color ? `${color.name} chat` : undefined}
-      // A colored chat gets a bar on its left edge, a wash of the color and its name in it.
-      style={color ? { background: `color-mix(in srgb, ${color.hex} ${active ? 20 : 9}%, ${active ? "var(--color-raise)" : "transparent"})` } : undefined}
-      className={clsx("relative w-full text-left px-5 py-2 flex gap-2.5", active ? "bg-raise" : "hover:bg-raise/50")}
+      // The border says which stage it is in; a colored chat also gets a wash of its color and its name in it.
+      style={{
+        borderColor: active ? "var(--color-gold)" : hot ? `color-mix(in srgb, ${s.hex} 50%, var(--color-line))` : "var(--color-line)",
+        background: color ? `color-mix(in srgb, ${color.hex} ${active ? 20 : 9}%, ${active ? "var(--color-raise)" : "var(--color-panel)"})` : undefined,
+      }}
+      className={clsx("relative block w-[calc(100%-24px)] mx-3 mb-1.5 text-left rounded-xl border overflow-hidden transition-colors", active ? "bg-raise" : "bg-panel hover:bg-raise/70")}
     >
-      {color && <span className="absolute left-1.5 top-1.5 bottom-1.5 w-[3px] rounded-full" style={{ background: color.hex }} />}
-      <span className={clsx("mt-1.5 w-2 h-2 rounded-full shrink-0", light(c))} />
-      <span className="flex-1 min-w-0">
-        <span className="flex items-center gap-2">
-          <span className="truncate text-[13.5px] text-moon" style={color ? { color: color.hex } : undefined}>{c.name || c.id}</span>
-          {open && <span className="text-[10.5px] text-gold">open</span>}
-          <span className="ml-auto text-[11.5px] text-faint num shrink-0">{ago(c.updated)}</span>
+      {stage === "working" && <PixelFlame height={14} className="opacity-70" />}
+      {color && <span className="absolute left-0 top-0 bottom-0 w-[3px]" style={{ background: color.hex }} />}
+      <span className={clsx("relative flex items-center gap-2.5 p-2", stage === "working" && "pb-[18px]")}>
+        <ChatThumb path={thumb} stage={stage} size={40} className="rounded-lg" />
+        <span className="flex-1 min-w-0">
+          <span className="flex items-center gap-2">
+            <span className="truncate text-[13.5px] text-moon" style={color ? { color: color.hex } : undefined}>{c.name || c.id}</span>
+            {open && <span className="text-[10.5px] text-gold">open</span>}
+            <span className="ml-auto text-[11.5px] text-faint num shrink-0">{ago(c.updated)}</span>
+          </span>
+          <span className="flex items-center gap-1.5 min-w-0">
+            <span className={clsx("w-1.5 h-1.5 rounded-full shrink-0", light(c))} />
+            <span className="flex-1 min-w-0 truncate text-[12px] text-dim">{c.detail || (c.kind === "interactive" ? "Terminal / VS Code session" : c.cwd)}</span>
+            {project && <ProjectChip project={project} />}
+          </span>
         </span>
-        <span className="block truncate text-[12px] text-dim">{c.detail || (c.kind === "interactive" ? "Terminal / VS Code session" : c.cwd)}</span>
       </span>
     </button>
   );
@@ -703,6 +741,31 @@ export function ChatsView() {
   const [renaming, setRenaming] = useState<string | null>(null);
   // Show only chats with this color (null = all).
   const [only, setOnly] = useState<string | null>(null);
+  // Pictures on chats and on project folders (kept on the PC, see chat_thumbs.rs).
+  const [thumbs, setThumbs] = useState<ChatThumbs>(NO_THUMBS);
+  // Each chat's project (worked out on the PC from the folders it used, or picked by hand) and the projects to pick from.
+  const [projects, setProjects] = useState<ChatProjects>({});
+  const [projectList, setProjectList] = useState<ProjectRef[]>([]);
+  const projectsBusy = useRef(false);
+  // Stages folded shut in the list; remembered between visits.
+  const [folded, setFolded] = useState<Partial<Record<StageId, boolean>>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("hangar.chatsFolded") || "{}");
+    } catch {
+      return {};
+    }
+  });
+  function fold(stage: StageId) {
+    setFolded((f) => {
+      const next = { ...f, [stage]: !f[stage] };
+      try {
+        localStorage.setItem("hangar.chatsFolded", JSON.stringify(next));
+      } catch {
+        // Not remembered this time; folding still works.
+      }
+      return next;
+    });
+  }
   // Chat or Terminal, per session (Chat unless you picked Terminal).
   const [mode, setMode] = useState<Record<string, "chat" | "term">>({});
   // Opened terminals, most recent last.
@@ -725,6 +788,7 @@ export function ChatsView() {
   // Colors live in a file on the PC so the phone page shares them: read it with every refresh
   // (a color set on the phone shows up here), and hand over colors saved before the file existed.
   async function syncColors() {
+    void api.chatThumbsGet().then((t) => setThumbs((old) => (JSON.stringify(old) === JSON.stringify(t) ? old : t)), () => {});
     if (!inTauri) return;
     try {
       const mine = useStore.getState().chatColors;
@@ -773,6 +837,53 @@ export function ChatsView() {
   }, [list, claudeChats, chatNames]);
   const byId = useMemo(() => new Map(all.map((c) => [c.id, c])), [all]);
 
+  // Ask for the chats' projects with every refresh. The first answer can take a while (transcripts
+  // are read once); later ones come from what was saved, so one request at a time is enough.
+  function syncProjects() {
+    if (projectsBusy.current || !all.length) return;
+    projectsBusy.current = true;
+    void api
+      .chatProjectsGet(all.map((c) => ({ id: c.id, session_id: c.session_id, cwd: c.cwd })))
+      .then((p) => setProjects((old) => (JSON.stringify(old) === JSON.stringify(p) ? old : p)), () => {})
+      .finally(() => (projectsBusy.current = false));
+  }
+  useEffect(() => {
+    syncProjects();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [all]);
+  useEffect(() => {
+    void api.chatProjectsList().then(setProjectList, () => {});
+  }, []);
+
+  /** What a chat shows: its own picture, else its project's, else its folder's. */
+  const pictureOf = (c: ChatSession) => {
+    const p = projectOf(projects, c);
+    return ownThumb(thumbs, c) ?? (p && projectThumb(thumbs, { ...c, cwd: p.path })) ?? projectThumb(thumbs, c);
+  };
+  /** The folder a "project picture" is for: the chat's project, else the folder it runs in. */
+  const pictureFolder = (c: { id: string; session_id: string; cwd: string }) => projectOf(projects, c)?.path ?? c.cwd;
+
+  function setProject(c: ChatSession, name: string | null) {
+    if (!inTauri) return toast("Projects are set in the Hangar app.", "bad");
+    void api.chatProjectSet(projectKeyOf(c), name).then(syncProjects, (e) => toast(errText(e), "bad"));
+  }
+
+  /** Project choices for a chat: let Hangar work it out, none, or one from the Projects tab. */
+  function projectItems(c: ChatSession): MenuEntry[] {
+    const cur = projectOf(projects, c);
+    const manual = !!cur?.manual;
+    return [
+      { label: "Work it out for me", icon: Sparkles, checked: !manual, hint: !manual ? cur?.name ?? "none found" : undefined, onClick: () => setProject(c, null) },
+      { label: "No project", icon: X, onClick: () => setProject(c, "") },
+      "-",
+      ...menuSections(projectList).map((sec) => ({
+        label: sec.title,
+        swatch: groupColor(sec.items[0].group),
+        items: sec.items.map((p) => ({ label: p.name, checked: cur?.name === p.name, onClick: () => setProject(c, p.name) })),
+      })),
+    ];
+  }
+
   // How many chats carry each color, for the filter row.
   const colorCounts = useMemo(() => {
     const n: Record<string, number> = {};
@@ -796,13 +907,51 @@ export function ChatsView() {
       .filter((c) => !c.running && c.kind === "background")
       .filter((c) => !needle || `${c.name} ${c.cwd} ${c.detail}`.toLowerCase().includes(needle))
       .sort((a, b) => b.updated - a.updated);
+    const at = (id: StageId) => running.filter((c) => stageOf(c) === id);
     return [
-      { title: "Needs you", items: running.filter(needsYou) },
-      { title: "Working", items: running.filter((c) => !needsYou(c) && c.status === "busy") },
-      { title: "Idle", items: running.filter((c) => !needsYou(c) && c.status !== "busy") },
-      { title: "Past chats", items: past, search: true },
+      { stage: "needs" as StageId, items: at("needs"), search: false },
+      { stage: "working" as StageId, items: at("working"), search: false },
+      { stage: "idle" as StageId, items: at("idle"), search: false },
+      { stage: "done" as StageId, items: past, search: true },
     ];
   }, [all, q, only, chatColors]);
+
+  /** Lets you pick a picture for this chat, or for every chat in its project folder. */
+  async function pickPicture(scope: "chat" | "project", c: ChatSession) {
+    if (!inTauri) return toast("Pictures are set in the Hangar app.", "bad");
+    try {
+      const file = await pickFolder({
+        multiple: false,
+        directory: false,
+        title: scope === "chat" ? `Picture for "${c.name || c.id}"` : `Picture for every chat of ${projectOf(projects, c)?.name ?? folderName(c.cwd)}`,
+        filters: [{ name: "Pictures", extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"] }],
+      });
+      if (typeof file !== "string") return;
+      setThumbs(await api.chatThumbSet(scope, scope === "chat" ? c.session_id || c.id : pictureFolder(c), await makeThumb(file)));
+    } catch (e) {
+      toast(errText(e), "bad");
+    }
+  }
+
+  function clearPicture(scope: "chat" | "project", c: { id: string; session_id: string; cwd: string }) {
+    if (!inTauri) return;
+    const keys = scope === "chat" ? [c.session_id, c.id].filter((k) => k && thumbs.chats[k]) : [pictureFolder(c)];
+    for (const k of keys) void api.chatThumbSet(scope, k, null).then(setThumbs, (e) => toast(errText(e), "bad"));
+  }
+
+  /** The picture choices for a chat: its own, and one shared by its whole project folder. */
+  function pictureItems(c: ChatSession): MenuEntry[] {
+    const own = ownThumb(thumbs, c);
+    const folder = pictureFolder(c);
+    const proj = projectThumb(thumbs, { ...c, cwd: folder });
+    return [
+      { label: own ? "Change this chat's picture…" : "Picture for this chat…", icon: ImagePlus, onClick: () => void pickPicture("chat", c) },
+      !!folder && { label: proj ? "Change the project's picture…" : "Picture for the whole project…", icon: FolderOpen, hint: projectOf(projects, c)?.name ?? folderName(folder), onClick: () => void pickPicture("project", c) },
+      "-",
+      { label: "Take off this chat's picture", icon: X, disabled: !own, onClick: () => clearPicture("chat", c) },
+      !!folder && { label: "Take off the project's picture", icon: X, disabled: !proj, onClick: () => clearPicture("project", c) },
+    ];
+  }
 
   function setColor(c: { id: string; session_id: string }, color: string | null) {
     // Shown at once, then saved on the PC (where the phone page reads it).
@@ -886,6 +1035,13 @@ export function ChatsView() {
     const kept = colorOf(useStore.getState().chatColors, from);
     if (kept) void setColor(from, null).then(() => setColor(r, kept.id));
     if (old?.claude_name !== undefined) void setName(from, "").then(() => setName(r, old.name));
+    const pic = old && ownThumb(thumbs, old);
+    if (pic && inTauri) {
+      void makeThumb(pic)
+        .then((data) => api.chatThumbSet("chat", r.session_id || r.id, data))
+        .then(() => clearPicture("chat", old))
+        .catch(() => {});
+    }
     detach(oldId);
     setSel(r.id);
     void refresh();
@@ -899,7 +1055,7 @@ export function ChatsView() {
     set({
       confirm: {
         title: `Stop "${c.name || c.id}"?`,
-        body: "The session ends, but its conversation is kept. It stays under Past chats, and messaging it starts it again.",
+        body: "The session ends, but its conversation is kept. It stays under Done, and messaging it starts it again.",
         action: "Stop it",
         danger: true,
         onYes: () =>
@@ -924,6 +1080,7 @@ export function ChatsView() {
               detach(c.id);
               forgetChat(c.id);
               setColor(c, null);
+              clearPicture("chat", c);
               if (c.claude_name !== undefined) void setName(c, "");
               setSel(null);
               toast(dest ? "Archived. Nothing was deleted." : "Taken off the list (its files were already gone).", "ok");
@@ -966,6 +1123,8 @@ export function ChatsView() {
       { label: "Rename…", icon: PencilLine, onClick: () => startRename(c) },
       c.claude_name !== undefined && { label: "Use Claude's name", hint: c.claude_name || c.id, onClick: () => void setName(c, "") },
       { label: "Color", icon: Palette, hint: colorOf(chatColors, c)?.name, items: colorItems(c) },
+      { label: "Project", icon: FolderKanban, hint: projectOf(projects, c)?.name, items: projectItems(c) },
+      { label: "Picture", icon: ImageIcon, hint: ownThumb(thumbs, c) ? "this chat" : pictureOf(c) ? "project" : undefined, items: pictureItems(c) },
       {
         label: "Copy",
         icon: Copy,
@@ -1002,6 +1161,14 @@ export function ChatsView() {
             <h1 className="flex-1 text-[30px] leading-none font-semibold tracking-[-0.02em]" style={{ fontVariationSettings: '"wdth" 90' }}>
               Chats
             </h1>
+            <button
+              title="Board: every chat as a picture card"
+              aria-pressed={!sel && !newOpen}
+              onClick={() => (setSel(null), setNewOpen(false), setRenaming(null))}
+              className={clsx("w-8 h-8 grid place-items-center rounded-lg hover:bg-raise", !sel && !newOpen ? "text-gold bg-raise" : "text-dim hover:text-moon")}
+            >
+              <LayoutGrid size={15} />
+            </button>
             <button title="Look again" onClick={() => void refresh()} className="w-8 h-8 grid place-items-center rounded-lg text-dim hover:text-moon hover:bg-raise">
               <RefreshCw size={15} />
             </button>
@@ -1013,7 +1180,7 @@ export function ChatsView() {
             <Plus size={15} /> New chat
           </button>
           <PhoneAccess />
-          <p className="text-dim text-[13px] num">{list ? `${all.filter((c) => c.running).length} running · ${groups[3].items.length} past` : "Looking for chats…"}</p>
+          <p className="text-dim text-[13px] num">{list ? `${all.filter((c) => c.running).length} running · ${groups[3].items.length} done` : "Looking for chats…"}</p>
           {anyColored && (
             // One click shows only that color's chats, running and past; click it again for all.
             <div className="flex items-center gap-1 -mx-1">
@@ -1044,18 +1211,22 @@ export function ChatsView() {
         <div className="flex-1 overflow-y-auto pb-3">
           {groups.map((g) =>
             g.items.length || g.search ? (
-              <section key={g.title} className="mb-2">
-                <div className="px-5 py-1.5 text-[12px] text-faint sticky top-0 bg-night/95 backdrop-blur z-10">{g.title}</div>
-                {g.search && (
-                  <label className="mx-5 mb-1.5 flex items-center gap-2 h-8 px-2.5 rounded-lg bg-night border border-line text-[13px]">
-                    <Search size={13} className="text-faint shrink-0" />
-                    <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a past chat" className="flex-1 min-w-0 bg-transparent focus:outline-none" />
-                  </label>
+              <section key={g.stage} className="mb-1.5">
+                <SectionHead stage={g.stage} count={g.items.length} open={!folded[g.stage]} onToggle={() => fold(g.stage)} sticky />
+                {!folded[g.stage] && (
+                  <>
+                    {g.search && (
+                      <label className="mx-3 mb-1.5 flex items-center gap-2 h-8 px-2.5 rounded-lg bg-night border border-line text-[13px]">
+                        <Search size={13} className="text-faint shrink-0" />
+                        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a finished chat" className="flex-1 min-w-0 bg-transparent focus:outline-none" />
+                      </label>
+                    )}
+                    {g.items.map((c) => (
+                      <Row key={c.id} c={c} stage={g.stage} thumb={pictureOf(c)} project={projectOf(projects, c)} active={sel === c.id} open={live.includes(c.id)} color={colorOf(chatColors, c)} onClick={() => select(c.id)} menu={() => chatMenu(c)} />
+                    ))}
+                    {g.search && !g.items.length && <p className="px-4 py-1 text-[12.5px] text-faint">{q ? "No match." : "Finished chats show up here."}</p>}
+                  </>
                 )}
-                {g.items.map((c) => (
-                  <Row key={c.id} c={c} active={sel === c.id} open={live.includes(c.id)} color={colorOf(chatColors, c)} onClick={() => select(c.id)} menu={() => chatMenu(c)} />
-                ))}
-                {g.search && !g.items.length && <p className="px-5 py-1 text-[12.5px] text-faint">{q ? "No match." : "Finished chats show up here."}</p>}
               </section>
             ) : null,
           )}
@@ -1188,12 +1359,15 @@ export function ChatsView() {
           )}
           {!newOpen && cur && curNote && <p className="p-6 text-dim text-[13.5px] max-w-lg">{curNote}</p>}
           {!newOpen && !cur && (
-            <div className="p-8 text-dim text-[13.5px] max-w-lg space-y-2">
-              <p className="text-moon text-[16px] font-medium">Pick a chat on the left, or start a new one.</p>
-              <p>Every chat is a real Claude Code session. Hangar shows it as a conversation and keeps it in sync with VS Code and the terminal. Past chats stay in the list: open one to read it, type to pick it back up.</p>
-              <p>Closing Hangar never stops a chat. Use Stop for that; the conversation is kept. Done archives a chat you're finished with. Close ends it completely, with everything it started.</p>
-              <p>Right-click any chat for more, including Rename and a color to tell it apart. Colored chats can be filtered at the top of the list.</p>
-            </div>
+            <ChatBoard
+              groups={groups.map((g) => ({ stage: g.stage, items: g.items }))}
+              projects={projects}
+              thumbOf={pictureOf}
+              colorOf={(c) => colorOf(chatColors, c)}
+              onOpen={(c) => select(c.id)}
+              onMenu={(e, c) => openMenu(e, chatMenu(c))}
+              onPicture={(c) => void pickPicture("chat", c)}
+            />
           )}
         </div>
       </div>

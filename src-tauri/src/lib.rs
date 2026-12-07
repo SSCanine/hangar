@@ -4,6 +4,8 @@ mod attach;
 mod cache;
 mod chat_colors;
 mod chat_names;
+mod chat_projects;
+mod chat_thumbs;
 mod chats;
 mod closeout;
 mod crew_app;
@@ -98,6 +100,16 @@ pub fn run() {
             roles::ollama_unload,
             chats::chats_list,
             chats::chats_archived,
+            chats::chats_default_model,
+            chat_thumbs::chat_thumbs_get,
+            chat_thumbs::chat_thumb_set,
+            chat_projects::chat_projects_get,
+            chat_projects::chat_project_set,
+            chat_projects::chat_projects_list,
+            usage::claude_usage_machines,
+            usage::claude_usage_limits,
+            usage::claude_usage_limits_saved,
+            attach::image_read,
             chat_colors::chat_colors_get,
             chat_colors::chat_color_set,
             chat_colors::chat_colors_import,
