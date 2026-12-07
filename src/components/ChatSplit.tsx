@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { ChevronDown, Columns2, Grid2x2, Maximize2, MessageSquare, NotebookPen, Square, Users, X } from "lucide-react";
+import { ChevronDown, Columns2, Grid2x2, LayoutPanelLeft, Maximize2, MessageSquare, NotebookPen, Square, Users, X, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { crew } from "../lib/crew";
 import { colorOf } from "../lib/chatColors";
@@ -9,9 +9,19 @@ import { CrewChatBody } from "../views/CrewView";
 import { openMenu, type MenuEntry } from "./ContextMenu";
 import { STAGES, stageOf } from "./ChatCards";
 
-import { EMPTY, parseSplit, sideCount, type Layout, type PaneSpec } from "../lib/chatSplit";
+import { EMPTY, parseSplit, placement, sideCount, type Layout, type PaneSpec } from "../lib/chatSplit";
 
-export { sideCount, type Layout, type PaneSpec };
+export { placement, sideCount, type Layout, type PaneSpec };
+
+/** The "1 & 2" icon, mirrored: one tall pane on the right. */
+const LayoutPanelRight = ((p: React.ComponentProps<LucideIcon>) => <LayoutPanelLeft {...p} style={{ transform: "scaleX(-1)" }} />) as unknown as LucideIcon;
+const LAYOUT_MENU: { l: Layout; label: string; icon: LucideIcon }[] = [
+  { l: 1, label: "One pane", icon: Square },
+  { l: 2, label: "Two side by side", icon: Columns2 },
+  { l: "1+2", label: "1 & 2: chat left, two stacked right", icon: LayoutPanelLeft },
+  { l: "2+1", label: "2 & 1: two stacked left, one right", icon: LayoutPanelRight },
+  { l: 4, label: "Four (2 × 2)", icon: Grid2x2 },
+];
 
 const KEY = "hangar.chatSplit";
 
@@ -46,19 +56,13 @@ export function useSplit() {
 
 /** The button that picks one, two or four panes. */
 export function LayoutButton({ layout, onPick }: { layout: Layout; onPick: (l: Layout) => void }) {
-  const Icon = layout === 4 ? Grid2x2 : layout === 2 ? Columns2 : Square;
+  const Icon = LAYOUT_MENU.find((m) => m.l === layout)?.icon ?? Square;
   return (
     <button
       title="Split view: show chats, notes or a friend's chat side by side"
-      aria-pressed={layout > 1}
-      onClick={(e) =>
-        openMenu(e, [
-          { label: "One pane", icon: Square, checked: layout === 1, onClick: () => onPick(1) },
-          { label: "Two side by side", icon: Columns2, checked: layout === 2, onClick: () => onPick(2) },
-          { label: "Four (2 × 2)", icon: Grid2x2, checked: layout === 4, onClick: () => onPick(4) },
-        ])
-      }
-      className={clsx("w-8 h-8 grid place-items-center rounded-lg hover:bg-raise", layout > 1 ? "text-gold bg-raise" : "text-dim hover:text-moon")}
+      aria-pressed={layout !== 1}
+      onClick={(e) => openMenu(e, LAYOUT_MENU.map((m) => ({ label: m.label, icon: m.icon, checked: layout === m.l, onClick: () => onPick(m.l) })))}
+      className={clsx("w-8 h-8 grid place-items-center rounded-lg hover:bg-raise", layout !== 1 ? "text-gold bg-raise" : "text-dim hover:text-moon")}
     >
       <Icon size={15} />
     </button>

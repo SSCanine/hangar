@@ -22,7 +22,7 @@ import { CHAT_COLORS, colorOf, withColor, type ChatColor } from "../lib/chatColo
 import { ChatBoard, ChatThumb, ProjectChip, STAGES, SectionHead, ago, folderName, needsYou, stageOf, type StageId } from "../components/ChatCards";
 import { groupColor, menuSections, projectKeyOf, projectOf, type ChatProject, type ChatProjects, type ProjectRef } from "../lib/chatProjects";
 import { PixelFlame } from "../components/PixelFlame";
-import { LayoutButton, SidePane, sideCount, useSplit } from "../components/ChatSplit";
+import { LayoutButton, SidePane, placement, sideCount, useSplit } from "../components/ChatSplit";
 import { NotesView } from "./NotesView";
 import { NO_THUMBS, ownThumb, projectThumb, type ChatThumbs } from "../lib/chatThumbs";
 import { makeThumb } from "../lib/chatThumbMake";
@@ -1269,8 +1269,8 @@ export function ChatsView() {
         </div>
       </div>
 
-      <div className={clsx("flex-1 min-w-0 min-h-0 grid", split.layout === 1 && "grid-rows-1", split.layout === 2 && "grid-cols-2 grid-rows-1", split.layout === 4 && "grid-cols-2 grid-rows-2")}>
-      <div className="min-w-0 flex flex-col min-h-0">
+      <div className={clsx("flex-1 min-w-0 min-h-0 grid", placement(split.layout).grid)}>
+      <div className={clsx("min-w-0 flex flex-col min-h-0", placement(split.layout).main)}>
         {cur && !newOpen && (
           <div className="flex items-center gap-2 px-4 h-11 border-b border-line shrink-0">
             <span className={clsx("w-2 h-2 rounded-full", light(cur))} />
@@ -1300,7 +1300,7 @@ export function ChatsView() {
                 {cur.name || cur.id}
               </span>
             )}
-            <span className={clsx("text-[12px] text-faint font-mono truncate", split.layout > 1 && "hidden")}>{cur.cwd}</span>
+            <span className={clsx("text-[12px] text-faint font-mono truncate", split.layout !== 1 && "hidden")}>{cur.cwd}</span>
             <span className="flex-1" />
             <button
               title={colorOf(chatColors, cur) ? `Color: ${colorOf(chatColors, cur)!.name}. Click to change it.` : "Give this chat a color"}
@@ -1318,23 +1318,23 @@ export function ChatsView() {
                   className={clsx("h-6 px-2 rounded-md flex items-center gap-1.5", curMode === m ? "bg-raise text-moon" : "text-dim hover:text-moon")}
                 >
                   {m === "chat" ? <MessageSquare size={12} /> : <SquareTerminal size={12} />}
-                  <span className={clsx(split.layout > 1 && "hidden")}>{m === "chat" ? "Chat" : "Terminal"}</span>
+                  <span className={clsx(split.layout !== 1 && "hidden")}>{m === "chat" ? "Chat" : "Terminal"}</span>
                 </button>
               ))}
             </div>
             {live.includes(cur.id) && (
               <button title="Detach the terminal (the session keeps running)" onClick={() => detach(cur.id)} className="h-7 px-2 rounded-md text-dim hover:text-moon hover:bg-raise flex items-center gap-1.5 text-[12.5px]">
-                <Unplug size={13} /> <span className={clsx(split.layout > 1 && "hidden")}>Detach</span>
+                <Unplug size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Detach</span>
               </button>
             )}
             {cur.kind === "background" && cur.running && (
               <button title="Open in Windows Terminal" onClick={() => void api.chatsOpenExternal(cur.id, cur.name).catch((e) => toast(errText(e), "bad"))} className="h-7 px-2 rounded-md text-dim hover:text-moon hover:bg-raise flex items-center gap-1.5 text-[12.5px]">
-                <ExternalLink size={13} /> <span className={clsx(split.layout > 1 && "hidden")}>Window</span>
+                <ExternalLink size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Window</span>
               </button>
             )}
             {cur.kind === "background" && cur.running && (
               <button title="Stop the session (conversation kept)" onClick={() => stop(cur)} className="h-7 px-2 rounded-md text-dim hover:text-bad hover:bg-raise flex items-center gap-1.5 text-[12.5px]">
-                <Square size={12} /> <span className={clsx(split.layout > 1 && "hidden")}>Stop</span>
+                <Square size={12} /> <span className={clsx(split.layout !== 1 && "hidden")}>Stop</span>
               </button>
             )}
             {cur.kind === "background" && (
@@ -1343,7 +1343,7 @@ export function ChatsView() {
                 onClick={() => done(cur)}
                 className="h-7 px-2 rounded-md text-dim hover:text-moon hover:bg-raise flex items-center gap-1.5 text-[12.5px]"
               >
-                <Archive size={13} /> <span className={clsx(split.layout > 1 && "hidden")}>Done</span>
+                <Archive size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Done</span>
               </button>
             )}
             {canClose(cur) && (
@@ -1352,7 +1352,7 @@ export function ChatsView() {
                 onClick={() => closeFully(cur)}
                 className="h-7 px-2 rounded-md text-dim hover:text-bad hover:bg-raise flex items-center gap-1.5 text-[12.5px]"
               >
-                <Power size={13} /> <span className={clsx(split.layout > 1 && "hidden")}>Close</span>
+                <Power size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Close</span>
               </button>
             )}
           </div>
@@ -1391,7 +1391,7 @@ export function ChatsView() {
             <ChatPane key={c.id} c={c} termOpen={(id) => liveRef.current.includes(id)} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
           )}
           renderNotes={() => <NotesView embedded />}
-          className={clsx(i !== 1 && "border-l border-line", split.layout === 4 && i > 0 && "border-t border-line")}
+          className={placement(split.layout).panes[i]}
         />
       ))}
       </div>
