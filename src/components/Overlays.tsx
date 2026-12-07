@@ -12,8 +12,8 @@ export function Toasts() {
           role="status"
           className={clsx(
             "px-4 py-2.5 rounded-xl text-[13.5px] border shadow-[0_12px_40px_-12px_rgba(0,0,0,.6)] max-w-[560px]",
-            t.tone === "bad" && "bg-[#3a2030] border-bad/40 text-moon",
-            t.tone === "ok" && "bg-[#1d3330] border-live/30 text-moon",
+            t.tone === "bad" && "bg-[color-mix(in_srgb,var(--color-bad)_18%,var(--color-panel))] border-bad/40 text-moon",
+            t.tone === "ok" && "bg-[color-mix(in_srgb,var(--color-live)_14%,var(--color-panel))] border-live/30 text-moon",
             t.tone === "info" && "bg-raise border-line text-moon",
           )}
         >

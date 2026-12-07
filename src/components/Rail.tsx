@@ -132,7 +132,7 @@ export function Rail() {
               />
               <Icon size={16} style={{ color: th.color }} />
               <span className="flex-1 truncate text-[13.5px]">{th.name}</span>
-              <span className="flex gap-[3px]" title={`${live} of ${mine.length} running`}>
+              <span data-advanced className="flex gap-[3px]" title={`${live} of ${mine.length} running`}>
                 {mine.slice(0, 8).map((t, i) => (
                   <span key={t.id} className={clsx("seg", i < live && "lit")} />
                 ))}

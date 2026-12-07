@@ -3,6 +3,7 @@
 // drawn as one chunky pixel. Every flame on screen shares one slow timer, the timer stops while
 // Hangar is hidden, and with "reduce motion" on the flame holds still.
 
+import { calmMotion } from "../lib/appearance";
 import { useEffect, useRef } from "react";
 
 /** Heat 0..PALETTE.length-1 -> color (r, g, b, alpha): clear, embers, orange, gold, pale tip. */
@@ -75,7 +76,7 @@ export function PixelFlame({ height = 24, className = "" }: { height?: number; c
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
-    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const still = calmMotion();
     let fire: Fire | null = null;
     const build = () => {
       const w = Math.max(8, Math.ceil(canvas.clientWidth / CELL));

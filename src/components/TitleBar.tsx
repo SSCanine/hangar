@@ -36,7 +36,7 @@ function SystemMeters() {
   const set = useStore((s) => s.set);
   const toggle = (m: "cpu" | "ram" | "gpu") => () => set({ procPanel: panel === m ? null : m });
   return (
-    <div className="flex items-center gap-5">
+    <div data-advanced className="flex items-center gap-5">
       {sys && (
         <Meter
           label="CPU"
@@ -83,6 +83,7 @@ function SystemButton() {
   const go = useStore((s) => s.go);
   return (
     <button
+      data-advanced
       onClick={() => go({ type: "system" })}
       title="System: every meter, graph and drive in one place"
       className={clsx("flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-[13px] border transition-colors", onPage ? "bg-raise text-moon border-faint/60" : "border-line text-dim hover:text-moon")}
@@ -142,7 +143,7 @@ export function TitleBar() {
       >
         <Search size={14} />
         <span className="flex-1 text-left text-[13px] truncate whitespace-nowrap">Find a tool, project or action</span>
-        <kbd className="text-[11px] text-faint">Ctrl K</kbd>
+        <kbd data-advanced className="text-[11px] text-faint">Ctrl K</kbd>
       </button>
 
       <div data-tauri-drag-region className="flex-1 h-full" />

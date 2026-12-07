@@ -3,6 +3,7 @@ import { Bell, CheckCircle2, MessagesSquare, Play, Volume2, XCircle } from "luci
 import { useEffect, useState } from "react";
 import { api, errText, type ChatMode } from "../lib/api";
 import { ensureRunning } from "../lib/actions";
+import { AppearanceCard } from "../components/AppearanceCard";
 import { RemoteCard } from "../components/RemoteCard";
 import { playChime, speak } from "../lib/speech";
 import { useStore } from "../lib/store";
@@ -97,8 +98,9 @@ export function SettingsView() {
         <h1 className="text-[34px] leading-none font-semibold tracking-[-0.02em] mb-2" style={{ fontVariationSettings: '"wdth" 90' }}>
           Settings
         </h1>
-        <p className="text-dim mb-8">Your phone, Claude chats, chimes and the voice that reads replies to you. Changes save right away.</p>
+        <p data-advanced className="text-dim mb-8">Your phone, Claude chats, chimes and the voice that reads replies to you. Changes save right away.</p>
 
+        <AppearanceCard />
         <RemoteCard />
 
         <Card icon={<MessagesSquare size={18} className="text-gold" />} title="Claude chats">
