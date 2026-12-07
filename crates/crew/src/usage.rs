@@ -122,7 +122,7 @@ mod tests {
     fn only_numbers_and_short_model_names_get_through() {
         let v = json!({
             "week_pct": 42.5, "output": 1200, "messages": -3, "five_hour_pct": "lots",
-            "chat": "my secret plans", "path": "C:/Users/someone",
+            "chat": "my secret plans", "path": "D:/private/notes",
             "models": { "claude-opus-5-5": 900, "<script>": 5, "x".repeat(80): 1, "fable": "many" }
         });
         let c = clean_usage(&v);
