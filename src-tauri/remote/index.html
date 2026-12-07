@@ -64,6 +64,22 @@ nav.tabs svg { width: 24px; height: 24px; }
 .led.busy { background: var(--warn); animation: pulse 1.1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; }
+/* A chat with a color tag: a bar down its left edge, a wash of the color and its name in it. */
+.card.tag { border-left: 5px solid var(--tag); background: color-mix(in srgb, var(--tag) 9%, var(--panel)); }
+.card.tag .title { color: var(--tag); }
+.tagdot { width: 14px; height: 14px; border-radius: 14px; background: var(--tag, transparent); border: 2px solid var(--tag, var(--faint)); flex: none; }
+.tagbar { display: flex; align-items: center; gap: 4px; margin: 0 -4px 10px; }
+.tagbar button { height: 34px; min-width: 38px; padding: 0 8px; border-radius: 10px; display: inline-flex; align-items: center; gap: 5px;
+  color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+.tagbar button.on { background: var(--raise); color: var(--moon); }
+.tagbar button:disabled { opacity: .3; }
+.tagbar .all { margin-left: auto; }
+.tagbtn { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; flex: none; }
+.swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 10px 0 4px; }
+.swatches button { height: 58px; border-radius: 12px; background: var(--raise); display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 5px; font-size: 12px; color: var(--dim); border: 2px solid transparent; }
+.swatches button.on { border-color: var(--tag, var(--moon)); color: var(--moon); }
+.swatches .tagdot { width: 20px; height: 20px; }
 .row { display: flex; align-items: center; gap: 10px; }
 .grow { flex: 1; min-width: 0; }
 .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -327,11 +343,33 @@ function fitHeight() {
   setVar("--app-gap", gap + "px");
   setVar("--app-top", top + "px");
   if (root.classList.contains("kb") !== keyboard) { root.classList.toggle("kb", keyboard); touchLock(keyboard); }
+  if (keyboard) watchKeyboard();
   if (kbDebug) {
     kbDebug.textContent = `inner ${window.innerHeight} client ${root.clientHeight} vv ${vv ? Math.round(vv.height) : "-"}`
       + ` top ${vv ? Math.round(vv.offsetTop) : "-"} rest ${Math.round(restH)} screen ${screen.height}`
       + ` typing ${typing()} kb ${keyboard} app-h ${h} scrollY ${Math.round(scrollY)}`;
   }
+}
+// While the keyboard is up, iOS can move the visible area without telling the page. Measured on the
+// iPhone (Home Screen app, probe log 2026-10-22; seen stuck in a screenshot 2026-12-04): when the app
+// shrinks to the visible area the page loses its last 62 px of scroll, iOS re-bases the viewport
+// (offsetTop 245 -> 307) a few ms later, and the scroll or resize event that should follow does not
+// always come. The chat then sat 62 px too high (title under the status bar, a gap between the
+// message box and the keyboard) until the keyboard closed. So while the keyboard is up the numbers
+// are read again without waiting for an event: every frame for a moment after each change, so the
+// correction lands before it shows, then four times a second. It stops itself when the keyboard goes.
+let kbWatching = false, kbWatchFast = 0;
+function watchKeyboard() {
+  kbWatchFast = performance.now() + 1500;
+  if (kbWatching) return;
+  kbWatching = true;
+  const step = () => {
+    const vv = window.visualViewport;
+    if (!vv || !document.documentElement.classList.contains("kb")) { kbWatching = false; return; }
+    if (Math.round(vv.height) + "px" !== appVars["--app-h"] || Math.max(0, Math.round(vv.offsetTop)) + "px" !== appVars["--app-top"]) fitHeight();
+    if (performance.now() < kbWatchFast) requestAnimationFrame(step); else setTimeout(step, 250);
+  };
+  requestAnimationFrame(step);
 }
 // #kbdebug on the URL shows the live numbers (screenshot it if the keyboard layout misbehaves).
 let kbDebug = null;
@@ -567,6 +605,63 @@ function chatChip(c) {
   return `<span class="chip gold">Your turn</span>`;
 }
 function chatName(c) { return c.name || base(c.cwd) || "Chat"; }
+// Color tags, the same seven as Hangar's Chats view (src/lib/chatColors.ts). What a color means is up to you.
+const TAGS = [["red", "Red", "#ff6b6b"], ["orange", "Orange", "#ff9f4a"], ["yellow", "Yellow", "#f5dc4d"], ["green", "Green", "#4fd67f"],
+  ["blue", "Blue", "#5aaeff"], ["purple", "Purple", "#a98bff"], ["pink", "Pink", "#ff7fc4"]].map(([id, name, hex]) => ({ id, name, hex }));
+const tagOf = c => TAGS.find(t => t.id === (c && c.color));
+// The row of color dots above the list: tap one to see only that color's chats, tap it again for all.
+function tagBar() {
+  const n = {};
+  for (const c of S.chats || []) if (tagOf(c)) n[c.color] = (n[c.color] || 0) + 1;
+  // The filter never outlives its last chat.
+  if (S.onlyTag && !n[S.onlyTag]) S.onlyTag = null;
+  if (!Object.keys(n).length) return "";
+  return `<div class="tagbar">` + TAGS.map(t => `<button data-tag="${t.id}" class="${S.onlyTag === t.id ? "on" : ""}" ${n[t.id] ? "" : "disabled"} aria-label="${t.name}">
+      <span class="tagdot" style="--tag:${t.hex}"></span>${n[t.id] || ""}</button>`).join("")
+    + (S.onlyTag ? `<button class="all" data-tag="">All</button>` : "") + `</div>`;
+}
+// Pick a color for the open chat (the dot in its header).
+function pickTag() {
+  const ch = S.chat;
+  if (!ch) return;
+  const cur = tagOf(chatEntry() || ch);
+  const d = $("#dialog");
+  d.innerHTML = `<div class="box"><h3>Chat color</h3><div class="swatches">`
+    + TAGS.map(t => `<button data-pick="${t.id}" class="${cur && cur.id === t.id ? "on" : ""}" style="--tag:${t.hex}"><span class="tagdot"></span>${t.name}</button>`).join("")
+    + `<button data-pick="" class="${cur ? "" : "on"}"><span class="tagdot"></span>None</button></div></div>`;
+  d.classList.remove("hidden");
+  const close = () => { d.classList.add("hidden"); d.innerHTML = ""; };
+  d.onclick = async e => {
+    if (e.target === d) return close();
+    const b = e.target.closest("[data-pick]");
+    if (!b) return;
+    const color = b.dataset.pick || null;
+    close();
+    try {
+      await api("/api/chat/color", { id: ch.id, session_id: ch.session_id || "", color });
+      ch.color = color;
+      const entry = (S.chats || []).find(c => c.id === ch.id || (ch.session_id && c.session_id === ch.session_id));
+      if (entry) entry.color = color;
+      if (S.chat === ch) paintChatHead();
+    } catch (err) { toast(err.message, true); }
+  };
+}
+// Rename the open chat (tap its title). An empty name gives it back Claude's own.
+async function renameChat() {
+  const ch = S.chat;
+  if (!ch || !ch.id) return;
+  const asked = confirmBox({ title: "Rename chat", body: "Leave it empty to go back to Claude's own name.", yes: "Save", input: "Chat name" });
+  const box = $("#dlgIn");
+  if (box) { box.rows = 1; box.maxLength = 80; box.value = (chatEntry() || ch).name || ""; }
+  const typed = await asked;
+  if (typed === null || S.chat !== ch) return;
+  try {
+    const r = await api("/api/chat/name", { id: ch.id, session_id: ch.session_id || "", name: typed });
+    if (r.name) ch.name = r.name;
+    await loadChats();
+    if (S.chat === ch) { const e = chatEntry(); if (e) ch.name = e.name; paintChatHead(); }
+  } catch (err) { toast(err.message, true); }
+}
 function openTiles() {
   return (S.ov?.open_tools || []).map(t => `<button class="card" style="width:100%;text-align:left;display:block" data-open="${esc(t.id)}">
       <div class="title">${esc(t.name)}</div><div class="sub" style="margin-top:2px">Open on this phone</div></button>`).join("");
@@ -576,16 +671,20 @@ function renderChats() {
   m.onclick = e => {
     const o = e.target.closest("[data-open]");
     if (o) return openTool(o.dataset.open, "/", true);
+    const g = e.target.closest("[data-tag]");
+    if (g) { S.onlyTag = g.dataset.tag && S.onlyTag !== g.dataset.tag ? g.dataset.tag : null; return renderChats(); }
     const b = e.target.closest("[data-chat]");
     if (b) openChat(S.chats.find(c => c.id === b.dataset.chat));
   };
   if (!S.chats) { m.innerHTML = openTiles() + `<div class="empty">Loading…</div>`; return; }
-  const live = S.chats.filter(c => c.running), past = S.chats.filter(c => !c.running).slice(0, 25);
-  const card = c => `<button class="card" style="width:100%;text-align:left;display:block" data-chat="${esc(c.id)}">
+  const bar = tagBar();
+  const shown = S.onlyTag ? S.chats.filter(c => c.color === S.onlyTag) : S.chats;
+  const live = shown.filter(c => c.running), past = shown.filter(c => !c.running).slice(0, 25);
+  const card = c => `<button class="card${tagOf(c) ? " tag" : ""}" style="width:100%;text-align:left;display:block${tagOf(c) ? ";--tag:" + tagOf(c).hex : ""}" data-chat="${esc(c.id)}">
       <div class="row"><div class="grow title">${esc(chatName(c))}</div>${chatChip(c)}</div>
       ${c.detail ? `<div class="sub clip2" style="margin-top:4px">${esc(c.detail)}</div>` : ""}
       <div class="faint" style="margin-top:4px">${esc(base(c.cwd))} · ${ago(c.updated)}</div></button>`;
-  setHTML(m, openTiles() + (live.length ? `<h2 class="sec">Running</h2>` + live.map(card).join("") : `<div class="empty">No Claude sessions running.<br>Tap New to start one.</div>`)
+  setHTML(m, openTiles() + bar + (live.length ? `<h2 class="sec">Running</h2>` + live.map(card).join("") : S.onlyTag ? "" : `<div class="empty">No Claude sessions running.<br>Tap New to start one.</div>`)
     + (past.length ? `<h2 class="sec">Recent</h2>` + past.map(card).join("") : ""));
 }
 
@@ -611,6 +710,7 @@ function chatSheet() {
     </div>`;
   document.body.appendChild(el);
   $("#chatBack").onclick = closeChat;
+  $("#chatTitle").onclick = renameChat;
   $("#chatModes").onclick = e => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); };
   el.addEventListener("click", e => { if (e.target.closest("[data-open-term]")) setMode("term"); });
   wireTerm(el);
@@ -712,7 +812,7 @@ function canSendReply() {
 }
 function openChat(c) {
   if (!c) return;
-  S.chat = { id: c.id, session_id: c.session_id, cwd: c.cwd, name: c.name, stamp: "", messages: null, total: 0, pending: [] };
+  S.chat = { id: c.id, session_id: c.session_id, cwd: c.cwd, name: c.name, color: c.color || null, stamp: "", messages: null, total: 0, pending: [] };
   showChatSheet();
   loadChat(true);
 }
@@ -730,7 +830,12 @@ function showChatSheet() {
   paintChatHead();
   paintMsgs(true);
 }
-function closeChat() { termClose(); S.chat = null; $("#chatSheet")?.classList.add("hidden"); syncLayers(); refresh(); }
+function closeChat() {
+  termClose(); S.chat = null; $("#chatSheet")?.classList.add("hidden");
+  // The list behind was not redrawn while the chat was open: show a rename or new color at once.
+  if (S.tab === "chats") renderChats();
+  syncLayers(); refresh();
+}
 // The chat and the forms used to sit on top of the tab screen with it still laid out underneath.
 // In iOS Safari a swipe in the chat that started at its top or bottom edge, or any swipe while the
 // keyboard was up, moved the page itself, and the Chats list slid along behind the chat (measured in
@@ -758,6 +863,8 @@ function paintChatHead() {
   const c = chatEntry() || S.chat;
   const title = chatName(c);
   if ($("#chatTitle").textContent !== title) $("#chatTitle").textContent = title;
+  const tag = tagOf(c);
+  $("#chatTitle").style.color = tag ? tag.hex : "";
   setHTML($("#chatSub"), `${esc(base(S.chat.cwd))} ${c.running !== undefined ? "· " + chatChip(c) : ""}`);
   // Terminal: background sessions only (a VS Code or terminal session can't be attached from Hangar).
   const canTerm = !!S.chat.id && c.kind === "background";
@@ -766,7 +873,9 @@ function paintChatHead() {
   // An open dialog (permission prompt or question) takes keys, not a message.
   $("#askBar").classList.toggle("hidden", !(canTerm && c.running && c.status === "waiting" && S.chat.mode !== "term"));
   const act = $("#chatAct");
-  setHTML(act, c.running ? `<button class="btn small danger" id="chatStop">Stop</button>` : "");
+  setHTML(act, `<span class="row" style="gap:6px"><button class="tagbtn" id="chatTag" aria-label="Chat color${tag ? ": " + tag.name : ""}"><span class="tagdot"${tag ? ` style="--tag:${tag.hex}"` : ""}></span></button>`
+    + (c.running ? `<button class="btn small danger" id="chatStop">Stop</button>` : "") + `</span>`);
+  $("#chatTag").onclick = pickTag;
   if (c.running) $("#chatStop").onclick = async () => {
     if (!(await confirmBox({ title: "Stop this session?", body: "The conversation is kept. Sending a new message brings it back.", yes: "Stop", danger: true }))) return;
     try { await api("/api/chat/stop", { id: S.chat.id }); toast("Stopped."); refresh(); } catch (e) { toast(e.message, true); }

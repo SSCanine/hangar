@@ -6,7 +6,7 @@
 //! tool start and stop, and the meters. Home network only: there is no internet relay.
 
 use crate::toolproxy::ToolPath;
-use crate::{chats, inbox, registry, roles, sessions, system, toolproxy, tools, uploads, usage};
+use crate::{chat_colors, chat_names, chats, inbox, registry, roles, sessions, system, toolproxy, tools, uploads, usage};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as UrlPath, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -378,6 +378,8 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/chat/send", post(chat_send))
         .route("/api/chat/new", post(chat_new))
         .route("/api/chat/stop", post(chat_stop))
+        .route("/api/chat/color", post(chat_color))
+        .route("/api/chat/name", post(chat_name))
         .route("/api/chat/upload", post(chat_upload).layer(DefaultBodyLimit::max(uploads::UPLOAD_MAX)))
         .route("/api/term", get(term_stream))
         .route("/api/term/write", post(term_write))
@@ -727,8 +729,62 @@ async fn tool_proxy(State(ctx): State<Arc<Ctx>>, req: Request) -> Response {
 
 // ---------- Chats ----------
 
-async fn chats_list() -> ApiResult {
-    Ok(Json(to_json(chats::chats_list(true).await?)))
+async fn chats_list(State(ctx): State<Arc<Ctx>>) -> ApiResult {
+    Ok(Json(with_colors(to_json(chats::chats_list(true).await?), &ctx.dir)))
+}
+
+/// Adds what Hangar itself keeps about each chat to the list: its color tag, and the name it was
+/// given in Hangar (shown instead of Claude Code's name), both set in the Chats view or on a phone.
+fn with_colors(mut list: Value, dir: &std::path::Path) -> Value {
+    let colors = chat_colors::read(dir).unwrap_or_default();
+    let names = chat_names::read(dir);
+    if colors.is_empty() && names.is_empty() {
+        return list;
+    }
+    for c in list.as_array_mut().into_iter().flatten() {
+        let (id, session) = (c["id"].as_str().unwrap_or("").to_string(), c["session_id"].as_str().unwrap_or("").to_string());
+        let color = chat_colors::color_of(&colors, &id, &session).map(str::to_string);
+        let name = chat_names::name_of(&names, &id, &session).map(str::to_string);
+        let Some(obj) = c.as_object_mut() else { continue };
+        if let Some(color) = color {
+            obj.insert("color".into(), Value::String(color));
+        }
+        if let Some(name) = name {
+            obj.insert("name".into(), Value::String(name));
+            obj.insert("renamed".into(), Value::Bool(true));
+        }
+    }
+    list
+}
+
+#[derive(Deserialize)]
+struct NameBody {
+    id: String,
+    #[serde(default)]
+    session_id: String,
+    /// Empty gives the chat back the name Claude Code has for it.
+    #[serde(default)]
+    name: String,
+}
+
+async fn chat_name(State(ctx): State<Arc<Ctx>>, Json(b): Json<NameBody>) -> ApiResult {
+    chat_names::set(&ctx.dir, &b.id, &b.session_id, &b.name).map_err(|e| ApiErr(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true, "name": chat_names::tidy(&b.name) })))
+}
+
+#[derive(Deserialize)]
+struct ColorBody {
+    id: String,
+    #[serde(default)]
+    session_id: String,
+    /// One of Hangar's seven color ids; null or missing takes the color off.
+    #[serde(default)]
+    color: Option<String>,
+}
+
+async fn chat_color(State(ctx): State<Arc<Ctx>>, Json(b): Json<ColorBody>) -> ApiResult {
+    chat_colors::set(&ctx.dir, &b.id, &b.session_id, b.color.as_deref()).map_err(|e| ApiErr(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(json!({ "ok": true, "color": b.color })))
 }
 
 #[derive(Deserialize)]
@@ -1277,6 +1333,27 @@ mod tests {
         assert!(p.qr.contains("<svg"));
     }
 
+    #[test]
+    fn chats_carry_their_color_tags_and_names() {
+        let ctx = test_ctx("colors");
+        let list = json!([{ "id": "job1", "session_id": "sess-1" }, { "id": "job2", "session_id": "" }, { "id": "job3", "session_id": "sess-3" }]);
+        assert_eq!(with_colors(list.clone(), &ctx.dir), list, "nothing saved: the list is untouched");
+        chat_colors::set(&ctx.dir, "job1", "sess-1", Some("purple")).unwrap();
+        chat_colors::set(&ctx.dir, "job2", "", Some("red")).unwrap();
+        let out = with_colors(list, &ctx.dir);
+        assert_eq!(out[0]["color"], "purple");
+        assert_eq!(out[1]["color"], "red");
+        assert!(out[2].get("color").is_none());
+        chat_names::set(&ctx.dir, "job3", "sess-3", "My name for it").unwrap();
+        let list = json!([{ "id": "job1", "session_id": "sess-1", "name": "claude's" }, { "id": "job3", "session_id": "sess-3", "name": "claude's" }]);
+        let out = with_colors(list, &ctx.dir);
+        assert_eq!(out[0]["name"], "claude's");
+        assert!(out[0].get("renamed").is_none());
+        assert_eq!(out[1]["name"], "My name for it");
+        assert_eq!(out[1]["renamed"], true);
+        let _ = std::fs::remove_dir_all(&ctx.dir);
+    }
+
     fn test_ctx(tag: &str) -> Arc<Ctx> {
         let dir = std::env::temp_dir().join(format!("hangar-remote-{tag}-{}-{}", std::process::id(), random_hex(3)));
         // Its own empty tool list: tests never read or create the repo's registry/tools.json.
@@ -1284,8 +1361,6 @@ mod tests {
         Ctx::with_registry(dir, reg)
     }
 
-    /// End to end over real HTTP: refuses without a token, pairs with the code, wrong codes
-    /// burn out, revoked tokens stop working. Read-only calls only (tools status, chats list).
     /// The phone server behind a real phone link, for a browser test of the away page:
     /// `AWAY_HOLD_SECS=600 cargo test --lib away_live -- --ignored --nocapture` prints the ticket and
     /// a pairing code (open docs/phone/ with `#away=<ticket>&pair=<code>`), then checks that a phone
@@ -1327,6 +1402,8 @@ mod tests {
         });
     }
 
+    /// End to end over real HTTP: refuses without a token, pairs with the code, wrong codes
+    /// burn out, revoked tokens stop working. Read-only calls only (tools status, chats list).
     /// `REMOTE_HOLD_SECS=600 cargo test remote_live -- --ignored --nocapture` keeps it up for a browser.
     #[test]
     #[ignore]

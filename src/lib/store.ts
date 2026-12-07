@@ -69,6 +69,10 @@ interface Persisted {
   activeConv: string | null;
   /** Claude Code chats seen in the Chats panel, newest first, so past ones stay reachable. */
   claudeChats: ClaudeChatRef[];
+  /** Color tags on Claude chats: session id (or job id) -> color id (lib/chatColors.ts). */
+  chatColors: Record<string, string>;
+  /** Names given to Claude chats in Hangar: session id (or job id) -> name. Mirrors chat-names.json. */
+  chatNames: Record<string, string>;
 }
 
 interface Live {
@@ -155,6 +159,8 @@ export const useStore = create<State>()(
       inboxSeenAt: 0,
       conversations: [],
       claudeChats: [],
+      chatColors: {},
+      chatNames: {},
       activeConv: null,
 
       registry: null,
@@ -265,6 +271,8 @@ export const useStore = create<State>()(
         conversations: s.conversations,
         activeConv: s.activeConv,
         claudeChats: s.claudeChats,
+        chatColors: s.chatColors,
+        chatNames: s.chatNames,
       }),
     },
   ),

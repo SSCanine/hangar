@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Archive, Code2, Copy, ExternalLink, FileText, FolderOpen, Image as ImageIcon, MessageSquare, Paperclip, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Wrench, X } from "lucide-react";
+import { Archive, Code2, Copy, ExternalLink, FileText, FolderOpen, Image as ImageIcon, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Wrench, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -16,6 +16,8 @@ import { openMenu, type MenuEntry } from "../components/ContextMenu";
 import type { ChatSession, ClaudeChatRef, ClaudeMessage, OutItem, PhoneStatus } from "../lib/types";
 import { countSaid, stripPasted } from "../lib/pasted";
 import { attachBlock, baseName, isImage, useAttachments } from "../lib/attach";
+import { SpeakButton } from "../components/InboxPanel";
+import { CHAT_COLORS, colorOf, withColor, type ChatColor } from "../lib/chatColors";
 
 /** Terminals kept alive while you switch; the oldest detaches past this. */
 const MAX_LIVE = 6;
@@ -205,7 +207,7 @@ function Steps({ lines }: { lines: string[] }) {
   );
 }
 
-function Bubble({ m, note }: { m: ClaudeMessage; note?: string }) {
+function Bubble({ m, note, speakId }: { m: ClaudeMessage; note?: string; speakId?: string }) {
   if (m.role === "user") {
     return (
       <div className="flex flex-col items-end">
@@ -215,8 +217,17 @@ function Bubble({ m, note }: { m: ClaudeMessage; note?: string }) {
     );
   }
   return (
-    <div className="selectable md text-[14px] leading-relaxed">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{m.text}</ReactMarkdown>
+    <div className="group/reply">
+      <div className="selectable md text-[14px] leading-relaxed">
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{m.text}</ReactMarkdown>
+      </div>
+      {speakId && (
+        // Read this one reply aloud in the voice picked in Settings; press again to stop.
+        <div className="mt-1 -ml-1.5 flex items-center gap-1 text-[12px] text-faint">
+          <SpeakButton id={speakId} text={m.text} size={13} />
+          <span className="opacity-0 group-hover/reply:opacity-100 transition-opacity">Read aloud</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -412,7 +423,9 @@ function ChatPane({ c, termOpen, onMoved, onTerminal }: { c: ChatSession; termOp
           {msgs === null && !err && <p className="text-dim text-[13.5px]">Loading the conversation…</p>}
           {err && <p className="text-dim text-[13.5px]">{err}</p>}
           {msgs?.length === 0 && pending.length === 0 && <p className="text-dim text-[13.5px]">No messages yet.</p>}
-          {blocks(msgs ?? []).map((b, i) => (b.kind === "tools" ? <Steps key={i} lines={b.lines} /> : <Bubble key={i} m={b.m} />))}
+          {blocks(msgs ?? []).map((b, i) =>
+            b.kind === "tools" ? <Steps key={i} lines={b.lines} /> : <Bubble key={i} m={b.m} speakId={`chat:${c.id}:${i}`} />,
+          )}
           {pending.map((p) => (
             <div key={p.key} className={clsx(p.state === "failed" && "opacity-90")}>
               <Bubble m={{ role: "user", text: p.text, at: "" }} note={OUT_NOTE[p.state]} />
@@ -656,13 +669,21 @@ function PhoneAccess() {
   );
 }
 
-function Row({ c, active, open, onClick, menu }: { c: ChatSession; active: boolean; open: boolean; onClick: () => void; menu: () => MenuEntry[] }) {
+function Row({ c, active, open, color, onClick, menu }: { c: ChatSession; active: boolean; open: boolean; color?: ChatColor; onClick: () => void; menu: () => MenuEntry[] }) {
   return (
-    <button onClick={onClick} onContextMenu={(e) => openMenu(e, menu())} className={clsx("w-full text-left px-5 py-2 flex gap-2.5", active ? "bg-raise" : "hover:bg-raise/50")}>
+    <button
+      onClick={onClick}
+      onContextMenu={(e) => openMenu(e, menu())}
+      title={color ? `${color.name} chat` : undefined}
+      // A colored chat gets a bar on its left edge, a wash of the color and its name in it.
+      style={color ? { background: `color-mix(in srgb, ${color.hex} ${active ? 20 : 9}%, ${active ? "var(--color-raise)" : "transparent"})` } : undefined}
+      className={clsx("relative w-full text-left px-5 py-2 flex gap-2.5", active ? "bg-raise" : "hover:bg-raise/50")}
+    >
+      {color && <span className="absolute left-1.5 top-1.5 bottom-1.5 w-[3px] rounded-full" style={{ background: color.hex }} />}
       <span className={clsx("mt-1.5 w-2 h-2 rounded-full shrink-0", light(c))} />
       <span className="flex-1 min-w-0">
         <span className="flex items-center gap-2">
-          <span className="truncate text-[13.5px] text-moon">{c.name || c.id}</span>
+          <span className="truncate text-[13.5px] text-moon" style={color ? { color: color.hex } : undefined}>{c.name || c.id}</span>
           {open && <span className="text-[10.5px] text-gold">open</span>}
           <span className="ml-auto text-[11.5px] text-faint num shrink-0">{ago(c.updated)}</span>
         </span>
@@ -673,11 +694,15 @@ function Row({ c, active, open, onClick, menu }: { c: ChatSession; active: boole
 }
 
 export function ChatsView() {
-  const { toast, set, conversations, claudeChats, rememberChats, moveChat, forgetChat, deleteConv } = useStore();
+  const { toast, set, conversations, claudeChats, chatColors, chatNames, rememberChats, moveChat, forgetChat, deleteConv } = useStore();
   const [list, setList] = useState<ChatSession[] | null>(null);
   const [sel, setSel] = useState<string | null>(null);
   const [newOpen, setNewOpen] = useState(false);
   const [q, setQ] = useState("");
+  // The new name being typed for the open chat (null = not renaming).
+  const [renaming, setRenaming] = useState<string | null>(null);
+  // Show only chats with this color (null = all).
+  const [only, setOnly] = useState<string | null>(null);
   // Chat or Terminal, per session (Chat unless you picked Terminal).
   const [mode, setMode] = useState<Record<string, "chat" | "term">>({});
   // Opened terminals, most recent last.
@@ -697,12 +722,33 @@ export function ChatsView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatFocus]);
 
+  // Colors live in a file on the PC so the phone page shares them: read it with every refresh
+  // (a color set on the phone shows up here), and hand over colors saved before the file existed.
+  async function syncColors() {
+    if (!inTauri) return;
+    try {
+      const mine = useStore.getState().chatColors;
+      const saved = (await api.chatColorsGet()) ?? (await api.chatColorsImport(mine));
+      if (JSON.stringify(saved) !== JSON.stringify(useStore.getState().chatColors)) set({ chatColors: saved });
+      const names = await api.chatNamesGet();
+      if (JSON.stringify(names) !== JSON.stringify(useStore.getState().chatNames)) set({ chatNames: names });
+    } catch {
+      // Keep showing the colors Hangar already has.
+    }
+  }
+
   async function refresh() {
+    void syncColors();
     try {
       const l = await api.chatsList(true);
       setList(l);
       set({ chatsWaiting: l.filter(needsYou).length });
       rememberChats(l.filter((c) => c.kind === "background" && c.session_id).map((c) => ({ id: c.id, session_id: c.session_id, name: c.name, cwd: c.cwd, updated: c.updated })));
+      // Chats archived from outside Hangar (a bulk tidy) leave Claude's list, but Hangar would keep
+      // showing them from memory with nothing behind them. Drop those.
+      const live = new Set(l.map((c) => c.id));
+      const archived = new Set(await api.chatsArchived().catch(() => [] as string[]));
+      for (const r of useStore.getState().claudeChats) if (archived.has(r.id) && !live.has(r.id)) forgetChat(r.id);
     } catch (e) {
       toast(errText(e), "bad");
       setList([]);
@@ -719,14 +765,34 @@ export function ChatsView() {
   const all = useMemo(() => {
     const l = list ?? [];
     const known = new Set(l.map((c) => c.session_id).filter(Boolean));
-    return [...l, ...claudeChats.filter((r) => r.session_id && !known.has(r.session_id)).map(fromRef)];
-  }, [list, claudeChats]);
+    // A chat you renamed in Hangar goes by that name everywhere here, and is picked back up under it.
+    return [...l, ...claudeChats.filter((r) => r.session_id && !known.has(r.session_id)).map(fromRef)].map((c) => {
+      const mine = (c.session_id && chatNames[c.session_id]) || chatNames[c.id];
+      return mine ? { ...c, name: mine, claude_name: c.name } : c;
+    });
+  }, [list, claudeChats, chatNames]);
   const byId = useMemo(() => new Map(all.map((c) => [c.id, c])), [all]);
 
+  // How many chats carry each color, for the filter row.
+  const colorCounts = useMemo(() => {
+    const n: Record<string, number> = {};
+    for (const c of all) {
+      const col = colorOf(chatColors, c);
+      if (col) n[col.id] = (n[col.id] ?? 0) + 1;
+    }
+    return n;
+  }, [all, chatColors]);
+  const anyColored = Object.keys(colorCounts).length > 0;
+  // The filter never outlives its last chat: no color left to show means show everything again.
+  useEffect(() => {
+    if (only && !colorCounts[only]) setOnly(null);
+  }, [only, colorCounts]);
+
   const groups = useMemo(() => {
-    const running = all.filter((c) => c.running);
+    const shown = only ? all.filter((c) => colorOf(chatColors, c)?.id === only) : all;
+    const running = shown.filter((c) => c.running);
     const needle = q.trim().toLowerCase();
-    const past = all
+    const past = shown
       .filter((c) => !c.running && c.kind === "background")
       .filter((c) => !needle || `${c.name} ${c.cwd} ${c.detail}`.toLowerCase().includes(needle))
       .sort((a, b) => b.updated - a.updated);
@@ -736,13 +802,68 @@ export function ChatsView() {
       { title: "Idle", items: running.filter((c) => !needsYou(c) && c.status !== "busy") },
       { title: "Past chats", items: past, search: true },
     ];
-  }, [all, q]);
+  }, [all, q, only, chatColors]);
+
+  function setColor(c: { id: string; session_id: string }, color: string | null) {
+    // Shown at once, then saved on the PC (where the phone page reads it).
+    set({ chatColors: withColor(useStore.getState().chatColors, c, color) });
+    if (!inTauri) return Promise.resolve();
+    return api
+      .chatColorSet(c.id, c.session_id, color)
+      .then((saved) => set({ chatColors: saved }))
+      .catch((e) => (toast(errText(e), "bad"), void syncColors()));
+  }
+
+  function setName(c: { id: string; session_id: string }, name: string) {
+    const clean = name.replace(/\s+/g, " ").trim().slice(0, 80);
+    // Shown at once, then saved on the PC (where the phone page reads it).
+    const next = { ...useStore.getState().chatNames };
+    delete next[c.id];
+    if (c.session_id) delete next[c.session_id];
+    if (clean) next[c.session_id || c.id] = clean;
+    set({ chatNames: next });
+    if (!inTauri) return Promise.resolve();
+    return api
+      .chatNameSet(c.id, c.session_id, clean)
+      .then((saved) => set({ chatNames: saved }))
+      .catch((e) => (toast(errText(e), "bad"), void syncColors()));
+  }
+
+  /** Opens the chat with its title turned into a box to type the new name in. */
+  function startRename(c: ChatSession) {
+    setNewOpen(false);
+    setSel(c.id);
+    setRenaming(c.name || "");
+  }
+
+  function finishRename(save: boolean) {
+    const c = sel ? byId.get(sel) : undefined;
+    const typed = renaming;
+    setRenaming(null);
+    if (!save || !c || typed === null) return;
+    const clean = typed.replace(/\s+/g, " ").trim();
+    // Unchanged = nothing to do; emptied (or typed back to Claude's own name) = the rename comes off.
+    if (clean === c.name) return;
+    void setName(c, clean === (c.claude_name ?? "") ? "" : clean);
+  }
+
+  /** The color choices for a chat: the seven colors (the current one ticked) and a way back to none. */
+  function colorItems(c: ChatSession): MenuEntry[] {
+    const mine = colorOf(chatColors, c);
+    return [
+      ...CHAT_COLORS.map((col) => ({ label: col.name, swatch: col.hex, checked: mine?.id === col.id, onClick: () => setColor(c, col.id) })),
+      "-",
+      { label: "No color", icon: X, disabled: !mine, onClick: () => setColor(c, null) },
+    ];
+  }
 
   function openTerm(id: string) {
     setLive((prev) => [...prev.filter((x) => x !== id), id].slice(-MAX_LIVE));
   }
 
   function select(id: string) {
+    // Clicking away from the name box already saved it (like Explorer); the box never follows you to another chat.
+    if (id !== sel) setRenaming(null);
     setNewOpen(false);
     setSel(id);
     if (mode[id] === "term") openTerm(id);
@@ -761,6 +882,10 @@ export function ChatsView() {
   function moved(oldId: string, r: SentResult) {
     const old = byId.get(oldId);
     moveChat(oldId, { id: r.id, session_id: r.session_id, name: old?.name ?? "", cwd: old?.cwd ?? "", updated: Date.now() });
+    const from = { id: oldId, session_id: old?.session_id ?? "" };
+    const kept = colorOf(useStore.getState().chatColors, from);
+    if (kept) void setColor(from, null).then(() => setColor(r, kept.id));
+    if (old?.claude_name !== undefined) void setName(from, "").then(() => setName(r, old.name));
     detach(oldId);
     setSel(r.id);
     void refresh();
@@ -798,6 +923,8 @@ export function ChatsView() {
             .then((dest) => {
               detach(c.id);
               forgetChat(c.id);
+              setColor(c, null);
+              if (c.claude_name !== undefined) void setName(c, "");
               setSel(null);
               toast(dest ? "Archived. Nothing was deleted." : "Taken off the list (its files were already gone).", "ok");
               return refresh();
@@ -817,6 +944,7 @@ export function ChatsView() {
         cwd: c.cwd,
         onDone: () => {
           detach(c.id);
+          setColor(c, null);
           if (sel === c.id) setSel(null);
           void refresh();
         },
@@ -835,6 +963,9 @@ export function ChatsView() {
       bg && c.running && { label: "Open in Windows Terminal", icon: ExternalLink, onClick: () => void api.chatsOpenExternal(c.id, c.name).catch(fail) },
       live.includes(c.id) && { label: "Detach terminal", icon: Unplug, onClick: () => detach(c.id) },
       "-",
+      { label: "Rename…", icon: PencilLine, onClick: () => startRename(c) },
+      c.claude_name !== undefined && { label: "Use Claude's name", hint: c.claude_name || c.id, onClick: () => void setName(c, "") },
+      { label: "Color", icon: Palette, hint: colorOf(chatColors, c)?.name, items: colorItems(c) },
       {
         label: "Copy",
         icon: Copy,
@@ -876,13 +1007,39 @@ export function ChatsView() {
             </button>
           </div>
           <button
-            onClick={() => (setNewOpen(true), setSel(null))}
+            onClick={() => (setNewOpen(true), setSel(null), setRenaming(null))}
             className={clsx("w-full h-9 rounded-lg flex items-center justify-center gap-2 font-medium text-[13.5px]", newOpen ? "bg-gold text-night" : "bg-raise text-moon hover:text-gold")}
           >
             <Plus size={15} /> New chat
           </button>
           <PhoneAccess />
           <p className="text-dim text-[13px] num">{list ? `${all.filter((c) => c.running).length} running · ${groups[3].items.length} past` : "Looking for chats…"}</p>
+          {anyColored && (
+            // One click shows only that color's chats, running and past; click it again for all.
+            <div className="flex items-center gap-1 -mx-1">
+              {CHAT_COLORS.map((col) => {
+                const n = colorCounts[col.id] ?? 0;
+                return (
+                  <button
+                    key={col.id}
+                    disabled={!n}
+                    aria-pressed={only === col.id}
+                    title={n ? (only === col.id ? "Show all chats" : `Show only ${col.name.toLowerCase()} chats (${n})`) : `No ${col.name.toLowerCase()} chats`}
+                    onClick={() => setOnly(only === col.id ? null : col.id)}
+                    className={clsx("h-6 px-1.5 rounded-md flex items-center gap-1 text-[11.5px] num", only === col.id ? "bg-raise text-moon" : "text-dim hover:bg-raise/60", !n && "opacity-30")}
+                  >
+                    <span className="w-2.5 h-2.5 rounded-full" style={{ background: col.hex, boxShadow: only === col.id ? `0 0 0 2px var(--color-raise), 0 0 0 3.5px ${col.hex}` : undefined }} />
+                    {n > 0 && n}
+                  </button>
+                );
+              })}
+              {only && (
+                <button onClick={() => setOnly(null)} className="ml-auto h-6 px-1.5 rounded-md text-[11.5px] text-dim hover:text-moon hover:bg-raise">
+                  Show all
+                </button>
+              )}
+            </div>
+          )}
         </header>
         <div className="flex-1 overflow-y-auto pb-3">
           {groups.map((g) =>
@@ -896,7 +1053,7 @@ export function ChatsView() {
                   </label>
                 )}
                 {g.items.map((c) => (
-                  <Row key={c.id} c={c} active={sel === c.id} open={live.includes(c.id)} onClick={() => select(c.id)} menu={() => chatMenu(c)} />
+                  <Row key={c.id} c={c} active={sel === c.id} open={live.includes(c.id)} color={colorOf(chatColors, c)} onClick={() => select(c.id)} menu={() => chatMenu(c)} />
                 ))}
                 {g.search && !g.items.length && <p className="px-5 py-1 text-[12.5px] text-faint">{q ? "No match." : "Finished chats show up here."}</p>}
               </section>
@@ -938,9 +1095,41 @@ export function ChatsView() {
         {cur && !newOpen && (
           <div className="flex items-center gap-2 px-4 h-11 border-b border-line shrink-0">
             <span className={clsx("w-2 h-2 rounded-full", light(cur))} />
-            <span className="font-medium truncate">{cur.name || cur.id}</span>
+            {renaming !== null ? (
+              <input
+                autoFocus
+                value={renaming}
+                maxLength={80}
+                onFocus={(e) => e.target.select()}
+                onChange={(e) => setRenaming(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") finishRename(true);
+                  else if (e.key === "Escape") finishRename(false);
+                }}
+                onBlur={() => finishRename(true)}
+                placeholder={cur.claude_name || "Chat name"}
+                aria-label="Chat name"
+                className="w-72 max-w-full h-7 px-2 rounded-md bg-night border border-gold focus:outline-none font-medium"
+              />
+            ) : (
+              <span
+                title="Double-click to rename"
+                onDoubleClick={() => startRename(cur)}
+                className="font-medium truncate"
+                style={{ color: colorOf(chatColors, cur)?.hex }}
+              >
+                {cur.name || cur.id}
+              </span>
+            )}
             <span className="text-[12px] text-faint font-mono truncate">{cur.cwd}</span>
             <span className="flex-1" />
+            <button
+              title={colorOf(chatColors, cur) ? `Color: ${colorOf(chatColors, cur)!.name}. Click to change it.` : "Give this chat a color"}
+              onClick={(e) => openMenu(e, colorItems(cur))}
+              className="w-7 h-7 grid place-items-center rounded-md text-dim hover:text-moon hover:bg-raise"
+            >
+              <Palette size={14} style={{ color: colorOf(chatColors, cur)?.hex }} />
+            </button>
             <div className="flex rounded-lg bg-night border border-line p-0.5 text-[12.5px]">
               {(["chat", "term"] as const).map((m) => (
                 <button
@@ -1003,7 +1192,7 @@ export function ChatsView() {
               <p className="text-moon text-[16px] font-medium">Pick a chat on the left, or start a new one.</p>
               <p>Every chat is a real Claude Code session. Hangar shows it as a conversation and keeps it in sync with VS Code and the terminal. Past chats stay in the list: open one to read it, type to pick it back up.</p>
               <p>Closing Hangar never stops a chat. Use Stop for that; the conversation is kept. Done archives a chat you're finished with. Close ends it completely, with everything it started.</p>
-              <p>Right-click any chat for more.</p>
+              <p>Right-click any chat for more, including Rename and a color to tell it apart. Colored chats can be filtered at the top of the list.</p>
             </div>
           )}
         </div>

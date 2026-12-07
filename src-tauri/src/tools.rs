@@ -71,16 +71,30 @@ async fn check(client: &reqwest::Client, tool: &Tool, procs_snapshot: &[procs::P
     ToolStatus { id: tool.id.clone(), running, via, ms: t0.elapsed().as_millis() as u64 }
 }
 
+/// One HTTP client for every status poll. The Tools page polls about 70 tools every 5 s;
+/// building a client per poll opened a fresh socket per tool per poll (about half of all
+/// socket binds on the PC, task #385). A shared client keeps one idle connection per tool
+/// alive between polls, for the tools whose servers allow keep-alive.
+fn status_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_millis(1500))
+            .no_proxy()
+            // Polls are 5 s apart; keep idle sockets well past that.
+            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(1)
+            .build()
+            .unwrap_or_default()
+    })
+}
+
 #[tauri::command]
 pub async fn status_all() -> Result<Vec<ToolStatus>, String> {
     let reg = registry::load()?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(1500))
-        .no_proxy()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = status_client();
     let snapshot = tokio::task::spawn_blocking(procs::list).await.map_err(|e| e.to_string())?;
-    let checks = reg.tools.iter().map(|t| check(&client, t, &snapshot));
+    let checks = reg.tools.iter().map(|t| check(client, t, &snapshot));
     Ok(futures_util::future::join_all(checks).await)
 }
 
@@ -477,6 +491,54 @@ mod tests {
         let t: Tool = serde_json::from_str(r#"{"id":"a","name":"A","theme":"ai","kind":"service"}"#).unwrap();
         assert!(!t.restart_stuck);
         assert!(!serde_json::to_string(&t).unwrap().contains("restart_stuck"));
+    }
+
+    #[tokio::test]
+    async fn status_polls_reuse_one_connection_per_tool() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+
+        // A tiny keep-alive HTTP server that counts how many sockets were opened to it.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicU32::new(0));
+        let seen = accepts.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((sock, _)) = listener.accept().await else { break };
+                seen.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    loop {
+                        if sock.readable().await.is_err() {
+                            break;
+                        }
+                        match sock.try_read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(_) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                            Err(_) => break,
+                        }
+                        let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok";
+                        if sock.writable().await.is_err() || sock.try_write(ok).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let tool: Tool = serde_json::from_str(&format!(
+            r#"{{"id":"a","name":"A","theme":"ai","kind":"service","port":{port},"health":"/health"}}"#
+        ))
+        .unwrap();
+        assert!(std::ptr::eq(status_client(), status_client()), "one shared client");
+        for _ in 0..3 {
+            let st = check(status_client(), &tool, &[]).await;
+            assert!(st.running);
+            assert_eq!(st.via, "http");
+        }
+        assert_eq!(accepts.load(Ordering::SeqCst), 1, "three polls, one socket");
     }
 
     #[tokio::test]

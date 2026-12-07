@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { ChevronRight, type LucideIcon } from "lucide-react";
+import { Check, ChevronRight, type LucideIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { create } from "zustand";
 
@@ -18,6 +18,8 @@ export type MenuItem =
       hint?: string;
       /** Shows a tick, for the current choice in a submenu. */
       checked?: boolean;
+      /** A color dot in place of the icon (a CSS color), for color choices. */
+      swatch?: string;
     };
 
 /** Falsy entries are skipped, so items can be written as `cond && {...}`. */
@@ -152,9 +154,12 @@ function Panel({ items, x, y, alt, onBack, depth }: { items: MenuItem[]; x: numb
               )}
             >
               <span className="w-4 grid place-items-center shrink-0 text-dim">
-                {it.checked ? <span className="w-1.5 h-1.5 rounded-full bg-gold" /> : it.icon ? <it.icon size={14} className={it.danger ? "text-bad" : undefined} /> : null}
+                {it.swatch ? (
+                  <span className="w-3 h-3 rounded-full" style={{ background: it.swatch }} />
+                ) : it.checked ? <span className="w-1.5 h-1.5 rounded-full bg-gold" /> : it.icon ? <it.icon size={14} className={it.danger ? "text-bad" : undefined} /> : null}
               </span>
               <span className="flex-1 truncate">{it.label}</span>
+              {it.swatch && it.checked && <Check size={13} className="text-moon shrink-0" />}
               {it.hint && <span className="text-[11.5px] text-faint truncate max-w-[120px]">{it.hint}</span>}
               {it.items && <ChevronRight size={13} className="text-faint shrink-0" />}
             </button>

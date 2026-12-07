@@ -298,6 +298,30 @@ fn archive_files(root: &std::path::Path, id: &str, info: Value, files: &[PathBuf
     }
 }
 
+/// The job id from an archive folder name: `2026-11-29_ab12cd34` or `2026-11-29_ab12cd34-2`.
+fn archived_id(folder: &str) -> Option<&str> {
+    let id = folder.split_once('_')?.1;
+    let id = match id.rsplit_once('-') {
+        Some((head, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && n.len() < 4 => head,
+        _ => id,
+    };
+    valid(id).then_some(id)
+}
+
+/// Ids of every chat sitting in the chat archive, so the Chats list can drop the ones it
+/// only still remembers by name (archived from outside Hangar, such as a bulk tidy).
+#[tauri::command]
+pub fn chats_archived() -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir(archive_root()) else { return Vec::new() };
+    let mut ids: Vec<String> = dir
+        .flatten()
+        .filter_map(|e| archived_id(&e.file_name().to_string_lossy()).map(str::to_string))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 /// Done with a chat: stops it if it is running, then moves its job folder and transcript
 /// into ~/.claude/chat-archive. Nothing is deleted (never `claude rm`, which is permanent).
 /// Returns the archive folder, or "" when nothing was left on disk.
@@ -893,6 +917,14 @@ mod tests {
     fn reply_contains(sid: &str, want: &str) -> bool {
         let text = sessions::find_transcript(sid, &live_dir()).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         sessions::parse_transcript(&text).0.iter().any(|m| m.text.contains(want))
+    }
+
+    #[test]
+    fn reads_ids_from_archive_folder_names() {
+        assert_eq!(archived_id("2026-11-29_ab12cd34"), Some("ab12cd34"));
+        assert_eq!(archived_id("2026-11-29_ab12cd34-2"), Some("ab12cd34"));
+        assert_eq!(archived_id("notes"), None);
+        assert_eq!(archived_id("2026-11-29_"), None);
     }
 
     #[test]

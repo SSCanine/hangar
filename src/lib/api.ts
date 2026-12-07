@@ -127,6 +127,13 @@ export const api = {
   sessionStamp: (sessionId: string, cwd: string): Promise<[number, number] | null> =>
     inTauri ? invoke("session_stamp", { sessionId, cwd }) : Promise.resolve([1, 1]),
   chatsStop: (id: string): Promise<void> => invoke("chats_stop", { id }),
+  /** Chat color tags saved on the PC (shared with the phone page); null = nothing saved yet. */
+  chatColorsGet: (): Promise<Record<string, string> | null> => (inTauri ? invoke("chat_colors_get") : Promise.resolve(null)),
+  chatColorSet: (id: string, sessionId: string, color: string | null): Promise<Record<string, string>> => invoke("chat_color_set", { id, sessionId, color }),
+  /** Names given to chats in Hangar (shared with the phone page): session id or job id -> name. */
+  chatNamesGet: (): Promise<Record<string, string>> => (inTauri ? invoke("chat_names_get") : Promise.resolve({})),
+  chatNameSet: (id: string, sessionId: string, name: string): Promise<Record<string, string>> => invoke("chat_name_set", { id, sessionId, name }),
+  chatColorsImport: (colors: Record<string, string>): Promise<Record<string, string>> => invoke("chat_colors_import", { colors }),
   chatsNew: (cwd: string, name: string, prompt: string): Promise<string> => invoke("chats_new", { cwd, name, prompt }),
   chatsOpenExternal: (id: string, title: string): Promise<void> => invoke("chats_open_external", { id, title }),
   /** Stops the chat if needed and moves its files to ~/.claude/chat-archive. Returns that folder ("" if nothing was on disk). */
@@ -143,6 +150,8 @@ export const api = {
   chatModeSet: (mode: ChatMode): Promise<ChatMode> => (inTauri ? invoke("chat_mode_set", { mode }) : Promise.resolve(mode)),
   chatsDone: (id: string, sessionId: string, cwd: string, name: string): Promise<string> =>
     inTauri ? invoke("chats_done", { id, sessionId, cwd, name }) : Promise.resolve(""),
+  /** Job ids of chats in the chat archive. */
+  chatsArchived: (): Promise<string[]> => (inTauri ? invoke("chats_archived") : Promise.resolve([])),
   phoneStatus: (): Promise<PhoneStatus> =>
     inTauri ? invoke("phone_status") : Promise.resolve({ running: false, pid: 0, cwd: "", started: 0, url: "" }),
   phoneStart: (cwd: string): Promise<PhoneStatus> => invoke("phone_start", { cwd }),

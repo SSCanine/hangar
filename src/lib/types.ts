@@ -224,6 +224,8 @@ export interface ChatSession {
   /** Epoch ms of the last update. */
   updated: number;
   running: boolean;
+  /** Set when `name` is one you gave it in Hangar; this is the name Claude Code has for it. */
+  claude_name?: string;
 }
 
 /** Hangar Remote: the phone page Hangar serves on the home network. */

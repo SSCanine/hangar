@@ -7,7 +7,7 @@
     "dev": "vite --port 3620 --strictPort",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/partof.test.ts tests/links.test.ts tests/pasted.test.ts tests/attach.test.ts",
+    "test": "node --test tests/partof.test.ts tests/links.test.ts tests/pasted.test.ts tests/attach.test.ts tests/chatColors.test.ts",
     "tauri": "tauri"
   },
   "dependencies": {

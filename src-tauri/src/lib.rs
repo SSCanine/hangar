@@ -2,6 +2,8 @@ use tauri::Manager;
 
 mod attach;
 mod cache;
+mod chat_colors;
+mod chat_names;
 mod chats;
 mod closeout;
 mod crew_app;
@@ -95,6 +97,12 @@ pub fn run() {
             roles::ollama_loaded,
             roles::ollama_unload,
             chats::chats_list,
+            chats::chats_archived,
+            chat_colors::chat_colors_get,
+            chat_colors::chat_color_set,
+            chat_colors::chat_colors_import,
+            chat_names::chat_names_get,
+            chat_names::chat_name_set,
             chats::chats_stop,
             chats::chats_new,
             chats::chats_send,
@@ -164,10 +172,18 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while running Hangar")
         .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                phone::shutdown(app);
-                remote::shutdown(app);
-                crew_app::shutdown(app);
+            match event {
+                tauri::RunEvent::Exit => {
+                    phone::shutdown(app);
+                    remote::shutdown(app);
+                    crew_app::shutdown(app);
+                }
+                // Closing the main window quits Hangar. Hidden helper windows would otherwise keep
+                // the old process alive, and the next launch would just hand over to it.
+                tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
+                    app.exit(0);
+                }
+                _ => {}
             }
         });
 }
