@@ -152,9 +152,13 @@ export type View =
 export interface Note {
   id: string;
   text: string;
-  color: "" | "gold" | "green" | "blue" | "purple" | "red";
+  color: "" | "gold" | "orange" | "red" | "pink" | "purple" | "blue" | "teal" | "green" | "gray";
   pinned: boolean;
   project: string;
+  /** high sorts first; notes from before priorities read as normal. */
+  priority?: "high" | "normal" | "low";
+  /** Card size on the board: small, medium, large (two columns), wide (the whole row). */
+  size?: "s" | "m" | "l" | "w";
   created: string;
   updated: string;
   /** When it was deleted (it stays restorable), or null. */
@@ -166,6 +170,8 @@ export interface NoteFields {
   color?: Note["color"];
   pinned?: boolean;
   project?: string;
+  priority?: Note["priority"];
+  size?: Note["size"];
   /** The `updated` stamp the edit started from: a stale edit is kept as a new note. */
   base?: string;
 }

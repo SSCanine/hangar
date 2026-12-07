@@ -43,6 +43,7 @@ Work through these in order. Ask before installing software or editing anything 
 | `src-tauri/src/chats.rs`, `sessions.rs`, `pty.rs`, `closeout.rs`, `attach.rs` | Claude Code sessions: list, read, send, terminal, close, attachments |
 | `src/lib/appearance.ts`, `src/components/AppearanceCard.tsx` | Palettes, fonts, text size, Simple layout (`data-advanced` marks what it hides) and Calm motion |
 | `src-tauri/src/notes.rs`, `src/views/NotesView.tsx` | Notes (the notepad): `notes.json` in the app data folder, shared with the phone page's Notes tab |
+| `src/components/ChatSplit.tsx`, `src/lib/chatSplit.ts` | Split view in Chats: side panes for another chat, Notes (`NotesView embedded`) or a Crew friend's shared chat (`CrewChatBody`) |
 | `src-tauri/src/remote.rs`, `toolproxy.rs`, `remote/index.html` | Phone remote server and page |
 | `crates/crew/src/phone.rs`, `crates/phone-link/`, `docs/phone/` | Phone link (Away from home): PC side, the browser side compiled to WebAssembly (`build.ps1`), and the page GitHub Pages serves |
 | `crates/crew/`, `src-tauri/src/crew_app.rs`, `src/views/CrewView.tsx` | Crew: pairing over iroh, shared chats and repos. The crate is app-neutral; keep Hangar specifics in `crew_app.rs` |

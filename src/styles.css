@@ -75,6 +75,11 @@ textarea, input, .selectable { user-select: text; }
 .md blockquote { margin: 0 0 .6em; padding: .45em .8em; border-left: 3px solid var(--color-gold); background: var(--color-night); border-radius: 0 6px 6px 0; }
 .md blockquote p:last-child { margin-bottom: 0; }
 
+/* Notes: a large card spans two columns, unless the board is too narrow for two. */
+.notes-grid { container-type: inline-size; }
+.notes-grid .note-l { grid-column: span 2; }
+@container (max-width: 540px) { .notes-grid .note-l { grid-column: auto; } }
+
 /* Settings > Appearance (src/lib/appearance.ts). */
 html[data-simple] [data-advanced] { display: none !important; }
 html[data-motion="calm"] *, html[data-motion="calm"] *::before, html[data-motion="calm"] *::after { animation: none !important; transition: none !important; }

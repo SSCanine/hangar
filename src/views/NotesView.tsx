@@ -1,21 +1,33 @@
 import clsx from "clsx";
-import { Pin, Plus, RotateCcw, StickyNote, Trash2 } from "lucide-react";
+import { Flag, Maximize2, Pin, Plus, RotateCcw, StickyNote, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { openMenu } from "../components/ContextMenu";
 import { api, errText } from "../lib/api";
 import { useStore } from "../lib/store";
 import type { Note } from "../lib/types";
 
-const COLORS = ["", "gold", "green", "blue", "purple", "red"] as const;
-const COLOR_NAME: Record<string, string> = { "": "Plain", gold: "Gold", green: "Green", blue: "Blue", purple: "Purple", red: "Red" };
+const COLORS = ["", "gold", "orange", "red", "pink", "purple", "blue", "teal", "green", "gray"] as const;
+const COLOR_NAME: Record<string, string> = { "": "Plain", gold: "Gold", orange: "Orange", red: "Red", pink: "Pink", purple: "Purple", blue: "Blue", teal: "Teal", green: "Green", gray: "Gray" };
+type Pri = NonNullable<Note["priority"]>;
+type Size = NonNullable<Note["size"]>;
+const PRIS: [Pri, string][] = [["high", "High"], ["normal", "Normal"], ["low", "Low"]];
+const PRI_ORDER: Record<Pri, number> = { high: 0, normal: 1, low: 2 };
+const SIZES: [Size, string][] = [["s", "Small"], ["m", "Medium"], ["l", "Large"], ["w", "Wide (whole row)"]];
+const priOf = (n: Note): Pri => n.priority ?? "normal";
+const sizeOf = (n: Note): Size => n.size ?? "m";
+type Change = Partial<Pick<Note, "color" | "pinned" | "project" | "priority" | "size">>;
 /** Accent per color; the card is tinted with it. */
 const COLOR_VAR: Record<string, string> = {
   "": "var(--color-line)",
   gold: "var(--color-gold)",
   green: "var(--color-live)",
-  blue: "#6cb6ff",
-  purple: "#a99bff",
+  orange: "#ff9f5a",
   red: "var(--color-bad)",
+  pink: "#ff8fd0",
+  purple: "#a99bff",
+  blue: "#6cb6ff",
+  teal: "#4fd6c8",
+  gray: "#8e93b4",
 };
 
 const ms = (iso: string | null | undefined) => (iso ? Date.parse(iso) || 0 : 0);
@@ -28,13 +40,15 @@ function ago(iso: string) {
   return new Date(ms(iso)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-/** The notepad: sticky notes for ideas that aren't tasks. Each saves itself as you type; the phone page shows the same notes. */
-export function NotesView() {
+/** The notepad: sticky notes for ideas that aren't tasks. Each saves itself as you type; the phone page shows the same notes.
+ * `embedded`: shown in a side pane of Chats (split view), so no page title and tighter spacing. */
+export function NotesView({ embedded = false }: { embedded?: boolean }) {
   const toast = useStore((s) => s.toast);
   const [notes, setNotes] = useState<Note[] | null>(null);
   const [q, setQ] = useState("");
   const [project, setProject] = useState("");
   const [showDeleted, setShowDeleted] = useState(false);
+  const [pri, setPri] = useState<Pri | "">("");
   const [focusId, setFocusId] = useState<string | null>(null);
   // Notes with typing not yet saved keep this page's copy when the list reloads.
   const dirty = useRef(new Set<string>());
@@ -59,7 +73,7 @@ export function NotesView() {
 
   async function add() {
     try {
-      const n = await api.notesAdd({ text: "", project });
+      const n = await api.notesAdd({ text: "", project, priority: pri || "normal" });
       setShowDeleted(false);
       keep(n);
       setFocusId(n.id);
@@ -68,7 +82,7 @@ export function NotesView() {
     }
   }
 
-  async function change(n: Note, fields: Partial<Pick<Note, "color" | "pinned" | "project">>) {
+  async function change(n: Note, fields: Change) {
     try {
       keep((await api.notesUpdate(n.id, { ...fields, base: n.updated })).note);
     } catch (e) {
@@ -91,58 +105,68 @@ export function NotesView() {
   const projects = [...new Set(live.map((n) => n.project).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const needle = q.trim().toLowerCase();
   const rows = (showDeleted ? gone : live)
-    .filter((n) => (!project || n.project === project) && (!needle || `${n.text} ${n.project}`.toLowerCase().includes(needle)))
-    .sort((a, b) => (showDeleted ? ms(b.deleted) - ms(a.deleted) : Number(b.pinned) - Number(a.pinned) || ms(b.created) - ms(a.created)));
+    .filter((n) => (!project || n.project === project) && (!pri || showDeleted || priOf(n) === pri) && (!needle || `${n.text} ${n.project}`.toLowerCase().includes(needle)))
+    .sort((a, b) =>
+      showDeleted ? ms(b.deleted) - ms(a.deleted) : Number(b.pinned) - Number(a.pinned) || PRI_ORDER[priOf(a)] - PRI_ORDER[priOf(b)] || ms(b.created) - ms(a.created),
+    );
+  const priCount = (p: Pri) => live.filter((n) => priOf(n) === p).length;
+  const chip = (on: boolean) => clsx("h-7 px-3 rounded-full border text-[12.5px] disabled:opacity-40", on ? "bg-raise border-faint text-moon" : "bg-panel border-line text-dim hover:text-moon");
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="max-w-[1100px] mx-auto px-10 pt-10 pb-16">
-        <header className="flex items-end gap-4 mb-6">
+    <div className={clsx("h-full overflow-y-auto", embedded && "absolute inset-0")}>
+      <div className={embedded ? "px-4 pt-3 pb-10" : "max-w-[1100px] mx-auto px-10 pt-10 pb-16"}>
+        <header className={clsx("flex items-end gap-4", embedded ? "mb-3" : "mb-6")}>
           <div className="flex-1">
-            <h1 className="text-[34px] leading-none font-semibold tracking-[-0.02em]" style={{ fontVariationSettings: '"wdth" 90' }}>
-              Notes
-            </h1>
-            <p className="text-dim mt-2">Ideas, reminders and half-thoughts. Each note saves itself as you type, and your phone page shows the same notes.</p>
+            {!embedded && (
+              <>
+                <h1 className="text-[34px] leading-none font-semibold tracking-[-0.02em]" style={{ fontVariationSettings: '"wdth" 90' }}>
+                  Notes
+                </h1>
+                <p className="text-dim mt-2">Ideas, reminders and half-thoughts. Each note saves itself as you type, and your phone page shows the same notes.</p>
+              </>
+            )}
           </div>
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="Search notes"
-            className="h-9 w-56 px-3 rounded-lg bg-panel border border-line placeholder:text-faint focus:outline-none focus:border-gold"
+            className={clsx("h-9 px-3 rounded-lg bg-panel border border-line placeholder:text-faint focus:outline-none focus:border-gold", embedded ? "min-w-0 flex-[2]" : "w-56")}
           />
           <button onClick={() => void add()} className="h-9 px-3.5 rounded-lg bg-gold text-night font-medium text-[13.5px] flex items-center gap-1.5">
             <Plus size={15} /> New note
           </button>
         </header>
 
-        {(projects.length > 0 || project) && (
-          <div className="flex flex-wrap gap-1.5 mb-5">
-            {["", ...new Set([...projects, ...(project ? [project] : [])])].map((p) => (
-              <button
-                key={p || "all"}
-                onClick={() => setProject(p)}
-                className={clsx(
-                  "h-7 px-3 rounded-full border text-[12.5px]",
-                  project === p ? "bg-raise border-faint text-moon" : "bg-panel border-line text-dim hover:text-moon",
-                )}
-              >
-                {p || "All notes"}
+        <div className={clsx("flex flex-wrap items-center gap-1.5", embedded ? "mb-3" : "mb-5")}>
+          <button onClick={() => setPri("")} className={chip(!pri)}>
+            All
+          </button>
+          {PRIS.map(([p, name]) => (
+            <button key={p} disabled={!priCount(p) && pri !== p} onClick={() => setPri(p)} className={clsx(chip(pri === p), p === "high" && pri === p && "!border-bad !text-bad")}>
+              {name}
+              <span className="num ml-1.5 text-faint">{priCount(p)}</span>
+            </button>
+          ))}
+          {(projects.length > 0 || project) && <span className="w-px self-stretch bg-line mx-1" />}
+          {(projects.length > 0 || project) &&
+            ["", ...new Set([...projects, ...(project ? [project] : [])])].map((p) => (
+              <button key={p || "all"} onClick={() => setProject(p)} className={chip(project === p)}>
+                {p || "All projects"}
                 {p && <span className="num ml-1.5 text-faint">{live.filter((n) => n.project === p).length}</span>}
               </button>
             ))}
-          </div>
-        )}
+        </div>
 
         {notes === null ? (
           <p className="text-dim">Loading…</p>
         ) : rows.length === 0 ? (
           <div className="text-center text-dim py-16">
             <StickyNote size={28} className="mx-auto mb-3 text-faint" />
-            <div className="text-moon font-medium mb-1">{showDeleted ? "Nothing deleted" : needle || project ? "No notes match" : "No notes yet"}</div>
-            {showDeleted ? "Deleted notes wait here until you restore them." : !needle && !project && "Jot ideas here without making them into anything bigger. Press New note."}
+            <div className="text-moon font-medium mb-1">{showDeleted ? "Nothing deleted" : needle || project || pri ? "No notes match" : "No notes yet"}</div>
+            {showDeleted ? "Deleted notes wait here until you restore them." : !needle && !project && !pri && "Jot ideas here without making them into anything bigger. Press New note."}
           </div>
         ) : (
-          <div className="grid gap-3 items-start" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))" }}>
+          <div className="notes-grid grid gap-3 items-start" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))", gridAutoFlow: "row dense" }}>
             {rows.map((n) =>
               n.deleted ? (
                 <DeletedCard key={n.id} note={n} onRestore={() => void setDeleted(n, false)} />
@@ -200,7 +224,7 @@ function NoteCard(props: {
   dirty: Set<string>;
   onSaved: (n: Note, conflict: boolean) => void;
   onError: (e: unknown) => void;
-  onChange: (f: Partial<Pick<Note, "color" | "pinned" | "project">>) => void;
+  onChange: (f: Change) => void;
   onDelete: () => void;
 }) {
   const { note, dirty } = props;
@@ -221,12 +245,19 @@ function NoteCard(props: {
   }, [note.text, note.id, dirty]);
   useEffect(() => setProj(note.project), [note.project]);
 
+  const size = sizeOf(note);
+  const pri = priOf(note);
+  const maxH = size === "s" ? 150 : size === "m" ? 460 : 720;
   useLayoutEffect(() => {
     const el = ta.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight + 2, 460)}px`;
-  }, [text]);
+    el.style.height = `${Math.min(el.scrollHeight + 2, maxH)}px`;
+  }, [text, maxH]);
+  const menuAt = (e: React.MouseEvent<HTMLElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return { preventDefault() {}, stopPropagation() {}, clientX: r.left, clientY: r.bottom + 4 };
+  };
 
   useEffect(() => {
     if (props.autoFocus) ta.current?.focus();
@@ -257,11 +288,13 @@ function NoteCard(props: {
 
   return (
     <div
-      className="rounded-xl border flex flex-col transition-colors"
+      className={clsx("rounded-xl border flex flex-col transition-colors", size === "l" && "note-l", size === "w" && "col-span-full")}
       style={{
         borderColor: `color-mix(in srgb, ${COLOR_VAR[note.color] ?? COLOR_VAR[""]} 45%, var(--color-line))`,
         background: `color-mix(in srgb, ${COLOR_VAR[note.color] ?? COLOR_VAR[""]} 9%, var(--color-panel))`,
-        boxShadow: note.pinned ? `inset 0 3px 0 ${note.color ? COLOR_VAR[note.color] : "var(--color-gold)"}` : undefined,
+        boxShadow:
+          [pri === "high" && "inset 3px 0 0 var(--color-bad)", note.pinned && `inset 0 3px 0 ${note.color ? COLOR_VAR[note.color] : "var(--color-gold)"}`].filter(Boolean).join(", ") ||
+          undefined,
       }}
     >
       <textarea
@@ -278,19 +311,23 @@ function NoteCard(props: {
         }}
         onBlur={() => void flush()}
         onKeyDown={(e) => e.key === "Escape" && e.currentTarget.blur()}
-        className="w-full min-h-24 max-h-[460px] resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-[13.5px] leading-relaxed focus:outline-none placeholder:text-faint"
+        style={{ maxHeight: maxH }}
+        className={clsx(
+          "w-full resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-[13.5px] leading-relaxed focus:outline-none placeholder:text-faint",
+          size === "s" ? "min-h-14" : size === "m" ? "min-h-24" : size === "l" ? "min-h-48" : "min-h-36",
+          pri === "low" && "text-dim",
+        )}
       />
       <div className="flex items-center gap-1.5 px-2.5 pb-2">
         <button
           title={`Color: ${COLOR_NAME[note.color] ?? "Plain"}`}
           aria-label="Color"
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
+          onClick={(e) =>
             openMenu(
-              { preventDefault() {}, stopPropagation() {}, clientX: r.left, clientY: r.bottom + 4 },
-              COLORS.map((c) => ({ label: COLOR_NAME[c], checked: note.color === c, onClick: () => props.onChange({ color: c }) })),
-            );
-          }}
+              menuAt(e),
+              COLORS.map((c) => ({ label: COLOR_NAME[c], swatch: c ? COLOR_VAR[c] : "var(--color-raise)", checked: note.color === c, onClick: () => props.onChange({ color: c }) })),
+            )
+          }
           className="w-4 h-4 rounded-full shrink-0 border-2 hover:outline-2 hover:outline-faint hover:outline-offset-1"
           style={{ background: note.color ? COLOR_VAR[note.color] : "var(--color-raise)", borderColor: note.color ? "transparent" : "var(--color-faint)" }}
         />
@@ -312,6 +349,24 @@ function NoteCard(props: {
         <span className="text-[11.5px] text-faint" title={`Edited ${new Date(ms(note.updated)).toLocaleString()}`}>
           {state === "saving" ? "Saving…" : state === "saved" ? "Saved" : state === "failed" ? "Not saved" : ""}
         </span>
+        <button
+          title={`Priority: ${pri}. Click to change.`}
+          onClick={(e) => openMenu(menuAt(e), PRIS.map(([p, name]) => ({ label: name, checked: pri === p, onClick: () => props.onChange({ priority: p }) })))}
+          className={clsx(
+            "h-6 px-1.5 rounded-md flex items-center gap-1 text-[11.5px] font-semibold",
+            pri === "high" ? "text-bad bg-bad/15" : "text-faint hover:text-moon hover:bg-raise",
+          )}
+        >
+          <Flag size={12} />
+          {pri === "high" ? "High" : pri === "low" ? "Low" : ""}
+        </button>
+        <button
+          title="Card size"
+          onClick={(e) => openMenu(menuAt(e), SIZES.map(([s, name]) => ({ label: name, checked: size === s, onClick: () => props.onChange({ size: s }) })))}
+          className="w-6 h-6 grid place-items-center rounded-md text-faint hover:text-moon hover:bg-raise"
+        >
+          <Maximize2 size={13} />
+        </button>
         <button
           title={note.pinned ? "Unpin" : "Pin to the top"}
           onClick={() => props.onChange({ pinned: !note.pinned })}

@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-pub const COLORS: [&str; 6] = ["", "gold", "green", "blue", "purple", "red"];
+pub const COLORS: [&str; 10] = ["", "gold", "orange", "red", "pink", "purple", "blue", "teal", "green", "gray"];
+pub const PRIORITIES: [&str; 3] = ["high", "normal", "low"];
+/// Card size on the board: small, medium, large (two columns, taller), wide (the whole row).
+pub const SIZES: [&str; 4] = ["s", "m", "l", "w"];
 const MAX_TEXT: usize = 100_000;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -20,6 +23,12 @@ pub struct Note {
     pub pinned: bool,
     #[serde(default)]
     pub project: String,
+    /// high, normal or low. Notes saved before priorities existed read as normal.
+    #[serde(default = "normal")]
+    pub priority: String,
+    /// s, m, l or w. Notes saved before sizes existed read as m.
+    #[serde(default = "medium")]
+    pub size: String,
     pub created: String,
     pub updated: String,
     /// When it was deleted; None while it is on the notepad.
@@ -43,6 +52,8 @@ pub struct Fields {
     pub color: Option<String>,
     pub pinned: Option<bool>,
     pub project: Option<String>,
+    pub priority: Option<String>,
+    pub size: Option<String>,
     /// The `updated` stamp the writer started from.
     pub base: Option<String>,
 }
@@ -104,7 +115,21 @@ fn check(f: &Fields) -> Result<(), String> {
     if f.color.as_ref().is_some_and(|c| !COLORS.contains(&c.as_str())) {
         return Err("Unknown color.".into());
     }
+    if f.priority.as_ref().is_some_and(|p| !PRIORITIES.contains(&p.as_str())) {
+        return Err("Priority must be high, normal or low.".into());
+    }
+    if f.size.as_ref().is_some_and(|s| !SIZES.contains(&s.as_str())) {
+        return Err("Unknown card size.".into());
+    }
     Ok(())
+}
+
+fn normal() -> String {
+    "normal".into()
+}
+
+fn medium() -> String {
+    "m".into()
 }
 
 impl Notes {
@@ -155,6 +180,8 @@ impl Notes {
                 color: f.color.unwrap_or_default(),
                 pinned: f.pinned.unwrap_or(false),
                 project: f.project.unwrap_or_default().trim().to_string(),
+                priority: f.priority.unwrap_or_else(normal),
+                size: f.size.unwrap_or_else(medium),
                 created: t.clone(),
                 updated: t,
                 deleted: None,
@@ -178,6 +205,8 @@ impl Notes {
                         color: n.color.clone(),
                         pinned: false,
                         project: n.project.clone(),
+                        priority: n.priority.clone(),
+                        size: n.size.clone(),
                         created: t.clone(),
                         updated: t,
                         deleted: None,
@@ -199,6 +228,12 @@ impl Notes {
             }
             if let Some(v) = f.project {
                 n.project = v.trim().to_string();
+            }
+            if let Some(v) = f.priority {
+                n.priority = v;
+            }
+            if let Some(v) = f.size {
+                n.size = v;
             }
             if *n != before {
                 n.updated = now();
@@ -267,6 +302,11 @@ mod tests {
         assert_eq!(s.list().unwrap().len(), 1, "a deleted note is kept");
         assert!(s.set_deleted(&n.id, false).unwrap().deleted.is_none());
         assert!(s.update(&n.id, Fields { color: Some("neon".into()), ..Default::default() }).is_err());
+        assert_eq!((n.priority.as_str(), n.size.as_str()), ("normal", "m"));
+        let m = s.update(&n.id, Fields { priority: Some("high".into()), size: Some("w".into()), color: Some("teal".into()), ..Default::default() }).unwrap().note;
+        assert_eq!((m.priority.as_str(), m.size.as_str(), m.color.as_str()), ("high", "w", "teal"));
+        assert!(s.update(&n.id, Fields { priority: Some("urgent".into()), ..Default::default() }).is_err());
+        assert!(s.update(&n.id, Fields { size: Some("huge".into()), ..Default::default() }).is_err());
         assert!(s.update("nope", Fields::default()).is_err());
     }
 

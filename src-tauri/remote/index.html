@@ -103,13 +103,19 @@ nav.tabs svg { width: 24px; height: 24px; }
 .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 /* Notes */
 .card.note { --nc: var(--line); border-left: 5px solid var(--nc); background: color-mix(in srgb, var(--nc) 8%, var(--panel)); }
-.card.note.gold { --nc: var(--gold); } .card.note.green { --nc: var(--live); } .card.note.blue { --nc: #6cb6ff; } .card.note.purple { --nc: #a99bff; } .card.note.red { --nc: var(--bad); }
+.note.gold, .cdot.gold { --nc: var(--gold); } .note.orange, .cdot.orange { --nc: #ff9f5a; } .note.red, .cdot.red { --nc: var(--bad); }
+.note.pink, .cdot.pink { --nc: #ff8fd0; } .note.purple, .cdot.purple { --nc: #a99bff; } .note.blue, .cdot.blue { --nc: #6cb6ff; }
+.note.teal, .cdot.teal { --nc: #4fd6c8; } .note.green, .cdot.green { --nc: var(--live); } .note.gray, .cdot.gray { --nc: #8e93b4; }
+.npri { display: flex; gap: 6px; }
+.npri button { flex: 1; }
+.npri button.on { border-color: var(--gold); color: var(--moon); }
+.npri button.on.high { border-color: var(--bad); color: var(--bad); }
 .clamp2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .noteedit { display: flex; flex-direction: column; gap: 12px; }
 .noteedit textarea { flex: 1; min-height: 220px; resize: none; line-height: 1.5; }
-.ncolors { display: flex; gap: 12px; }
+.ncolors { display: flex; gap: 10px; flex-wrap: wrap; }
 .cdot { width: 30px; height: 30px; border-radius: 99px; border: 2px solid transparent; background: var(--raise); }
-.cdot.gold { background: var(--gold); } .cdot.green { background: var(--live); } .cdot.blue { background: #6cb6ff; } .cdot.purple { background: #a99bff; } .cdot.red { background: var(--bad); }
+.cdot { background: var(--nc, var(--raise)); }
 .cdot.plain { border-color: var(--faint); }
 .cdot.on { outline: 3px solid var(--moon); outline-offset: 2px; }
 .seg { display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 3px; margin-bottom: 12px; }
@@ -1742,8 +1748,11 @@ async function loadTools() {
 // ---------- Notes (the notepad: sticky notes for ideas) ----------
 const NOTES_TAB = "notes";
 const tasksSeg = () => "";
-const NOTE_COLORS = ["", "gold", "green", "blue", "purple", "red"];
-const NOTE_COLOR_NAME = { "": "Plain", gold: "Gold", green: "Green", blue: "Blue", purple: "Purple", red: "Red" };
+const NOTE_COLORS = ["", "gold", "orange", "red", "pink", "purple", "blue", "teal", "green", "gray"];
+const NOTE_COLOR_NAME = { "": "Plain", gold: "Gold", orange: "Orange", red: "Red", pink: "Pink", purple: "Purple", blue: "Blue", teal: "Teal", green: "Green", gray: "Gray" };
+const NOTE_PRI = [["high", "High"], ["normal", "Normal"], ["low", "Low"]];
+const NOTE_PRI_ORDER = { high: 0, normal: 1, low: 2 };
+const notePri = n => n.priority || "normal";
 const noteTitle = n => (n.text.split("\n").find(l => l.trim()) || "").trim();
 const noteRest = n => { const ls = n.text.split("\n"), i = ls.findIndex(l => l.trim()); return i < 0 ? "" : ls.slice(i + 1).join(" ").trim(); };
 async function loadNotes() {
@@ -1756,9 +1765,9 @@ function renderNotes() {
   const head = NOTES_TAB === "tasks" ? tasksSeg() : "";
   if (!S.notes) { m.innerHTML = head + `<div class="empty">Loading…</div>`; return; }
   const gone = S.notes.filter(n => n.deleted), live = S.notes.filter(n => !n.deleted);
-  const list = (S.notesDeleted ? gone : live).sort((a, b) => S.notesDeleted ? isoMs(b.deleted) - isoMs(a.deleted) : (b.pinned - a.pinned) || isoMs(b.created) - isoMs(a.created));
+  const list = (S.notesDeleted ? gone : live).sort((a, b) => S.notesDeleted ? isoMs(b.deleted) - isoMs(a.deleted) : (b.pinned - a.pinned) || (NOTE_PRI_ORDER[notePri(a)] - NOTE_PRI_ORDER[notePri(b)]) || isoMs(b.created) - isoMs(a.created));
   const card = n => `<div class="card note ${n.color || ""}" data-note="${esc(n.id)}">
-      <div class="row"><div class="grow title">${esc(noteTitle(n) || "Empty note")}</div>${n.pinned ? `<span class="chip gold">Pinned</span>` : ""}</div>
+      <div class="row"><div class="grow title">${esc(noteTitle(n) || "Empty note")}</div>${notePri(n) === "high" ? `<span class="chip" style="color:var(--bad)">High</span>` : notePri(n) === "low" ? `<span class="chip">Low</span>` : ""}${n.pinned ? `<span class="chip gold">Pinned</span>` : ""}</div>
       ${noteRest(n) ? `<div class="sub clamp2" style="margin-top:3px">${esc(noteRest(n))}</div>` : ""}
       <div class="faint" style="margin-top:4px">${n.project ? esc(n.project) + " · " : ""}${S.notesDeleted ? "deleted " + ago(isoMs(n.deleted)) : ago(isoMs(n.updated))}</div>
       ${S.notesDeleted ? `<div class="btns"><button class="btn small" data-nrestore>Restore</button></div>` : ""}
@@ -1781,7 +1790,7 @@ function renderNotes() {
   };
 }
 // A new note is only made on the PC once something is typed or chosen.
-function newNote() { openNote({ id: "", text: "", color: "", pinned: false, project: "" }, true); }
+function newNote() { openNote({ id: "", text: "", color: "", pinned: false, project: "", priority: "normal" }, true); }
 // One note, full screen. Saves itself a moment after typing stops, and when leaving.
 function openNote(n, fresh) {
   let note = { ...n }, pending = null, timer = 0, chain = Promise.resolve();
@@ -1792,6 +1801,7 @@ function openNote(n, fresh) {
     <div class="form noteedit">
       <textarea id="nText" placeholder="Write it down. The first line is the title.">${esc(note.text)}</textarea>
       <div class="ncolors">${NOTE_COLORS.map(c => `<button class="cdot ${c || "plain"} ${(note.color || "") === c ? "on" : ""}" data-ncolor="${c}" aria-label="${NOTE_COLOR_NAME[c]}"></button>`).join("")}</div>
+      <div class="npri">${NOTE_PRI.map(([p, name]) => `<button class="btn small ${p} ${notePri(note) === p ? "on" : ""}" data-npri="${p}">${name}</button>`).join("")}</div>
       <input id="nProject" placeholder="Project (optional)" value="${esc(note.project || "")}">
       <div class="btns">
         <button class="btn small" data-npin>${note.pinned ? "Unpin" : "Pin to top"}</button>
@@ -1804,7 +1814,7 @@ function openNote(n, fresh) {
     chain = chain.then(async () => {
       try {
         if (!note.id) {
-          note = await api("/api/notes", { text: note.text, color: note.color, pinned: note.pinned, project: note.project, ...fields });
+          note = await api("/api/notes", { text: note.text, color: note.color, pinned: note.pinned, project: note.project, priority: notePri(note), ...fields });
           if (!pending) saved.textContent = "Saved";
           return;
         }
@@ -1823,6 +1833,10 @@ function openNote(n, fresh) {
     if (c) {
       el.querySelectorAll("[data-ncolor]").forEach(b => b.classList.toggle("on", b === c));
       await flush(); await save({ color: c.dataset.ncolor });
+    } else if (e.target.closest("[data-npri]")) {
+      const b = e.target.closest("[data-npri]");
+      el.querySelectorAll("[data-npri]").forEach(x => x.classList.toggle("on", x === b));
+      await flush(); await save({ priority: b.dataset.npri });
     } else if (e.target.closest("[data-npin]")) {
       await flush(); await save({ pinned: !note.pinned });
       e.target.closest("[data-npin]").textContent = note.pinned ? "Unpin" : "Pin to top";

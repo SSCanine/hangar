@@ -624,7 +624,9 @@ function ProposeForm({ path, exclude, onPropose, onDone }: { path: string; exclu
 
 /* ---------------- shared with you ---------------- */
 
-function ChatPanel({ peer, share, owner, onClose }: { peer: string; share: RemoteShare; owner: string; onClose: () => void }) {
+/** A friend's shared chat, read live, with a box to message (or suggest a message to) their Claude.
+ * Shown in a window here and in a pane beside your own chats (Chats > split view). */
+export function CrewChatBody({ peer, share, owner }: { peer: string; share: Pick<RemoteShare, "id">; owner: string }) {
   const toast = useStore((s) => s.toast);
   const [chat, setChat] = useState<RemoteChat | null>(null);
   const [lines, setLines] = useState<RemoteChat["lines"]>([]);
@@ -679,18 +681,7 @@ function ChatPanel({ peer, share, owner, onClose }: { peer: string; share: Remot
 
   const waiting = chat?.mine.filter((m) => m.state !== "sent") ?? [];
   return (
-    <div className="fixed inset-0 z-40 bg-night/70 grid place-items-center p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="w-full max-w-3xl h-full max-h-[86vh] rounded-2xl border border-line bg-panel flex flex-col min-h-0 shadow-2xl">
-        <div className="flex items-center gap-2.5 px-5 h-14 border-b border-line">
-          <MessageSquare size={16} className="text-gold" />
-          <div className="flex-1 min-w-0">
-            <div className="font-medium truncate">{share.title}</div>
-            <div className="text-[12px] text-faint">{owner}'s chat · read live</div>
-          </div>
-          <button className="w-8 h-8 grid place-items-center rounded-md text-dim hover:text-moon hover:bg-raise" onClick={onClose} aria-label="Close">
-            <X size={16} />
-          </button>
-        </div>
+    <>
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3 min-h-0">
           {err && <p className="text-[13px] text-bad">{err}</p>}
           {!err && !chat && <p className="text-[13px] text-faint">Connecting…</p>}
@@ -735,6 +726,25 @@ function ChatPanel({ peer, share, owner, onClose }: { peer: string; share: Remot
             {chat?.auto ? "Your messages go straight to Claude, signed with your name." : `${owner} sees your message first and decides whether Claude gets it.`}
           </p>
         </div>
+    </>
+  );
+}
+
+function ChatPanel({ peer, share, owner, onClose }: { peer: string; share: RemoteShare; owner: string; onClose: () => void }) {
+  return (
+    <div className="fixed inset-0 z-40 bg-night/70 grid place-items-center p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="w-full max-w-3xl h-full max-h-[86vh] rounded-2xl border border-line bg-panel flex flex-col min-h-0 shadow-2xl">
+        <div className="flex items-center gap-2.5 px-5 h-14 border-b border-line">
+          <MessageSquare size={16} className="text-gold" />
+          <div className="flex-1 min-w-0">
+            <div className="font-medium truncate">{share.title}</div>
+            <div className="text-[12px] text-faint">{owner}'s chat · read live</div>
+          </div>
+          <button className="w-8 h-8 grid place-items-center rounded-md text-dim hover:text-moon hover:bg-raise" onClick={onClose} aria-label="Close">
+            <X size={16} />
+          </button>
+        </div>
+        <CrewChatBody peer={peer} share={share} owner={owner} />
       </div>
     </div>
   );
