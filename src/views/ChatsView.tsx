@@ -22,7 +22,7 @@ import { CHAT_COLORS, colorOf, withColor, type ChatColor } from "../lib/chatColo
 import { ChatBoard, ChatThumb, ProjectChip, STAGES, SectionHead, ago, folderName, needsYou, stageOf, type StageId } from "../components/ChatCards";
 import { groupColor, menuSections, projectKeyOf, projectOf, type ChatProject, type ChatProjects, type ProjectRef } from "../lib/chatProjects";
 import { PixelFlame } from "../components/PixelFlame";
-import { LayoutButton, SidePane, placement, sideCount, useSplit } from "../components/ChatSplit";
+import { CHAT_DRAG, LayoutButton, PaneGrip, SidePane, SplitGrid, useSplit, type Item } from "../components/ChatSplit";
 import { NotesView } from "./NotesView";
 import { NO_THUMBS, ownThumb, projectThumb, type ChatThumbs } from "../lib/chatThumbs";
 import { makeThumb } from "../lib/chatThumbMake";
@@ -704,6 +704,13 @@ function Row({ c, stage, thumb, project, active, open, color, onClick, menu }: {
     <button
       onClick={onClick}
       onContextMenu={(e) => openMenu(e, menu())}
+      draggable
+      onDragStart={(e) => {
+        // Drop it on a pane of the split view to open it there.
+        e.dataTransfer.setData(CHAT_DRAG, c.id);
+        e.dataTransfer.setData("text/plain", c.name || c.id);
+        e.dataTransfer.effectAllowed = "copy";
+      }}
       title={color ? `${color.name} chat` : undefined}
       // The border says which stage it is in; a colored chat also gets a wash of its color and its name in it.
       style={{
@@ -1010,6 +1017,13 @@ export function ChatsView() {
     ];
   }
 
+  /** A chat dragged out of the list onto a pane (or beside the only one). */
+  function dropChat(id: string, into: Item | "beside") {
+    if (into === "beside") return split.openBeside({ kind: "chat", id });
+    if (into === -1) return (select(id), showMode(id, "chat"));
+    split.setPane(into, { kind: "chat", id });
+  }
+
   function openTerm(id: string) {
     setLive((prev) => [...prev.filter((x) => x !== id), id].slice(-MAX_LIVE));
   }
@@ -1269,10 +1283,28 @@ export function ChatsView() {
         </div>
       </div>
 
-      <div className={clsx("flex-1 min-w-0 min-h-0 grid", placement(split.layout).grid)}>
-      <div className={clsx("min-w-0 flex flex-col min-h-0", placement(split.layout).main)}>
+      <SplitGrid
+        split={split}
+        onDropChat={dropChat}
+        side={(i) => (
+          <SidePane
+            item={i}
+            spec={split.panes[i]}
+            chats={all}
+            onPick={(s) => split.setPane(i, s)}
+            onFocus={(c) => (select(c.id), showMode(c.id, "chat"))}
+            renderChat={(c) => (
+              <ChatPane key={c.id} c={c} termOpen={(id) => liveRef.current.includes(id)} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
+            )}
+            renderNotes={() => <NotesView embedded />}
+            className="flex-1"
+          />
+        )}
+        main={
+      <>
         {cur && !newOpen && (
           <div className="flex items-center gap-2 px-4 h-11 border-b border-line shrink-0">
+            <PaneGrip item={-1} label={cur.name || cur.id} />
             <span className={clsx("w-2 h-2 rounded-full", light(cur))} />
             {renaming !== null ? (
               <input
@@ -1379,22 +1411,9 @@ export function ChatsView() {
             />
           )}
         </div>
-      </div>
-      {split.panes.slice(0, sideCount(split.layout)).map((p, i) => (
-        <SidePane
-          key={i}
-          spec={p}
-          chats={all}
-          onPick={(s) => split.setPane(i, s)}
-          onFocus={(c) => (select(c.id), showMode(c.id, "chat"))}
-          renderChat={(c) => (
-            <ChatPane key={c.id} c={c} termOpen={(id) => liveRef.current.includes(id)} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
-          )}
-          renderNotes={() => <NotesView embedded />}
-          className={placement(split.layout).panes[i]}
-        />
-      ))}
-      </div>
+      </>
+        }
+      />
     </div>
   );
 }
