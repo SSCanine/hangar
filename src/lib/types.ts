@@ -145,7 +145,30 @@ export type View =
   | { type: "system" }
   | { type: "chats" }
   | { type: "crew" }
+  | { type: "notes" }
   | { type: "settings" };
+
+/** A note on the notepad (Notes page and phone page). The first line of `text` is its title. */
+export interface Note {
+  id: string;
+  text: string;
+  color: "" | "gold" | "green" | "blue" | "purple" | "red";
+  pinned: boolean;
+  project: string;
+  created: string;
+  updated: string;
+  /** When it was deleted (it stays restorable), or null. */
+  deleted: string | null;
+}
+
+export interface NoteFields {
+  text?: string;
+  color?: Note["color"];
+  pinned?: boolean;
+  project?: string;
+  /** The `updated` stamp the edit started from: a stale edit is kept as a new note. */
+  base?: string;
+}
 
 /** One line of a Claude Code transcript: what you typed, Claude's reply, or a tool it ran. */
 export interface ClaudeMessage {

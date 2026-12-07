@@ -3,7 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
-import type { ChatSession, ClaudeConversation, PhoneStatus, RemoteStatus, GpuStats, LoadedModel, Overview, Registry, RolesConfig, SysStats, Tool, ToolStatus } from "./types";
+import type { ChatSession, ClaudeConversation, Note, NoteFields, PhoneStatus, RemoteStatus, GpuStats, LoadedModel, Overview, Registry, RolesConfig, SysStats, Tool, ToolStatus } from "./types";
 import type { ProcSnapshot } from "./procmatch";
 import { mockChats, mockConversation, mockInbox } from "./chatMocks";
 
@@ -30,6 +30,12 @@ export interface ChatEvent {
   kind: "delta" | "think" | "done" | "error";
   text: string;
 }
+
+// A few notes for the Notes page in a plain browser (npm run dev).
+const mockNotes: Note[] = [
+  { id: "a1", text: "Idea: a dark theme for the phone page\nMaybe follow the system setting.", color: "gold", pinned: true, project: "Hangar", created: "2026-12-06T18:00:00.000Z", updated: "2026-12-06T18:05:00.000Z", deleted: null },
+  { id: "b2", text: "Try the new image model", color: "", pinned: false, project: "", created: "2026-12-05T10:00:00.000Z", updated: "2026-12-05T10:00:00.000Z", deleted: null },
+];
 
 const mock = {
   running: new Set<string>(),
@@ -148,6 +154,11 @@ export const api = {
   remoteSet: (enabled: boolean): Promise<RemoteStatus> => invoke("remote_set", { enabled }),
   remotePair: (): Promise<RemoteStatus> => invoke("remote_pair"),
   remotePairCancel: (): Promise<RemoteStatus> => invoke("remote_pair_cancel"),
+  notesList: (): Promise<Note[]> => (inTauri ? invoke("notes_list") : Promise.resolve(mockNotes)),
+  notesAdd: (fields: NoteFields): Promise<Note> => invoke("notes_add", { fields }),
+  notesUpdate: (id: string, fields: NoteFields): Promise<{ note: Note; conflict?: boolean }> =>
+    invoke<Note & { conflict?: boolean }>("notes_update", { id, fields }).then(({ conflict, ...note }) => ({ note, conflict })),
+  notesDelete: (id: string, deleted: boolean): Promise<Note> => invoke("notes_delete", { id, deleted }),
   remoteAway: (on: boolean): Promise<RemoteStatus> => invoke("remote_away", { on }),
   remoteAwayReset: (): Promise<RemoteStatus> => invoke("remote_away_reset"),
   remoteRevoke: (id: string): Promise<RemoteStatus> => invoke("remote_revoke", { id }),

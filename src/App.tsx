@@ -15,6 +15,7 @@ import { SettingsView } from "./views/SettingsView";
 import { SystemView } from "./views/SystemView";
 import { ChatsView } from "./views/ChatsView";
 import { CrewView } from "./views/CrewView";
+import { NotesView } from "./views/NotesView";
 import { crew } from "./lib/crew";
 import { InboxPanel } from "./components/InboxPanel";
 import { ConversationModal } from "./components/ConversationModal";
@@ -244,6 +245,7 @@ export default function App() {
           {view.type === "system" && <SystemView />}
           {view.type === "chats" && <ChatsView />}
           {view.type === "crew" && <CrewView />}
+          {view.type === "notes" && <NotesView />}
           <ToolHost />
           {registry && view.type === "tool" && !registry.tools.some((t) => t.id === view.id) && (
             <div className="p-10 text-dim">That tool isn't in the tool list ({registryPath}).</div>

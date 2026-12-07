@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { FolderKanban, House, MessagesSquare, Plus, Settings, Star, Users, X } from "lucide-react";
+import { FolderKanban, House, MessagesSquare, Plus, Settings, Star, StickyNote, Users, X } from "lucide-react";
 import { openMenu } from "./ContextMenu";
 import { useStore, toolById } from "../lib/store";
 import { themeIcon } from "../lib/icons";
@@ -47,6 +47,9 @@ export function Rail() {
               {s.chatsWaiting}
             </span>
           )}
+        </RailButton>
+        <RailButton active={view.type === "notes"} onClick={() => go({ type: "notes" })}>
+          <StickyNote size={16} /> Notes
         </RailButton>
         <RailButton active={view.type === "crew"} onClick={() => go({ type: "crew" })}>
           <Users size={16} /> <span className="flex-1">Crew</span>

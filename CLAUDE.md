@@ -40,6 +40,7 @@ Work through these in order. Ask before installing software or editing anything 
 | `src-tauri/src/monitor.rs`, `overview.rs`, `system.rs` | Process list, system page, GPU (nvidia-smi) |
 | `src-tauri/src/assistant.rs`, `roles.rs` | Local-model chat (OpenAI-compatible), model jobs, TTS/STT proxies |
 | `src-tauri/src/chats.rs`, `sessions.rs`, `pty.rs`, `closeout.rs`, `attach.rs` | Claude Code sessions: list, read, send, terminal, close, attachments |
+| `src-tauri/src/notes.rs`, `src/views/NotesView.tsx` | Notes (the notepad): `notes.json` in the app data folder, shared with the phone page's Notes tab |
 | `src-tauri/src/remote.rs`, `toolproxy.rs`, `remote/index.html` | Phone remote server and page |
 | `crates/crew/src/phone.rs`, `crates/phone-link/`, `docs/phone/` | Phone link (Away from home): PC side, the browser side compiled to WebAssembly (`build.ps1`), and the page GitHub Pages serves |
 | `crates/crew/`, `src-tauri/src/crew_app.rs`, `src/views/CrewView.tsx` | Crew: pairing over iroh, shared chats and repos. The crate is app-neutral; keep Hangar specifics in `crew_app.rs` |

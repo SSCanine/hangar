@@ -10,6 +10,7 @@ mod assistant;
 mod sessions;
 mod inbox;
 mod monitor;
+mod notes;
 mod overview;
 mod phone;
 mod procs;
@@ -40,6 +41,7 @@ pub fn run() {
             pty::init(app.handle().clone());
             attach::install_drop_bridge(app.handle());
             let dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("hangar"));
+            notes::init(dir.clone());
             app.manage(crew_app::CrewState::new(dir.clone()));
             app.manage(remote::RemoteState::new(dir));
             remote::autostart(app.handle());
@@ -120,6 +122,10 @@ pub fn run() {
             remote::remote_revoke,
             remote::remote_away,
             remote::remote_away_reset,
+            notes::notes_list,
+            notes::notes_add,
+            notes::notes_update,
+            notes::notes_delete,
             crew_app::crew_status,
             crew_app::crew_enable,
             crew_app::crew_set_name,

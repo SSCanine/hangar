@@ -243,6 +243,29 @@ impl From<String> for ApiErr {
 
 type ApiResult = Result<Json<Value>, ApiErr>;
 
+// ---------- Notes (the notepad, see notes.rs) ----------
+
+async fn notes_get() -> ApiResult {
+    Ok(Json(json!({ "notes": crate::notes::store()?.list()? })))
+}
+
+async fn note_add(Json(f): Json<crate::notes::Fields>) -> ApiResult {
+    Ok(Json(to_json(crate::notes::store()?.add(f)?)))
+}
+
+async fn note_update(UrlPath(id): UrlPath<String>, Json(f): Json<crate::notes::Fields>) -> ApiResult {
+    Ok(Json(to_json(crate::notes::store()?.update(&id, f)?)))
+}
+
+async fn note_action(UrlPath((id, action)): UrlPath<(String, String)>) -> ApiResult {
+    let deleted = match action.as_str() {
+        "delete" => true,
+        "restore" => false,
+        _ => return Err(ApiErr(StatusCode::NOT_FOUND, "Unknown action".into())),
+    };
+    Ok(Json(to_json(crate::notes::store()?.set_deleted(&id, deleted)?)))
+}
+
 fn to_json<T: Serialize>(v: T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
@@ -361,6 +384,9 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/term/resize", post(term_resize))
         .route("/vendor/{file}", get(vendor))
         .route("/api/gpu/free", post(gpu_free))
+        .route("/api/notes", get(notes_get).post(note_add))
+        .route("/api/notes/{id}", post(note_update))
+        .route("/api/notes/{id}/{action}", post(note_action))
         .route("/t/{*rest}", any(tool_proxy))
         .layer(middleware::from_fn_with_state(ctx.clone(), gate))
         .with_state(ctx)
@@ -1309,6 +1335,7 @@ mod tests {
         tauri::async_runtime::set(rt.handle().clone());
         rt.block_on(async {
             let dir = std::env::temp_dir().join(format!("hangar-remote-test-{}", std::process::id()));
+            crate::notes::init(dir.clone());
             let ctx = Ctx::new(dir.clone());
             let port: u16 = std::env::var("REMOTE_TEST_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3629);
             let _tx = serve(ctx.clone(), port).unwrap();
