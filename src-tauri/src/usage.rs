@@ -188,6 +188,47 @@ pub async fn claude_usage_machines(app: tauri::AppHandle, force: bool) -> Result
     Ok(out)
 }
 
+/// This PC's numbers for the Crew friends it is shared with: the account's percentages and this
+/// PC's tokens this week. Numbers only; Crew drops anything else before it leaves (crew::clean_usage).
+/// Uses the last count when it is under 15 minutes old, else counts now (blocking: call off the runtime).
+pub fn share_summary(dir: &Path) -> Option<serde_json::Value> {
+    let now = now_secs();
+    let file = std::fs::read_to_string(dir.join("claude-usage.json")).ok().and_then(|t| parse(&t));
+    let (since, _) = window_start(file.as_ref(), now);
+    let cached = MACHINES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|c| c.since == since && now - c.at < 15 * 60)
+        .and_then(|c| c.machines.iter().find(|m| m.id == "pc").and_then(|m| m.data.clone()));
+    let data = cached.or_else(|| scan_here(since, None).ok());
+    let mut out = serde_json::json!({ "since": since, "at": now });
+    if let Some(f) = &file {
+        if let Some(w) = &f.seven_day {
+            out["week_pct"] = serde_json::json!(w.pct);
+            if let Some(r) = w.resets_at {
+                out["resets_at"] = serde_json::json!(r);
+            }
+        }
+        if let Some(w) = &f.five_hour {
+            out["five_hour_pct"] = serde_json::json!(w.pct);
+        }
+    }
+    if let Some(d) = data {
+        for k in ["output", "input", "cache_write", "cache_read", "messages"] {
+            if let Some(n) = d.get(k) {
+                out[k] = n.clone();
+            }
+        }
+        let models: serde_json::Map<String, serde_json::Value> = d["models"]
+            .as_object()
+            .map(|m| m.iter().filter_map(|(k, v)| v.get("output").map(|o| (k.clone(), o.clone()))).collect())
+            .unwrap_or_default();
+        out["models"] = serde_json::Value::Object(models);
+    }
+    Some(out)
+}
+
 // ---------- Per-model weekly limits (Fable) ----------
 //
 // The status line only carries the all-models windows. Claude also keeps a weekly count per

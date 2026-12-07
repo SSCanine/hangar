@@ -37,6 +37,8 @@ pub enum Request {
     RepoProposalFetch { share: String, proposal: String, have: Option<String> },
     /// Approve or reject a proposal. A proposer rejecting their own proposal withdraws it.
     RepoVote { share: String, proposal: String, approve: bool },
+    /// Their Claude usage numbers, if they share them with me. Older apps answer with an error.
+    Usage,
 }
 
 /// Writes one frame and closes the sending side.

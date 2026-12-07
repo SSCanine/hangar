@@ -23,6 +23,35 @@ export interface CrewPeer {
   invited_me: boolean;
   added: number;
   last_seen: number;
+  /** I let them see my Claude usage numbers. */
+  share_usage?: boolean;
+}
+
+/** Claude usage numbers a friend shares: the account's % and their PC's tokens this week. */
+export interface FriendNumbers {
+  week_pct?: number;
+  five_hour_pct?: number;
+  resets_at?: number;
+  since?: number;
+  at?: number;
+  output?: number;
+  input?: number;
+  cache_write?: number;
+  cache_read?: number;
+  messages?: number;
+  /** Output tokens per model. */
+  models: Record<string, number>;
+}
+
+export interface FriendUsage {
+  peer: string;
+  name: string;
+  /** I share mine with them. */
+  i_share: boolean;
+  /** They share theirs with me. */
+  shared: boolean;
+  usage: FriendNumbers | null;
+  error: string;
 }
 
 export interface ChatRef {
@@ -117,7 +146,7 @@ export interface RemoteChat {
 
 const now = Date.now();
 const mockPeers: CrewPeer[] = [
-  { id: "a1", name: "Riley", app: "Hangar 0.1.0", code: "4821 0937 5512 8830", confirmed: true, invited_me: false, added: now - 864e5, last_seen: now - 6e4 },
+  { id: "a1", name: "Riley", app: "Hangar 0.1.0", code: "4821 0937 5512 8830", confirmed: true, invited_me: false, added: now - 864e5, last_seen: now - 6e4, share_usage: true },
   { id: "b2", name: "Sam", app: "Hangar 0.1.0", code: "1940 2277 6031 4415", confirmed: false, invited_me: true, added: now, last_seen: now },
 ];
 const mock: Record<string, unknown> = {
@@ -138,6 +167,11 @@ const mock: Record<string, unknown> = {
   crew_remote_chat: { ok: true, title: "Shader experiments", total: 2, start: 0, lines: [{ role: "user", text: "Make the water shimmer", at: "" }, { role: "assistant", text: "Added a **caustics** pass to `water.frag`.", at: "" }], mine: [], auto: false },
   crew_invite: "crew1.eyJ2IjoxLCJhZGRyIjp7ImlkIjoiZXhhbXBsZSJ9LCJzZWNyZXQiOiJ4In0",
   crew_branches: ["main", "my-work"],
+  crew_friends_usage: [
+    { peer: "a1", name: "Riley", i_share: true, shared: true, error: "", usage: { week_pct: 64, five_hour_pct: 22, output: 4_210_000, messages: 3120, models: { "claude-opus-5-5": 3_100_000, "claude-haiku-5-5": 1_110_000 } } },
+    { peer: "c3", name: "Jo", i_share: false, shared: false, error: "", usage: null },
+    { peer: "d4", name: "Max", i_share: true, shared: false, error: "Max isn't reachable right now. Is their app open?", usage: null },
+  ],
 };
 
 function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -155,6 +189,8 @@ export const crew = {
   peers: () => call<CrewPeer[]>("crew_peers"),
   confirm: (peer: string, matches: boolean) => call<void>("crew_confirm", { peer, matches }),
   remove: (peer: string) => call<void>("crew_remove", { peer }),
+  shareUsage: (peer: string, on: boolean) => call<void>("crew_share_usage", { peer, on }),
+  friendsUsage: () => call<FriendUsage[]>("crew_friends_usage"),
 
   shares: () => call<CrewShare[]>("crew_shares"),
   shareChat: (chat: ChatRef, title: string, peers: string[], history: boolean) => call<string>("crew_share_chat", { chat, title, peers, history }),

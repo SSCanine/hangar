@@ -62,6 +62,10 @@ impl crew::Host for HangarHost {
     fn changed(&self, what: Change) {
         let _ = self.app.emit("hangar://crew", what);
     }
+
+    fn usage(&self) -> Option<Value> {
+        crate::usage::share_summary(&self.app.path().app_data_dir().ok()?)
+    }
 }
 
 async fn start(app: &tauri::AppHandle) -> Result<(), String> {
@@ -223,6 +227,21 @@ pub async fn crew_remote_chat(app: tauri::AppHandle, peer: String, share: String
 #[tauri::command]
 pub async fn crew_remote_suggest(app: tauri::AppHandle, peer: String, share: String, text: String) -> Result<Value, String> {
     get(&app).await?.remote_suggest(&peer, &share, &text).await.map_err(e)
+}
+
+/// Lets a friend see my Claude usage numbers, or stops it.
+#[tauri::command]
+pub async fn crew_share_usage(app: tauri::AppHandle, peer: String, on: bool) -> Result<(), String> {
+    get(&app).await?.set_share_usage(&peer, on).map_err(e)
+}
+
+/// Each friend's usage numbers, for those who share them with me. Empty while Crew is off.
+#[tauri::command]
+pub async fn crew_friends_usage(app: tauri::AppHandle) -> Result<Vec<crew::FriendUsage>, String> {
+    match app.state::<CrewState>().crew.lock().await.clone() {
+        Some(c) => Ok(c.friends_usage().await),
+        None => Ok(vec![]),
+    }
 }
 
 fn rule(s: &str) -> Rule {

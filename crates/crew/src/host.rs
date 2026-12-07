@@ -44,4 +44,9 @@ pub trait Host: Send + Sync + 'static {
     fn chat_prompts_off(&self, chat: &ChatRef) -> bool;
     /// Something changed. Default: nothing.
     fn changed(&self, _what: Change) {}
+    /// This machine's Claude usage numbers, for friends it is shared with (see `usage.rs` for
+    /// the fields). Called off the async runtime. Default: none to share.
+    fn usage(&self) -> Option<serde_json::Value> {
+        None
+    }
 }

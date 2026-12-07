@@ -48,6 +48,9 @@ pub struct Peer {
     pub added: i64,
     #[serde(default)]
     pub last_seen: i64,
+    /// This machine's user lets them see their Claude usage numbers. Off until switched on.
+    #[serde(default)]
+    pub share_usage: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

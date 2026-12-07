@@ -4,6 +4,7 @@ import {
   Copy,
   FolderGit2,
   FolderOpen,
+  Gauge,
   GitBranch,
   GitMerge,
   Link2,
@@ -238,6 +239,15 @@ function People({ status, peers, reload }: { status: CrewStatus; peers: CrewPeer
             <span className="font-medium">{p.name}</span>
             <span className="text-faint text-[12.5px]">{p.app}</span>
             <span className="flex-1" />
+            <button
+              role="switch"
+              aria-checked={!!p.share_usage}
+              title={p.share_usage ? `${p.name} can see your Claude usage numbers (never your chats). Click to stop.` : `Let ${p.name} see your Claude usage numbers, to compare. Only numbers: never your chats.`}
+              onClick={() => void run("usage", () => crew.shareUsage(p.id, !p.share_usage), p.share_usage ? `${p.name} no longer sees your usage` : `${p.name} can now see your usage`).then(reload)}
+              className={clsx("flex items-center gap-1.5 h-7 px-2 rounded-md text-[12px] border transition-colors", p.share_usage ? "border-gold/60 text-gold" : "border-line text-dim hover:text-moon")}
+            >
+              <Gauge size={13} /> {p.share_usage ? "Sharing usage" : "Share usage"}
+            </button>
             <span className="text-faint text-[12.5px]" title={`Security code ${p.code}`}>
               seen {ago(p.last_seen)}
             </span>

@@ -10,6 +10,7 @@ struct FakeHost {
     lines: StdMutex<Vec<ChatLine>>,
     sent: StdMutex<Vec<String>>,
     prompts_off: StdMutex<bool>,
+    usage: StdMutex<Option<serde_json::Value>>,
 }
 
 impl Host for FakeHost {
@@ -23,6 +24,9 @@ impl Host for FakeHost {
     }
     fn chat_prompts_off(&self, _chat: &ChatRef) -> bool {
         *self.prompts_off.lock().unwrap()
+    }
+    fn usage(&self) -> Option<serde_json::Value> {
+        self.usage.lock().unwrap().clone()
     }
 }
 
@@ -261,4 +265,35 @@ async fn internet_pairing_through_the_public_relays() {
         }
     }
     assert_eq!(got.expect("reached by key")["lines"][0]["text"], "and back again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_is_seen_only_by_friends_it_is_shared_with() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let (ida, idb) = pair(&a, &b).await;
+    *a.host.usage.lock().unwrap() = Some(serde_json::json!({ "week_pct": 61.0, "output": 5000, "models": { "claude-opus-5-5": 5000 }, "secret": "chat text" }));
+    *b.host.usage.lock().unwrap() = Some(serde_json::json!({ "week_pct": 12.0 }));
+
+    // Nobody shares yet: both see "not shared", no numbers.
+    let rows = b.crew.friends_usage().await;
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].shared && rows[0].usage.is_none() && rows[0].error.is_empty(), "{:?}", rows[0]);
+
+    // Ana shares with Ben: Ben sees her cleaned numbers; Ana still sees nothing of Ben's.
+    a.crew.set_share_usage(&idb, true).unwrap();
+    assert!(a.crew.peers()[0].share_usage);
+    let rows = b.crew.friends_usage().await;
+    let u = rows[0].usage.clone().expect("Ana's numbers");
+    assert_eq!(rows[0].name, "Ana");
+    assert_eq!(u["week_pct"], 61.0);
+    assert_eq!(u["models"]["claude-opus-5-5"], 5000.0);
+    assert!(u.get("secret").is_none());
+    let rows = a.crew.friends_usage().await;
+    assert!(rows[0].i_share && !rows[0].shared && rows[0].usage.is_none());
+
+    // Ana stops sharing.
+    a.crew.set_share_usage(&idb, false).unwrap();
+    assert!(!b.crew.friends_usage().await[0].shared);
+    let _ = ida;
 }

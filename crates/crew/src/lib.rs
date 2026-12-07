@@ -24,10 +24,12 @@ pub mod wire;
 
 mod chat;
 mod repo;
+mod usage;
 
 pub use chat::{ShareView, SuggestionView};
 pub use host::{Change, ChatLine, ChatRef, Host};
 pub use repo::ProposalView;
+pub use usage::{clean_usage, FriendUsage};
 pub use store::{Member, Rule, ShareKind};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -93,6 +95,8 @@ pub struct PeerView {
     pub invited_me: bool,
     pub added: i64,
     pub last_seen: i64,
+    /// I let them see my Claude usage numbers.
+    pub share_usage: bool,
 }
 
 impl From<&Peer> for PeerView {
@@ -106,6 +110,7 @@ impl From<&Peer> for PeerView {
             invited_me: p.invited_me,
             added: p.added,
             last_seen: p.last_seen,
+            share_usage: p.share_usage,
         }
     }
 }
@@ -280,6 +285,7 @@ impl Crew {
             invited_me: true,
             added: now_ms(),
             last_seen: now_ms(),
+            share_usage: false,
         };
         self.inner.conns.lock().await.insert(id.clone(), conn);
         let view = PeerView::from(&peer);
@@ -479,6 +485,7 @@ impl Crew {
             Request::RepoVote { share, proposal, approve } => {
                 self.serve_repo_vote(remote, &share, &proposal, approve).await.map(|v| (v, Vec::new()))
             }
+            Request::Usage => self.serve_usage(remote).await.map(|v| (v, Vec::new())),
         }
     }
 
@@ -515,6 +522,7 @@ impl Crew {
                 invited_me: false,
                 added: now,
                 last_seen: now,
+                share_usage: false,
             };
             self.update(|st| {
                 st.peers.retain(|p| p.id != peer.id);

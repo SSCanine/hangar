@@ -1,3 +1,4 @@
+import { FriendsUsage } from "./FriendsUsage";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useState } from "react";
@@ -311,6 +312,15 @@ export function UsagePanel({ week, five, anchor, onClose }: { week: UsageWindow 
           {err && <p className="text-warn">{err}</p>}
           {data?.machines.map((m) => <MachineCard key={m.id} m={m} share={m.data && counted > 0 ? weight(m.data) / counted : null} />)}
           {data && <p className="text-[11.5px] text-faint">Counted {when(data.at, false)}. Not counted: the Claude phone and desktop apps, claude.ai, and any machine Hangar can't reach.</p>}
+          <FriendsUsage
+            mine={{
+              week_pct: weekNow?.pct,
+              five_hour_pct: five?.pct,
+              output: pc?.output,
+              messages: pc?.messages,
+              models: Object.fromEntries(Object.entries(pc?.models ?? {}).map(([k, v]) => [k, v.output])),
+            }}
+          />
         </div>
       </div>
     </div>

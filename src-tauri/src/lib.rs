@@ -165,6 +165,8 @@ pub fn run() {
             crew_app::crew_remote_shares,
             crew_app::crew_remote_chat,
             crew_app::crew_remote_suggest,
+            crew_app::crew_share_usage,
+            crew_app::crew_friends_usage,
             crew_app::crew_share_repo,
             crew_app::crew_set_rule,
             crew_app::crew_proposals,
