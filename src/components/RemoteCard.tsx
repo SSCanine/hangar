@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Smartphone, X } from "lucide-react";
+import { Globe, Smartphone, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errText } from "../lib/api";
 import { useStore } from "../lib/store";
@@ -79,7 +79,7 @@ export function RemoteCard() {
         </button>
       </div>
       <p className="text-[13.5px] text-dim">
-        Your chats, tools and meters on your phone: open and answer Claude sessions, start and stop tools. Works on your home Wi-Fi only. Each phone pairs once with a code and can be unpaired here. Windows may ask to allow Hangar through the firewall the first time.
+        Your chats, tools and meters on your phone: open and answer Claude sessions, start and stop tools. Works on your home Wi-Fi, and anywhere else with Away from home on. Each phone pairs once with a code and can be unpaired here. Windows may ask to allow Hangar through the firewall the first time.
       </p>
       {st.error && <p className="text-[13px] text-bad mt-2">{st.error}</p>}
 
@@ -90,11 +90,58 @@ export function RemoteCard() {
             <span className="font-mono text-moon select-all">{url}</span>
           </div>
 
+          <div className="rounded-xl border border-line bg-night p-4">
+            <div className="flex items-start gap-3">
+              <div className="flex-1">
+                <div className="flex items-center gap-2 text-[14px] font-medium">
+                  <Globe size={15} className={st.away_online ? "text-live" : "text-dim"} /> Away from home
+                  {st.away_running && <span className={clsx("text-[12px] font-normal", st.away_online ? "text-live" : "text-warn")}>{st.away_online ? "ready" : "connecting…"}</span>}
+                </div>
+                <p className="text-[12.5px] text-dim mt-1">
+                  Use the phone page anywhere: on mobile data or someone else's Wi-Fi. Works on Android and iPhone, with nothing to install or sign up for. The phone connects to this PC over an encrypted link
+                  (directly when it can, otherwise through a public relay that only passes encrypted data along). Pair a phone with Away on and its QR code sets this up.
+                </p>
+              </div>
+              <button
+                role="switch"
+                aria-checked={st.away}
+                aria-label="Away from home"
+                disabled={busy}
+                onClick={() => void run(api.remoteAway(!st.away))}
+                className={clsx("mt-0.5 w-9 h-5 rounded-full relative transition-colors shrink-0", st.away ? "bg-gold" : "bg-line")}
+              >
+                <span className={clsx("absolute top-0.5 w-4 h-4 rounded-full bg-night transition-all", st.away ? "left-[18px]" : "left-0.5")} />
+              </button>
+            </div>
+            {st.away_running && (
+              <button
+                onClick={() =>
+                  set({
+                    confirm: {
+                      title: "Reset the away link?",
+                      body: "Phones using Hangar away from home stop connecting until you pair them again with a new QR code. At home they keep working.",
+                      action: "Reset",
+                      danger: true,
+                      onYes: () => void run(api.remoteAwayReset()),
+                    },
+                  })
+                }
+                className="mt-2 h-7 px-2.5 rounded-md text-dim hover:text-moon hover:bg-raise text-[12.5px]"
+              >
+                Reset the away link
+              </button>
+            )}
+          </div>
+
           {st.pairing ? (
             <div className="flex gap-5 items-center rounded-xl bg-night border border-line p-4">
               <div className="w-[150px] h-[150px] rounded-lg overflow-hidden bg-white shrink-0 [&>svg]:w-full [&>svg]:h-full" dangerouslySetInnerHTML={{ __html: st.pairing.qr }} />
               <div className="flex-1 min-w-0">
-                <div className="text-[13px] text-dim">Scan with the phone's camera, or type this code on the phone:</div>
+                <div className="text-[13px] text-dim">
+                  {st.pairing.away
+                    ? "Scan with the phone's camera. It connects from anywhere and pairs in one go. Or, on the home Wi-Fi, type this code on the phone:"
+                    : "Scan with the phone's camera, or type this code on the phone:"}
+                </div>
                 <div className="font-mono text-[34px] tracking-[0.25em] text-gold my-1">{st.pairing.code}</div>
                 <div className="text-[12.5px] text-faint">
                   Works for {left} more min, on several devices. Safari and a Home Screen icon each pair once.

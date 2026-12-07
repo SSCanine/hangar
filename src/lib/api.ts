@@ -144,10 +144,12 @@ export const api = {
   remoteStatus: (): Promise<RemoteStatus> =>
     inTauri
       ? invoke("remote_status")
-      : Promise.resolve({ enabled: false, running: false, port: 3622, urls: ["http://192.168.0.20:3622"], devices: [], error: "", pairing: null }),
+      : Promise.resolve({ enabled: false, running: false, port: 3622, urls: ["http://192.168.0.20:3622"], devices: [], error: "", pairing: null, away: false, away_running: false, away_online: false }),
   remoteSet: (enabled: boolean): Promise<RemoteStatus> => invoke("remote_set", { enabled }),
   remotePair: (): Promise<RemoteStatus> => invoke("remote_pair"),
   remotePairCancel: (): Promise<RemoteStatus> => invoke("remote_pair_cancel"),
+  remoteAway: (on: boolean): Promise<RemoteStatus> => invoke("remote_away", { on }),
+  remoteAwayReset: (): Promise<RemoteStatus> => invoke("remote_away_reset"),
   remoteRevoke: (id: string): Promise<RemoteStatus> => invoke("remote_revoke", { id }),
   ptyOpen: (key: string, program: string, args: string[], cwd: string, cols: number, rows: number): Promise<boolean> =>
     inTauri ? invoke("pty_open", { key, program, args, cwd, cols, rows }) : Promise.resolve(false),

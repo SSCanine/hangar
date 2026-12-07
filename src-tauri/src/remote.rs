@@ -65,6 +65,21 @@ struct Config {
     enabled: bool,
     #[serde(default)]
     devices: Vec<Device>,
+    /// Away from home: phones also reach Hangar over the phone link (crew::phone).
+    #[serde(default)]
+    away: bool,
+}
+
+/// The phone link's page, hosted with Hangar's public code. A fork can point HANGAR_PHONE_PAGE at its own copy.
+const PHONE_PAGE: &str = "https://sscanine.github.io/hangar/phone/";
+
+fn phone_page() -> String {
+    std::env::var("HANGAR_PHONE_PAGE").ok().filter(|u| u.starts_with("https://")).unwrap_or_else(|| PHONE_PAGE.to_string())
+}
+
+/// The name a phone shows for this PC.
+fn pc_name() -> String {
+    std::env::var("COMPUTERNAME").ok().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Hangar".into())
 }
 
 struct Pairing {
@@ -253,7 +268,8 @@ async fn gate(State(ctx): State<Arc<Ctx>>, ConnectInfo(addr): ConnectInfo<Socket
     if !allowed_ip(ip) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let seen_from = ip.to_string();
+    // Requests from the phone link come from this PC itself, marked by the link.
+    let seen_from = if ip.is_loopback() && req.headers().contains_key(crew::phone::VIA_HEADER) { "away".to_string() } else { ip.to_string() };
     let path = req.uri().path().to_string();
     // A `/t/` request let in by its `hangar_tool` cookie: (value, the session's time left).
     let mut cookie_auth: Option<(String, Duration)> = None;
@@ -924,11 +940,13 @@ pub struct RemoteState {
     ctx: Arc<Ctx>,
     server: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     error: Mutex<String>,
+    /// The phone link while Away from home is on.
+    link: Mutex<Option<crew::phone::PhoneLink>>,
 }
 
 impl RemoteState {
     pub fn new(dir: PathBuf) -> Self {
-        RemoteState { ctx: Ctx::new(dir), server: Mutex::new(None), error: Mutex::new(String::new()) }
+        RemoteState { ctx: Ctx::new(dir), server: Mutex::new(None), error: Mutex::new(String::new()), link: Mutex::new(None) }
     }
 
     fn set_error(&self, msg: &str) {
@@ -953,7 +971,30 @@ impl RemoteState {
         Ok(())
     }
 
+    fn link(&self) -> Option<crew::phone::PhoneLink> {
+        self.link.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Opens the phone link (Away from home). Needs the phone server running.
+    async fn start_away(&self) -> Result<(), String> {
+        if self.link().is_some() {
+            return Ok(());
+        }
+        let link = crew::phone::PhoneLink::start(&self.ctx.dir.join("phone-link"), &format!("http://127.0.0.1:{PORT}"), crew::Net::Internet)
+            .await
+            .map_err(|e| format!("Couldn't start Away from home: {e}"))?;
+        *self.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(link);
+        Ok(())
+    }
+
+    fn stop_away(&self) {
+        if let Some(link) = self.link.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            tauri::async_runtime::spawn(async move { link.shutdown().await });
+        }
+    }
+
     fn stop(&self) {
+        self.stop_away();
         if let Some(tx) = self.server.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = tx.send(());
         }
@@ -982,8 +1023,15 @@ pub fn serve(ctx: Arc<Ctx>, port: u16) -> std::io::Result<tokio::sync::oneshot::
 /// Turns the server on at Hangar's start when it was left on.
 pub fn autostart(app: &tauri::AppHandle) {
     let st = app.state::<RemoteState>();
-    if st.ctx.load().enabled {
-        let _ = st.start();
+    let c = st.ctx.load();
+    if c.enabled && st.start().is_ok() && c.away {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let st = app.state::<RemoteState>();
+            if let Err(e) = st.start_away().await {
+                st.set_error(&e);
+            }
+        });
     }
 }
 
@@ -1006,9 +1054,12 @@ pub struct DeviceView {
 #[derive(Serialize)]
 pub struct PairView {
     code: String,
+    /// What the QR code opens: the phone link page when Away from home is on, else the home address.
     url: String,
     qr: String,
     expires: i64,
+    /// The QR code works away from home too.
+    away: bool,
 }
 
 #[derive(Serialize)]
@@ -1020,10 +1071,25 @@ pub struct RemoteView {
     devices: Vec<DeviceView>,
     error: String,
     pairing: Option<PairView>,
+    /// Away from home is switched on.
+    away: bool,
+    /// The phone link is running.
+    away_running: bool,
+    /// The phone link reaches the internet (a relay connection is up).
+    away_online: bool,
 }
 
 fn pair_view(code: &str, expires: i64, base: &str) -> PairView {
-    let url = format!("{base}/#pair={code}");
+    pair_view_url(code, expires, format!("{base}/#pair={code}"), false)
+}
+
+/// The phone link page with this PC's ticket and the pairing code: one scan connects and pairs.
+fn away_pair_view(code: &str, expires: i64, link: &crew::phone::PhoneLink) -> PairView {
+    let url = format!("{}#away={}&pair={code}", phone_page(), link.ticket(&pc_name()));
+    pair_view_url(code, expires, url, true)
+}
+
+fn pair_view_url(code: &str, expires: i64, url: String, away: bool) -> PairView {
     let qr = qrcode::QrCode::new(url.as_bytes())
         .map(|q| {
             q.render::<qrcode::render::svg::Color>()
@@ -1033,16 +1099,20 @@ fn pair_view(code: &str, expires: i64, base: &str) -> PairView {
                 .build()
         })
         .unwrap_or_default();
-    PairView { code: code.into(), url, qr, expires }
+    PairView { code: code.into(), url, qr, expires, away }
 }
 
 fn view(st: &RemoteState) -> RemoteView {
     let c = st.ctx.load();
     let urls: Vec<String> = lan_ips().into_iter().map(|ip| format!("http://{ip}:{PORT}")).collect();
     let pair_base = urls.first().cloned().unwrap_or_else(|| format!("http://127.0.0.1:{PORT}"));
+    let link = st.link();
     let pairing = {
         let slot = st.ctx.pair.lock().unwrap_or_else(|e| e.into_inner());
-        slot.as_ref().filter(|p| Instant::now() < p.until).map(|p| pair_view(&p.code, p.expires_ms, &pair_base))
+        slot.as_ref().filter(|p| Instant::now() < p.until).map(|p| match &link {
+            Some(l) => away_pair_view(&p.code, p.expires_ms, l),
+            None => pair_view(&p.code, p.expires_ms, &pair_base),
+        })
     };
     RemoteView {
         enabled: c.enabled,
@@ -1062,6 +1132,9 @@ fn view(st: &RemoteState) -> RemoteView {
             .collect(),
         error: st.error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         pairing,
+        away: c.away,
+        away_running: link.is_some(),
+        away_online: link.as_ref().is_some_and(|l| l.online()),
     }
 }
 
@@ -1097,6 +1170,30 @@ pub fn remote_pair(st: tauri::State<'_, RemoteState>) -> Result<RemoteView, Stri
 pub fn remote_pair_cancel(st: tauri::State<'_, RemoteState>) -> RemoteView {
     *st.ctx.pair.lock().unwrap_or_else(|e| e.into_inner()) = None;
     view(&st)
+}
+
+/// Switches Away from home on or off: phones reach Hangar over the phone link from anywhere.
+#[tauri::command]
+pub async fn remote_away(st: tauri::State<'_, RemoteState>, on: bool) -> Result<RemoteView, String> {
+    if on && !st.running() {
+        return Err("Turn Phone remote on first.".into());
+    }
+    st.ctx.edit(|c| c.away = on)?;
+    if on {
+        st.start_away().await?;
+    } else {
+        st.stop_away();
+    }
+    Ok(view(&st))
+}
+
+/// Makes a new phone link secret. Phones using Hangar away from home must scan a new QR code;
+/// at home they keep working.
+#[tauri::command]
+pub fn remote_away_reset(st: tauri::State<'_, RemoteState>) -> Result<RemoteView, String> {
+    let link = st.link().ok_or("Away from home is off.")?;
+    link.reset().map_err(|e| e.to_string())?;
+    Ok(view(&st))
 }
 
 /// Unpairs one device; its token stops working on its next request.
@@ -1163,6 +1260,47 @@ mod tests {
 
     /// End to end over real HTTP: refuses without a token, pairs with the code, wrong codes
     /// burn out, revoked tokens stop working. Read-only calls only (tools status, chats list).
+    /// The phone server behind a real phone link, for a browser test of the away page:
+    /// `AWAY_HOLD_SECS=600 cargo test --lib away_live -- --ignored --nocapture` prints the ticket and
+    /// a pairing code (open docs/phone/ with `#away=<ticket>&pair=<code>`), then checks that a phone
+    /// paired over the link is marked as away.
+    #[test]
+    #[ignore]
+    fn away_live() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        tauri::async_runtime::set(rt.handle().clone());
+        rt.block_on(async {
+            let dir = std::env::temp_dir().join(format!("hangar-away-test-{}", std::process::id()));
+            let ctx = Ctx::new(dir.clone());
+            let port: u16 = std::env::var("REMOTE_TEST_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3627);
+            let _tx = serve(ctx.clone(), port).unwrap();
+            let link = crew::phone::PhoneLink::start(&dir.join("phone-link"), &format!("http://127.0.0.1:{port}"), crew::Net::Internet).await.unwrap();
+            for _ in 0..60 {
+                if link.online() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            assert!(link.online(), "the phone link reached a relay");
+            let secs: u64 = std::env::var("AWAY_HOLD_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let code = random_code();
+            *ctx.pair.lock().unwrap() = Some(Pairing { code: code.clone(), until: Instant::now() + Duration::from_secs(secs.max(60)), expires_ms: 0, fails: 0 });
+            println!("AWAY {} CODE {code}", link.ticket("Test PC"));
+            let deadline = Instant::now() + Duration::from_secs(secs);
+            while Instant::now() < deadline && ctx.load().devices.iter().all(|d| d.last_ip != "away") {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            if secs > 0 {
+                let d = ctx.load().devices;
+                assert!(d.iter().any(|d| d.last_ip == "away"), "a phone paired and used Hangar over the link: {d:?}");
+                println!("PAIRED OVER THE LINK: {:?}", d.iter().map(|d| (&d.name, &d.last_ip)).collect::<Vec<_>>());
+                // Leave the browser a moment to load the rest of the page.
+                tokio::time::sleep(Duration::from_secs(std::env::var("AWAY_AFTER_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(20))).await;
+            }
+            link.shutdown().await;
+        });
+    }
+
     /// `REMOTE_HOLD_SECS=600 cargo test remote_live -- --ignored --nocapture` keeps it up for a browser.
     #[test]
     #[ignore]

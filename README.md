@@ -1,6 +1,6 @@
 # Hangar
 
-One front door for all the local tools on your Windows PC: AI servers, image and video apps, scripts, little web UIs. Hangar starts and stops them, shows which are running, opens their pages in tabs, and keeps an eye on your CPU, RAM and GPU. It also has a home for your Claude Code sessions, a local-model assistant, and a phone page for your home Wi-Fi.
+One front door for all the local tools on your Windows PC: AI servers, image and video apps, scripts, little web UIs. Hangar starts and stops them, shows which are running, opens their pages in tabs, and keeps an eye on your CPU, RAM and GPU. It also has a home for your Claude Code sessions, a local-model assistant, and a phone page you can use at home or, if you switch it on, from anywhere.
 
 Hangar has no account and no server of its own. What leaves your PC is listed under [Privacy](#privacy).
 
@@ -13,7 +13,7 @@ Hangar has no account and no server of its own. What leaves your PC is listed un
 - **Assistant dock (Ctrl J).** Chat with local models through Ollama, LM Studio or koboldcpp. Model "jobs" (Quick, Writer, Coder, Deep think) pick the right installed model. It knows your tool list and can hand you a button to open one. It has a mic (local Whisper on the CPU) and read-aloud (Kokoro).
 - **Chats panel.** Every Claude Code session on the PC, background jobs included. Read them as a conversation, reply, attach files, open a live terminal, or start a new one.
 - **Bell and notifications.** A chime and a Windows notification when Claude finishes or needs you, with "Open conversation" and "Read aloud" buttons.
-- **Phone remote.** A phone page for your chats, tools and meters, served by Hangar on your home Wi-Fi only. Each phone pairs once with a code. Off until you switch it on.
+- **Phone remote.** A phone page for your chats, tools and meters, served by Hangar on your home Wi-Fi. With **Away from home** on, the same page works from anywhere, on Android or iPhone, with nothing to install: scan one QR code. Each phone pairs once. Off until you switch it on.
 - **Crew.** Work with friends who also run Hangar, anywhere: pair once with a security code you compare together, then share chosen Claude chats (they suggest messages, you approve them) and git repos (they propose changes, they go in once approved). Off until you switch it on. See [Crew](#crew).
 - **Claude usage meter** in the title bar, read from Claude Code's own status line (Pro and Max plans report usage).
 
@@ -128,6 +128,13 @@ Use the full path of `pythonw.exe` if it isn't on PATH. Then run `powershell -Ex
 
 **Phone remote (home Wi-Fi).** Settings > Phone remote > switch it on, then Pair a phone. If your network is set to Public, run `scripts\allow-remote-firewall.ps1` as administrator once (it opens port 3622 to your local network only).
 
+**Away from home.** In the same card, switch on *Away from home*, then press *Pair a phone* and scan the QR code with the phone's camera. The phone opens Hangar's phone link page (a static page in this repo's `docs/phone`, served by GitHub Pages), which connects to your PC over an encrypted [iroh](https://iroh.computer) link and pairs in one go. Add it to the Home Screen to keep it. Nothing opens on your router, and there is no account to set up.
+- The QR code carries your PC's key and a link secret. They stay on the phone; the website never sees them (they're after the `#` in the address). The phone still needs its own pairing token for every request, exactly as at home.
+- Traffic goes directly between phone and PC when the networks allow it, otherwise through a public relay that only passes encrypted data along. Pages load more slowly than at home on the first visit; after that they're cached on the phone.
+- *Reset the away link* cuts off every phone using it away from home until it scans a new code. Unpairing a phone works as usual.
+- Web tools' own pages (the Open button) only open on the home Wi-Fi. Starting and stopping them works anywhere.
+- The page's code is built from `crates/phone-link` with `crates/phone-link/build.ps1`. A fork can serve its own copy and point `HANGAR_PHONE_PAGE` at it.
+
 **Claude phone app access (through Anthropic).** Separately, the Chats page has a "Phone access" switch that runs Claude Code's own `claude remote-control` in a folder you pick, so the Claude phone app and claude.ai/code can start and drive sessions on this PC. That connection goes through Anthropic and your Claude account, not your home network. It is off until you switch it on, and it stops when Hangar closes.
 
 **Embedded tools talking to Hangar.** A tool page embedded in Hangar can ask it to open a Claude chat with `window.parent.postMessage({ type: "hangar:open-chat", id, session_id, name, cwd }, "*")`, or to show the close dialog with `type: "hangar:close-chat"`. Hangar only listens to pages served from a registered embedded tool's address.
@@ -165,7 +172,7 @@ How it connects: each Hangar has its own key (in `%APPDATA%\app.hangar.desktop\c
 
 What stays on your PC:
 - Hangar's data in `%APPDATA%\app.hangar.desktop`: settings, the inbox of Claude replies, logs, phone pairing (token hashes only) and files attached from the phone.
-- The phone remote only answers your home network and this PC, and every request needs a paired phone's token.
+- The phone remote only answers your home network and this PC, and every request needs a paired phone's token. With Away from home on, it also answers phones that hold its link secret (from the QR code), through the phone link; they still need a paired phone's token.
 - The assistant talks only to the local model servers in your tool list.
 - Crew (when on) keeps its key, pairings, shares and waiting messages in `%APPDATA%\app.hangar.desktop\crew`.
 

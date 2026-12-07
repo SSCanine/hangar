@@ -118,6 +118,8 @@ pub fn run() {
             remote::remote_pair,
             remote::remote_pair_cancel,
             remote::remote_revoke,
+            remote::remote_away,
+            remote::remote_away_reset,
             crew_app::crew_status,
             crew_app::crew_enable,
             crew_app::crew_set_name,

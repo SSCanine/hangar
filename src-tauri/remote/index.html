@@ -1425,6 +1425,8 @@ function toolHref(id, path) {
 async function openTool(id, path = "/", tapped = false) {
   id = String(id || "");
   if (!/^[A-Za-z0-9_-]+$/.test(id)) { toast("Couldn't open that link.", true); return false; }
+  // Over the phone link (away from home) there is no address a tool's own page could load from.
+  if (window.__phoneLink) { toast(`${toolName(id)} opens on the phone only on the home Wi-Fi. Start and stop still work here.`, true); return false; }
   const href = toolHref(id, path);
   const now = Date.now();
   const last = tapped ? null : openTry.get();

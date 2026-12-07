@@ -219,6 +219,8 @@ export interface RemotePairing {
   qr: string;
   /** Epoch ms the code stops working. */
   expires: number;
+  /** The QR code opens the phone link page, so it works away from home too. */
+  away: boolean;
 }
 
 export interface RemoteStatus {
@@ -230,6 +232,11 @@ export interface RemoteStatus {
   devices: RemoteDevice[];
   error: string;
   pairing: RemotePairing | null;
+  /** Away from home is switched on. */
+  away: boolean;
+  away_running: boolean;
+  /** The phone link is connected to the internet's relays. */
+  away_online: boolean;
 }
 
 /** Phone access: a hidden `claude remote-control` server Hangar switches on and off. */

@@ -18,6 +18,7 @@ pub mod code;
 mod dns;
 pub mod git;
 pub mod host;
+pub mod phone;
 pub mod store;
 pub mod wire;
 
@@ -128,10 +129,15 @@ struct Inner {
 }
 
 fn load_key(dir: &Path) -> Result<SecretKey> {
-    let f = dir.join("crew-key");
+    load_key_file(dir, "crew-key")
+}
+
+/// Reads (or makes, the first time) the endpoint key kept in `dir/name`.
+pub(crate) fn load_key_file(dir: &Path, name: &str) -> Result<SecretKey> {
+    let f = dir.join(name);
     if let Ok(t) = std::fs::read_to_string(&f) {
-        let b = hex::decode(t.trim()).context("crew-key is damaged")?;
-        let arr: [u8; 32] = b.try_into().map_err(|_| anyhow!("crew-key is damaged"))?;
+        let b = hex::decode(t.trim()).with_context(|| format!("{name} is damaged"))?;
+        let arr: [u8; 32] = b.try_into().map_err(|_| anyhow!("{name} is damaged"))?;
         return Ok(SecretKey::from_bytes(&arr));
     }
     std::fs::create_dir_all(dir)?;

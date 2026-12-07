@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#161a2e">
+<meta name="referrer" content="no-referrer">
+<title>Hangar</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon.png">
+<link rel="apple-touch-icon" href="./icon.png">
+<style>
+  html, body { margin: 0; height: 100%; background: #161a2e; color: #e8eaf6; font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #boot { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 28px; box-sizing: border-box; }
+  #boot img { width: 84px; height: 84px; border-radius: 20px; margin-bottom: 16px; }
+  #boot h1 { font-size: 22px; margin: 0 0 8px; }
+  #boot p { color: #9aa0c0; margin: 0 0 14px; max-width: 340px; }
+  #boot button { background: #f2c14e; color: #161a2e; border: 0; border-radius: 10px; font: inherit; font-weight: 600; padding: 11px 20px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #f2c14e; margin-right: 8px; animation: pulse 1s infinite alternate; }
+  @keyframes pulse { to { opacity: .25; } }
+</style>
+</head>
+<body>
+<div id="boot">
+  <img src="./icon.png" alt="">
+  <h1 id="title">Hangar</h1>
+  <p id="msg"><span class="dot"></span>Connecting…</p>
+  <button id="again" hidden>Try again</button>
+</div>
+<script type="module" src="./boot.js"></script>
+</body>
+</html>
