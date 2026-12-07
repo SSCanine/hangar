@@ -13,15 +13,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const require = createRequire("H:/Claude/tools/mobile-tester/package.json");
+// Playwright comes from this repo or from PLAYWRIGHT_FROM (a folder that has it installed).
+const require = createRequire(process.env.PLAYWRIGHT_FROM ? path.join(process.env.PLAYWRIGHT_FROM, "package.json") : import.meta.url);
 const { chromium, webkit, devices } = require("playwright");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const PAGE = fs.readFileSync(path.join(here, "../src-tauri/remote/index.html"), "utf8").replace("__LAIR_PAGE_VERSION__", "test");
+const PAGE = fs.readFileSync(path.join(here, "../src-tauri/remote/index.html"), "utf8").replace("__HANGAR_PAGE_VERSION__", "test");
 const WEBKIT = process.argv.includes("--webkit");
 const BASE = "http://hangar.test";
 const T = 10000;
-const CHAT = { id: "fakechat", session_id: "fakesess", cwd: "H:\\Claude", name: "Fake chat", running: true, status: "idle", state: "idle", updated: Date.now() };
+const CHAT = { id: "fakechat", session_id: "fakesess", cwd: "C:\\Projects\\demo", name: "Fake chat", running: true, status: "idle", state: "idle", updated: Date.now() };
 const MESSAGES = Array.from({ length: 30 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", text: `Message ${i + 1}, long enough to take a line or two in the bubble.`, at: Date.now() - 9e5 + i * 1000 }));
 const json = body => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 

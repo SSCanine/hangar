@@ -79,10 +79,10 @@ mod tests {
     fn rename_read_and_reset() {
         let d = scratch("set");
         assert!(read(&d).is_empty());
-        set(&d, "job1", "sess-1", "  Gatefather   coupons\n fix ").unwrap();
+        set(&d, "job1", "sess-1", "  Garden   planner\n fix ").unwrap();
         let m = read(&d);
-        assert_eq!(name_of(&m, "job1", "sess-1"), Some("Gatefather coupons fix"), "tidied to one line");
-        assert_eq!(name_of(&m, "job2", "sess-1"), Some("Gatefather coupons fix"), "same session under another job id");
+        assert_eq!(name_of(&m, "job1", "sess-1"), Some("Garden planner fix"), "tidied to one line");
+        assert_eq!(name_of(&m, "job2", "sess-1"), Some("Garden planner fix"), "same session under another job id");
         assert_eq!(name_of(&m, "job3", "sess-3"), None);
         assert!(set(&d, "job1", "sess-1", "   ").unwrap().is_empty(), "an empty name takes the rename off");
         let _ = std::fs::remove_dir_all(&d);
