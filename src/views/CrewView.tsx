@@ -626,7 +626,7 @@ function ProposeForm({ path, exclude, onPropose, onDone }: { path: string; exclu
 
 /** A friend's shared chat, read live, with a box to message (or suggest a message to) their Claude.
  * Shown in a window here and in a pane beside your own chats (Chats > split view). */
-export function CrewChatBody({ peer, share, owner }: { peer: string; share: Pick<RemoteShare, "id">; owner: string }) {
+export function CrewChatBody({ peer, share, owner, inject }: { peer: string; share: Pick<RemoteShare, "id">; owner: string; inject?: { text: string; n: number } }) {
   const toast = useStore((s) => s.toast);
   const [chat, setChat] = useState<RemoteChat | null>(null);
   const [lines, setLines] = useState<RemoteChat["lines"]>([]);
@@ -635,6 +635,10 @@ export function CrewChatBody({ peer, share, owner }: { peer: string; share: Pick
   const [sending, setSending] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const count = useRef(0);
+  // A message handed over from the room ("Give to Claude") lands in the box, still editable.
+  useEffect(() => {
+    if (inject) setText((t) => (t.trim() ? `${t}\n\n${inject.text}` : inject.text));
+  }, [inject]);
 
   const tick = useCallback(async () => {
     try {

@@ -297,3 +297,37 @@ async fn usage_is_seen_only_by_friends_it_is_shared_with() {
     assert!(!b.crew.friends_usage().await[0].shared);
     let _ = ida;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_room_is_for_people_only() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let (ida, idb) = pair(&a, &b).await;
+    let chat = ChatRef { id: "c1".into(), session_id: "s1".into(), cwd: String::new(), name: "Fix".into() };
+    let share = a.crew.share_chat(chat, "Fix", &[idb.clone()], true).await.unwrap();
+
+    // The guest writes and sends a picture; the owner answers.
+    b.crew.remote_talk_post(&ida, &share, "look at this", None).await.unwrap();
+    let png = b"\x89PNG\r\n\x1a\nfake-picture-bytes".to_vec();
+    b.crew.remote_talk_post(&ida, &share, "", Some(("pics/shot.png", png.clone()))).await.unwrap();
+    a.crew.talk_post(&share, "nice", None).unwrap();
+
+    let mine = a.crew.talk_read(&share, 0).unwrap();
+    assert_eq!(mine["total"], 3);
+    assert_eq!(mine["lines"][0]["name"], "Ben");
+    assert_eq!(mine["lines"][2]["mine"], true);
+    let theirs = b.crew.remote_talk_read(&ida, &share, 1).await.unwrap();
+    assert_eq!(theirs["start"], 1);
+    assert_eq!(theirs["lines"][0]["picture"]["name"], "shot.png");
+    let file = theirs["lines"][0]["picture"]["file"].as_str().unwrap().to_string();
+    let got = b.crew.remote_talk_picture(&ida, &share, &file).await.unwrap();
+    assert_eq!(std::fs::read(got).unwrap(), png);
+
+    // Claude never saw any of it.
+    assert!(a.host.sent.lock().unwrap().is_empty());
+    // Only pictures, and only from members.
+    assert!(b.crew.remote_talk_post(&ida, &share, "", Some(("x.exe", b"MZ\x90\0".to_vec()))).await.is_err());
+    assert!(b.crew.remote_talk_picture(&ida, &share, "../crew-key").await.is_err());
+    a.crew.unshare(&share).unwrap();
+    assert!(b.crew.remote_talk_read(&ida, &share, 0).await.is_err());
+}

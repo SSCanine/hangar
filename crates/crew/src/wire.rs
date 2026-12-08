@@ -39,6 +39,12 @@ pub enum Request {
     RepoVote { share: String, proposal: String, approve: bool },
     /// Their Claude usage numbers, if they share them with me. Older apps answer with an error.
     Usage,
+    /// The people-only room beside a shared chat, from message `after`. Older apps answer with an error.
+    TalkRead { share: String, after: usize },
+    /// A message in that room. With `picture` (its file name), the attachment is the picture.
+    TalkPost { share: String, text: String, picture: Option<String> },
+    /// One picture from that room (sent back as the attachment).
+    TalkPicture { share: String, file: String },
 }
 
 /// Writes one frame and closes the sending side.

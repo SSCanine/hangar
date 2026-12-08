@@ -24,6 +24,7 @@ pub mod wire;
 
 mod chat;
 mod repo;
+mod talk;
 mod usage;
 
 pub use chat::{ShareView, SuggestionView};
@@ -131,6 +132,8 @@ struct Inner {
     bad_invites: AtomicU32,
     conns: tokio::sync::Mutex<HashMap<String, Connection>>,
     online: AtomicBool,
+    /// One room file write at a time.
+    talk: Mutex<()>,
 }
 
 fn load_key(dir: &Path) -> Result<SecretKey> {
@@ -195,6 +198,7 @@ impl Crew {
                 bad_invites: AtomicU32::new(0),
                 conns: tokio::sync::Mutex::new(HashMap::new()),
                 online: AtomicBool::new(net == Net::Local),
+                talk: Mutex::new(()),
             }),
         };
         let c = crew.clone();
@@ -446,9 +450,18 @@ impl Crew {
     }
 
     /// Whether a request may go on to be read in full: anything but a hello needs a confirmed
-    /// peer, and only a proposal may carry an attachment.
+    /// peer, and only a proposal or a room picture may carry an attachment.
     fn admit(&self, remote: &str, req: &Request, attachment: u64) -> Result<()> {
-        let carries = matches!(req, Request::RepoPropose { .. });
+        let carries = match req {
+            Request::RepoPropose { .. } => true,
+            Request::TalkPost { picture: Some(_), .. } => {
+                if attachment > talk::MAX_PICTURE {
+                    bail!("That picture is too big (10 MB at most)");
+                }
+                true
+            }
+            _ => false,
+        };
         if attachment > 0 && !carries {
             bail!("unexpected attachment");
         }
@@ -486,6 +499,9 @@ impl Crew {
                 self.serve_repo_vote(remote, &share, &proposal, approve).await.map(|v| (v, Vec::new()))
             }
             Request::Usage => self.serve_usage(remote).await.map(|v| (v, Vec::new())),
+            Request::TalkRead { share, after } => self.serve_talk_read(remote, &share, after).map(|v| (v, Vec::new())),
+            Request::TalkPost { share, text, picture } => self.serve_talk_post(remote, &share, &text, picture.as_deref(), blob).map(|v| (v, Vec::new())),
+            Request::TalkPicture { share, file } => self.serve_talk_picture(remote, &share, &file),
         }
     }
 

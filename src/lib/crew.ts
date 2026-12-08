@@ -63,6 +63,22 @@ export interface ChatRef {
 
 export type Rule = "all" | "any";
 
+/** One message in the people-only room beside a shared chat. */
+export interface TalkLine {
+  id: string;
+  name: string;
+  mine: boolean;
+  text: string;
+  at: number;
+  picture: { file: string; name: string; size: number } | null;
+}
+
+export interface TalkPage {
+  total: number;
+  start: number;
+  lines: TalkLine[];
+}
+
 export interface CrewShare {
   id: string;
   kind: "chat" | "repo";
@@ -203,6 +219,11 @@ export const crew = {
   remoteShares: (peer: string) => call<{ owner: string; shares: RemoteShare[] }>("crew_remote_shares", { peer }),
   remoteChat: (peer: string, share: string, after: number) => call<RemoteChat>("crew_remote_chat", { peer, share, after }),
   remoteSuggest: (peer: string, share: string, text: string) => call<{ id: string; state: SuggestionState; note?: string }>("crew_remote_suggest", { peer, share, text }),
+
+  // The room beside a shared chat (people only). `peer` = the friend who shares it; null = my own chat.
+  talkRead: (share: string, peer: string | null, after: number) => call<TalkPage>("crew_talk_read", { share, peer, after }),
+  talkPost: (share: string, peer: string | null, text: string, picture?: string) => call<{ id: string }>("crew_talk_post", { share, peer, text, picture: picture ?? null }),
+  talkPicture: (share: string, peer: string | null, file: string) => call<string>("crew_talk_picture", { share, peer, file }),
 
   shareRepo: (path: string, peers: string[], rule: Rule) => call<string>("crew_share_repo", { path, peers, ruleName: rule }),
   setRule: (share: string, rule: Rule) => call<void>("crew_set_rule", { share, ruleName: rule }),

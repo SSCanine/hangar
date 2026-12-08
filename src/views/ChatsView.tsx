@@ -24,6 +24,8 @@ import { groupColor, menuSections, projectKeyOf, projectOf, type ChatProject, ty
 import { PixelFlame } from "../components/PixelFlame";
 import { CHAT_DRAG, LayoutButton, PaneGrip, SidePane, SplitGrid, sharedWithMe, useSplit, type Item, type Shared } from "../components/ChatSplit";
 import { CrewChatBody } from "./CrewView";
+import { CrewRoom } from "../components/CrewRoom";
+import { crew, type CrewShare } from "../lib/crew";
 import { NotesView } from "./NotesView";
 import { NO_THUMBS, ownThumb, projectThumb, type ChatThumbs } from "../lib/chatThumbs";
 import { makeThumb } from "../lib/chatThumbMake";
@@ -330,10 +332,14 @@ const OUT_NOTE: Record<OutItem["state"], string> = {
 };
 
 /** The chat view of a session: its transcript as bubbles (live while it runs) and a box to reply. */
-function ChatPane({ c, termOpen, onMoved, onTerminal }: { c: ChatSession; termOpen: (id: string) => boolean; onMoved: (r: SentResult) => void; onTerminal: () => void }) {
+function ChatPane({ c, termOpen, onMoved, onTerminal, inject }: { c: ChatSession; termOpen: (id: string) => boolean; onMoved: (r: SentResult) => void; onTerminal: () => void; inject?: { text: string; n: number } }) {
   const [msgs, setMsgs] = useState<ClaudeMessage[] | null>(null);
   const [err, setErr] = useState("");
   const [draft, setDraft] = useState("");
+  // A message handed over from the Crew room ("Give to Claude") lands in the box, still editable.
+  useEffect(() => {
+    if (inject) setDraft((d) => (d.trim() ? `${d}\n\n${inject.text}` : inject.text));
+  }, [inject]);
   const att = useAttachments();
   const pending = useStore((s) => s.outbox[c.id]) ?? [];
   const stamp = useRef("");
@@ -775,10 +781,34 @@ export function ChatsView() {
   // Chats Crew friends share with you: listed above your own, looked up every 20 s while Crew is on.
   const [sharedChats, setSharedChats] = useState<Shared[]>([]);
   const [crewSel, setCrewSel] = useState<Shared | null>(null);
+  // Chats I share: they get a room too.
+  const [myShares, setMyShares] = useState<CrewShare[]>([]);
+  // The people-only room beside a shared chat (shown unless you hid it) and what it hands to Claude.
+  const [roomOpen, setRoomOpen] = useState(() => localStorage.getItem("chats.roomHidden") !== "1");
+  // `to` names the room it came from, so it never lands in a chat opened afterwards.
+  const [inject, setInject] = useState<{ text: string; n: number; to: string } | undefined>(undefined);
+  function showRoom(on: boolean) {
+    setRoomOpen(on);
+    try {
+      localStorage.setItem("chats.roomHidden", on ? "0" : "1");
+    } catch {
+      // Not remembered this time.
+    }
+  }
   useEffect(() => {
     let alive = true;
     const look = () =>
-      void sharedWithMe().then((r) => alive && setSharedChats((old) => (JSON.stringify(old) === JSON.stringify(r.shared) ? old : r.shared)));
+      void sharedWithMe().then((r) => {
+        if (!alive) return;
+        setSharedChats((old) => (JSON.stringify(old) === JSON.stringify(r.shared) ? old : r.shared));
+        void crew
+          .shares()
+          .then((l) => alive && setMyShares((old) => {
+            const next = (l ?? []).filter((s) => s.kind === "chat" && s.chat);
+            return JSON.stringify(old) === JSON.stringify(next) ? old : next;
+          }))
+          .catch(() => alive && setMyShares([]));
+      });
     look();
     const t = setInterval(look, 20000);
     return () => {
@@ -1111,6 +1141,25 @@ export function ChatsView() {
 
   const cur = sel ? byId.get(sel) : undefined;
   const curMode = cur ? (mode[cur.id] ?? "chat") : "chat";
+  // The room beside the open chat: mine when I share it, or the friend's chat that is open.
+  const curShare = cur ? myShares.find((s) => s.chat && ((cur.session_id && s.chat.session_id === cur.session_id) || s.chat.id === cur.id)) : undefined;
+  const room = newOpen ? null : curShare ? { share: curShare.id, peer: null, owner: "You" } : !cur && crewSel ? { share: crewSel.share, peer: crewSel.peer, owner: crewSel.owner } : null;
+  const roomKey = room ? `${room.peer ?? "me"}/${room.share}` : "";
+  const injectHere = inject && inject.to === roomKey ? inject : undefined;
+  // Leaving the room drops anything handed over and not used, so coming back doesn't paste it twice.
+  useEffect(() => {
+    setInject((i) => (i && i.to !== roomKey ? undefined : i));
+  }, [roomKey]);
+  const roomButton = room && (
+    <button
+      title={roomOpen ? "Hide the room (people only)" : "Show the room: talk with the people in this chat without Claude reading it"}
+      aria-pressed={roomOpen}
+      onClick={() => showRoom(!roomOpen)}
+      className={clsx("h-7 px-2 rounded-md flex items-center gap-1.5 text-[12.5px] hover:bg-raise", roomOpen ? "text-gold" : "text-dim hover:text-moon")}
+    >
+      <Users size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Room</span>
+    </button>
+  );
   const curNote = cur && curMode === "term" ? launch(cur).note : undefined;
 
   function stop(c: ChatSession) {
@@ -1392,6 +1441,7 @@ export function ChatsView() {
             )}
             <span className={clsx("text-[12px] text-faint font-mono truncate", split.layout !== 1 && "hidden")}>{cur.cwd}</span>
             <span className="flex-1" />
+            {roomButton}
             <button
               title={colorOf(chatColors, cur) ? `Color: ${colorOf(chatColors, cur)!.name}. Click to change it.` : "Give this chat a color"}
               onClick={(e) => openMenu(e, colorItems(cur))}
@@ -1447,14 +1497,15 @@ export function ChatsView() {
             )}
           </div>
         )}
-        <div className="relative flex-1 min-h-0">
+        <div className="flex-1 min-h-0 flex">
+        <div className="relative flex-1 min-h-0 min-w-0">
           {live.map((id) => {
             const c = byId.get(id);
             return c ? <TermPane key={id} c={c} visible={!newOpen && sel === id && (mode[id] ?? "chat") === "term"} onExit={() => detach(id)} /> : null;
           })}
           {newOpen && <NewChat onDone={(id) => void refresh().then(() => select(id))} />}
           {!newOpen && cur && curMode === "chat" && (
-            <ChatPane key={cur.id} c={cur} termOpen={(id) => liveRef.current.includes(id)} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} />
+            <ChatPane key={cur.id} c={cur} termOpen={(id) => liveRef.current.includes(id)} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} />
           )}
           {!newOpen && cur && curNote && <p className="p-6 text-dim text-[13.5px] max-w-lg">{curNote}</p>}
           {!newOpen && !cur && crewSel && (
@@ -1463,8 +1514,10 @@ export function ChatsView() {
                 <Users size={15} className="text-gold" />
                 <span className="font-medium truncate">{crewSel.title}</span>
                 <span className="text-[12px] text-faint truncate">{crewSel.owner}'s chat, shared through Crew</span>
+                <span className="flex-1" />
+                {roomButton}
               </div>
-              <CrewChatBody key={`${crewSel.peer}/${crewSel.share}`} peer={crewSel.peer} share={{ id: crewSel.share }} owner={crewSel.owner} />
+              <CrewChatBody key={`${crewSel.peer}/${crewSel.share}`} peer={crewSel.peer} share={{ id: crewSel.share }} owner={crewSel.owner} inject={injectHere} />
             </div>
           )}
           {!newOpen && !cur && !crewSel && (
@@ -1478,6 +1531,19 @@ export function ChatsView() {
               onPicture={(c) => void pickPicture("chat", c)}
             />
           )}
+        </div>
+        {room && roomOpen && (
+          <div className="w-[340px] shrink-0 border-l border-line min-h-0">
+            <CrewRoom
+              key={roomKey}
+              share={room.share}
+              peer={room.peer}
+              owner={room.owner}
+              onToClaude={(text) => setInject({ text, n: Date.now(), to: roomKey })}
+              onClose={() => showRoom(false)}
+            />
+          </div>
+        )}
         </div>
       </>
         }

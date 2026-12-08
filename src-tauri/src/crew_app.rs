@@ -229,6 +229,53 @@ pub async fn crew_remote_suggest(app: tauri::AppHandle, peer: String, share: Str
     get(&app).await?.remote_suggest(&peer, &share, &text).await.map_err(e)
 }
 
+// ---- the room beside a shared chat: people only, Claude never reads it ----
+// `peer` is the friend who shares the chat; none means a chat I share myself.
+
+#[tauri::command]
+pub async fn crew_talk_read(app: tauri::AppHandle, share: String, peer: Option<String>, after: usize) -> Result<Value, String> {
+    let c = get(&app).await?;
+    match peer {
+        Some(p) => c.remote_talk_read(&p, &share, after).await,
+        None => c.talk_read(&share, after),
+    }
+    .map_err(e)
+}
+
+/// Posts a message, and optionally a picture (a file path on this PC), to a room.
+#[tauri::command]
+pub async fn crew_talk_post(app: tauri::AppHandle, share: String, peer: Option<String>, text: String, picture: Option<String>) -> Result<Value, String> {
+    let c = get(&app).await?;
+    let pic = match picture {
+        Some(path) => {
+            let size = std::fs::metadata(&path).map_err(|er| format!("Couldn't read that picture: {er}"))?.len();
+            if size > 10 << 20 {
+                return Err("That picture is too big (10 MB at most)".into());
+            }
+            Some((path.clone(), std::fs::read(&path).map_err(|er| format!("Couldn't read that picture: {er}"))?))
+        }
+        None => None,
+    };
+    let pic_ref = pic.as_ref().map(|(n, b)| (n.as_str(), b.clone()));
+    match peer {
+        Some(p) => c.remote_talk_post(&p, &share, &text, pic_ref).await,
+        None => c.talk_post(&share, &text, pic_ref),
+    }
+    .map_err(e)
+}
+
+/// Where a room picture is on this PC (a friend's is fetched once and kept).
+#[tauri::command]
+pub async fn crew_talk_picture(app: tauri::AppHandle, share: String, peer: Option<String>, file: String) -> Result<String, String> {
+    let c = get(&app).await?;
+    match peer {
+        Some(p) => c.remote_talk_picture(&p, &share, &file).await,
+        None => c.talk_picture(&share, &file),
+    }
+    .map(|p| p.to_string_lossy().into_owned())
+    .map_err(e)
+}
+
 /// Lets a friend see my Claude usage numbers, or stops it.
 #[tauri::command]
 pub async fn crew_share_usage(app: tauri::AppHandle, peer: String, on: bool) -> Result<(), String> {
