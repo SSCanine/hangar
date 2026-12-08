@@ -169,6 +169,11 @@ export const api = {
   /** The folder new chats start in, from Settings ("" = the home folder). */
   chatFolderGet: (): Promise<string> => (inTauri ? invoke("chat_folder_get") : Promise.resolve("")),
   chatFolderSet: (folder: string): Promise<string> => (inTauri ? invoke("chat_folder_set", { folder }) : Promise.resolve(folder)),
+  /** Check for updates: look on GitHub, install (pull + build in the background), follow, restart. */
+  updateCheck: (): Promise<UpdateState> => (inTauri ? invoke("update_check") : Promise.resolve({ stage: "current", message: "Hangar is up to date.", changes: [], log: [], step: "" })),
+  updateInstall: (): Promise<UpdateState> => (inTauri ? invoke("update_install") : Promise.resolve({ stage: "built", message: "", changes: [], log: [], step: "" })),
+  updateStatus: (): Promise<UpdateState> => (inTauri ? invoke("update_status") : Promise.resolve({ stage: "idle", message: "", changes: [], log: [], step: "" })),
+  updateRestart: (): Promise<void> => (inTauri ? invoke("update_restart") : Promise.resolve()),
   chatsDone: (id: string, sessionId: string, cwd: string, name: string): Promise<string> =>
     inTauri ? invoke("chats_done", { id, sessionId, cwd, name }) : Promise.resolve(""),
   /** Job ids of chats in the chat archive. */
@@ -227,6 +232,14 @@ export const api = {
 };
 
 export type ChatMode = "default" | "acceptEdits" | "bypassPermissions";
+
+export interface UpdateState {
+  stage: "idle" | "checking" | "ready" | "current" | "updating" | "built" | "failed";
+  message: string;
+  changes: string[];
+  log: string[];
+  step: string;
+}
 
 export interface InboxItem {
   id: string;

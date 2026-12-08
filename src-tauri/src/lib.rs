@@ -25,6 +25,7 @@ mod system;
 mod toolproxy;
 mod uploads;
 mod tools;
+mod update;
 mod usage;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -126,6 +127,10 @@ pub fn run() {
             chats::chat_mode_set,
             chats::chat_folder_get,
             chats::chat_folder_set,
+            update::update_check,
+            update::update_install,
+            update::update_status,
+            update::update_restart,
             closeout::chats_procs,
             closeout::chats_close,
             sessions::session_path,

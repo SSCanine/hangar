@@ -101,6 +101,12 @@ The Projects page reads the optional `registry/projects.json` (see `projects.exa
 
 `registry/model-roles.json` maps jobs (Quick, Writer, Coder, Deep think) to Ollama models, best first; the first one you have installed is used. The defaults suit a GPU with about 24 GB of VRAM. On a smaller card, put smaller models first (for example `qwen3:8b` and `qwen2.5-coder:7b`), or pick a model per job in the dock (gear icon).
 
+## Updates
+
+**Settings > Updates > Check for updates** looks for new changes on GitHub and lists them. **Install update** brings them into your Hangar folder (`git pull`, only a fast-forward of `main`), runs `npm install` when the packages changed, and builds a new hangar.exe in the background while you keep working. **Restart Hangar** then switches to it.
+
+It needs a git clone of Hangar plus the build tools from setup (Git, Node, Rust). It never throws away local work: uncommitted edits stop the update, other branches are kept, and a `main` with its own commits isn't overwritten. During the build the running hangar.exe is renamed to hangar.prev.exe; if the build fails it is put back.
+
 ## Claude chats and permissions
 
 Chats that Hangar starts (from the Chats page or the phone) use Claude Code's normal permission prompts by default; answer them in the chat's Terminal tab. **Settings > Claude chats** can switch new chats to "Allow edits" or "Never ask" (`bypassPermissions`). "Never ask" lets Claude change files and run commands without asking, and anyone with a paired phone can start such a chat, so only use it if you understand that.

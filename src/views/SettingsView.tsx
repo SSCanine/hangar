@@ -6,6 +6,7 @@ import { api, errText, type ChatMode } from "../lib/api";
 import { ensureRunning } from "../lib/actions";
 import { AppearanceCard } from "../components/AppearanceCard";
 import { RemoteCard } from "../components/RemoteCard";
+import { UpdatesCard } from "../components/UpdatesCard";
 import { playChime, speak } from "../lib/speech";
 import { useStore } from "../lib/store";
 import { KOKORO_VOICES } from "../lib/voice";
@@ -113,6 +114,7 @@ export function SettingsView() {
         </h1>
         <p data-advanced className="text-dim mb-8">Your phone, Claude chats, chimes and the voice that reads replies to you. Changes save right away.</p>
 
+        <UpdatesCard />
         <AppearanceCard />
         <RemoteCard />
 
