@@ -331,3 +331,23 @@ async fn the_room_is_for_people_only() {
     a.crew.unshare(&share).unwrap();
     assert!(b.crew.remote_talk_read(&ida, &share, 0).await.is_err());
 }
+
+#[tokio::test]
+async fn a_guest_can_leave_a_shared_chat() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let (ida, idb) = pair(&a, &b).await;
+    let chat = ChatRef { id: "c1".into(), session_id: "s1".into(), cwd: String::new(), name: "Fix".into() };
+    let share = a.crew.share_chat(chat, "Fix", &[idb.clone()], true).await.unwrap();
+    b.crew.remote_suggest(&ida, &share, "try this").await.unwrap();
+    assert_eq!(b.crew.remote_shares(&ida).await.unwrap()["shares"].as_array().unwrap().len(), 1);
+
+    b.crew.leave(&ida, &share).await.unwrap();
+    // Gone from their list and closed to them; their waiting message is dropped; the share stays mine.
+    assert!(b.crew.remote_shares(&ida).await.unwrap()["shares"].as_array().unwrap().is_empty());
+    assert!(b.crew.remote_chat(&ida, &share, 0).await.is_err());
+    assert!(a.crew.suggestions().iter().all(|g| g.peer != idb));
+    assert!(a.crew.shares().iter().any(|s| s.id == share && s.members.is_empty()));
+    // Leaving twice, or a share that isn't theirs, is an error.
+    assert!(b.crew.leave(&ida, &share).await.is_err());
+}

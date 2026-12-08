@@ -173,6 +173,7 @@ pub fn run() {
             crew_app::crew_remote_chat,
             crew_app::crew_remote_suggest,
             crew_app::crew_talk_read,
+            crew_app::crew_leave,
             crew_app::crew_talk_post,
             crew_app::crew_talk_picture,
             crew_app::crew_share_usage,

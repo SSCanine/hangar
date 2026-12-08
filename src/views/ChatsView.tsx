@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Archive, Code2, Columns2, Copy, ExternalLink, FileText, FolderKanban, FolderOpen, Image as ImageIcon, Sparkles, ImagePlus, LayoutGrid, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Users, Wrench, X } from "lucide-react";
+import { Archive, Code2, Columns2, Copy, ExternalLink, FileText, FolderKanban, FolderOpen, Image as ImageIcon, Sparkles, ImagePlus, LayoutGrid, LogOut, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Users, Wrench, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -26,6 +26,7 @@ import { CHAT_DRAG, LayoutButton, PaneGrip, SidePane, SplitGrid, sharedWithMe, u
 import { CrewChatBody, ShareChatDialog } from "./CrewView";
 import { CrewRoom } from "../components/CrewRoom";
 import { crew, type CrewShare } from "../lib/crew";
+import { openRoom, setFinished, useRoomAlerts } from "../lib/roomWatch";
 import { NotesView } from "./NotesView";
 import { NO_THUMBS, ownThumb, projectThumb, type ChatThumbs } from "../lib/chatThumbs";
 import { makeThumb } from "../lib/chatThumbMake";
@@ -748,13 +749,14 @@ function Row({ c, stage, thumb, project, active, open, color, onClick, menu }: {
 }
 
 /** A chat a Crew friend shares with you, listed with your own chats. The two-people mark says it is theirs. */
-function SharedRow({ s, active, onClick }: { s: Shared; active: boolean; onClick: () => void }) {
+function SharedRow({ s, active, done, onClick, onMenu }: { s: Shared; active: boolean; done?: boolean; onClick: () => void; onMenu: (e: React.MouseEvent) => void }) {
   return (
     <button
       onClick={onClick}
-      title={`${s.owner} shares this chat with you through Crew`}
+      onContextMenu={onMenu}
+      title={`${s.owner} shares this chat with you through Crew. Right-click for more.`}
       style={{ borderColor: active ? "var(--color-gold)" : "var(--color-line)" }}
-      className={clsx("relative block w-[calc(100%-24px)] mx-3 mb-1.5 text-left rounded-xl border overflow-hidden transition-colors", active ? "bg-raise" : "bg-panel hover:bg-raise/70")}
+      className={clsx("relative block w-[calc(100%-24px)] mx-3 mb-1.5 text-left rounded-xl border overflow-hidden transition-colors", active ? "bg-raise" : "bg-panel hover:bg-raise/70", done && "opacity-60")}
     >
       <span className="relative flex items-center gap-2.5 p-2">
         <span className="w-10 h-10 rounded-lg grid place-items-center bg-gold/10 text-gold shrink-0">
@@ -766,7 +768,7 @@ function SharedRow({ s, active, onClick }: { s: Shared; active: boolean; onClick
             <Users size={12} className="ml-auto text-gold shrink-0" aria-label="Shared chat" />
           </span>
           <span className="block truncate text-[12px] text-dim">
-            {s.owner}'s chat · {s.auto ? "your messages go straight in" : `${s.owner} approves your messages`}
+            {s.owner}'s chat · {done ? "finished" : s.auto ? "your messages go straight in" : `${s.owner} approves your messages`}
           </span>
         </span>
       </span>
@@ -781,6 +783,12 @@ export function ChatsView() {
   // Chats Crew friends share with you: listed above your own, looked up every 20 s while Crew is on.
   const [sharedChats, setSharedChats] = useState<Shared[]>([]);
   const [crewSel, setCrewSel] = useState<Shared | null>(null);
+  // Friends' chats marked finished: archived on this side only, listed under "Finished".
+  const { finished } = useRoomAlerts();
+  const [showFinished, setShowFinished] = useState(false);
+  const keyOf = (s: Shared) => `${s.peer}/${s.share}`;
+  const openShared = (s: Shared) => (setSel(null), setNewOpen(false), setRenaming(null), setCrewSel(s));
+  const isSel = (s: Shared) => crewSel?.peer === s.peer && crewSel.share === s.share;
   // Chats I share: they get a room too.
   const [myShares, setMyShares] = useState<CrewShare[]>([]);
   // The chat being shared from its right-click menu (null = none).
@@ -1230,6 +1238,55 @@ export function ChatsView() {
 
   const canClose = (c: ChatSession) => !!c.session_id && (c.kind === "background" || c.running);
 
+  // A friend's shared chat: open it, its room, archive it on this side, or leave it.
+  function sharedMenu(s: Shared): MenuEntry[] {
+    const key = keyOf(s);
+    const done = finished.includes(key);
+    return [
+      { label: "Open", icon: MessageSquare, onClick: () => openShared(s) },
+      { label: "Open beside (split view)", icon: Columns2, onClick: () => split.openBeside({ kind: "crew", peer: s.peer, share: s.share, owner: s.owner, title: s.title }) },
+      !done && { label: "Open the room", icon: Users, hint: "people only", onClick: () => openRoom({ key, share: s.share, peer: s.peer, title: s.title, owner: s.owner }) },
+      "-",
+      done
+        ? { label: "Bring back", icon: Archive, onClick: () => setFinished(key, false) }
+        : { label: "Mark finished (archive)", icon: Archive, hint: "only for you", onClick: () => (setFinished(key, true), isSel(s) && setCrewSel(null), toast(`"${s.title}" is under Finished. ${s.owner} still shares it.`)) },
+      {
+        label: "Leave chat…",
+        icon: LogOut,
+        danger: true,
+        onClick: () =>
+          set({
+            confirm: {
+              title: `Leave "${s.title}"?`,
+              body: `${s.owner} stops sharing it with you: it leaves your list, its room closes to you, and your messages still waiting for approval are dropped. ${s.owner} can share it with you again later.`,
+              action: "Leave",
+              danger: true,
+              onYes: () => void leaveShared(s),
+            },
+          }),
+      },
+    ];
+  }
+
+  async function leaveShared(s: Shared) {
+    const key = keyOf(s);
+    try {
+      await crew.leave(s.peer, s.share);
+      setSharedChats((l) => l.filter((x) => keyOf(x) !== key));
+      if (isSel(s)) setCrewSel(null);
+      setFinished(key, false);
+      toast(`You left ${s.owner}'s "${s.title}"`, "ok");
+    } catch (e) {
+      const msg = errText(e);
+      if (/unreadable message/i.test(msg)) {
+        // Their app is older and doesn't know "leave" yet: archive it here instead.
+        setFinished(key, true);
+        if (isSel(s)) setCrewSel(null);
+        toast(`${s.owner}'s app is older and can't take you off yet, so it's under Finished on your side. Leave again once they update.`, "bad");
+      } else toast(msg, "bad");
+    }
+  }
+
   function chatMenu(c: ChatSession): MenuEntry[] {
     const bg = c.kind === "background";
     const fail = (e: unknown) => toast(errText(e), "bad");
@@ -1338,14 +1395,22 @@ export function ChatsView() {
               <div className="px-5 py-1.5 text-[12px] text-faint flex items-center gap-1.5">
                 <Users size={12} /> Shared with you
               </div>
-              {sharedChats.map((s) => (
-                <SharedRow
-                  key={`${s.peer}/${s.share}`}
-                  s={s}
-                  active={crewSel?.peer === s.peer && crewSel.share === s.share}
-                  onClick={() => (setSel(null), setNewOpen(false), setRenaming(null), setCrewSel(s))}
-                />
-              ))}
+              {sharedChats
+                .filter((s) => !finished.includes(keyOf(s)))
+                .map((s) => (
+                  <SharedRow key={keyOf(s)} s={s} active={isSel(s)} onClick={() => openShared(s)} onMenu={(e) => openMenu(e, sharedMenu(s))} />
+                ))}
+              {sharedChats.some((s) => finished.includes(keyOf(s))) && (
+                <>
+                  <button onClick={() => setShowFinished(!showFinished)} className="mx-5 mb-1 text-[12px] text-faint hover:text-moon flex items-center gap-1">
+                    <Archive size={11} /> Finished ({sharedChats.filter((s) => finished.includes(keyOf(s))).length}) {showFinished ? "▾" : "▸"}
+                  </button>
+                  {showFinished &&
+                    sharedChats
+                      .filter((s) => finished.includes(keyOf(s)))
+                      .map((s) => <SharedRow key={keyOf(s)} s={s} done active={isSel(s)} onClick={() => openShared(s)} onMenu={(e) => openMenu(e, sharedMenu(s))} />)}
+                </>
+              )}
             </section>
           )}
           {groups.map((g) =>

@@ -218,6 +218,11 @@ mock.crew_set_members = (a?: Record<string, unknown>) => {
   if (s) s.members = ((a?.peers as string[]) ?? []).map((p) => ({ peer: p, name: mockPeers.find((m) => m.id === p)?.name ?? p, auto: false }));
   return null;
 };
+mock.crew_leave = (a?: Record<string, unknown>) => {
+  const r = mock.crew_remote_shares as { shares: { id: string }[] };
+  r.shares = r.shares.filter((s) => s.id !== a?.share);
+  return null;
+};
 mock.crew_unshare = (a?: Record<string, unknown>) => {
   mock.crew_shares = (mock.crew_shares as CrewShare[]).filter((x) => x.id !== a?.share);
   return null;
@@ -248,6 +253,8 @@ export const crew = {
   setMembers: (share: string, peers: string[]) => call<void>("crew_set_members", { share, peers }),
   setAuto: (share: string, peer: string, auto: boolean) => call<void>("crew_set_auto", { share, peer, auto }),
   unshare: (share: string) => call<void>("crew_unshare", { share }),
+  /** Leave a chat or repo `peer` shares with me. An older app on their side answers "unreadable message". */
+  leave: (peer: string, share: string) => call<void>("crew_leave", { peer, share }),
   suggestions: () => call<CrewSuggestion[]>("crew_suggestions"),
   decide: (id: string, approve: boolean, text?: string) => call<void>("crew_decide", { id, approve, text: text ?? null }),
 

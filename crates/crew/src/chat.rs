@@ -262,7 +262,26 @@ impl Crew {
         res.map(|_| ())
     }
 
+    /// Leaves a share `peer` shares with me: their app takes me off it, so it stops listing it
+    /// for me and drops my waiting messages. Fails on an older app (it doesn't know the request).
+    pub async fn leave(&self, peer: &str, share: &str) -> Result<()> {
+        self.call(peer, &Request::Leave { share: share.into() }, &[]).await?;
+        Ok(())
+    }
+
     // ---- answering a guest ----
+
+    /// A guest leaves one of my shares.
+    pub(crate) fn serve_leave(&self, peer: &str, share: &str) -> Result<Value> {
+        self.update(|st| {
+            let s = st.shares.iter_mut().find(|s| s.id == share && s.members.iter().any(|m| m.peer == peer)).ok_or_else(|| anyhow!("Not shared with you"))?;
+            s.members.retain(|m| m.peer != peer);
+            st.suggestions.retain(|g| !(g.share == share && g.peer == peer && g.state == SuggestionState::Waiting));
+            Ok(())
+        })?;
+        self.inner.host.changed(Change::Shares);
+        Ok(json!({"ok": true}))
+    }
 
     pub(crate) fn shares_for(&self, peer: &str) -> Value {
         let st = self.lock();

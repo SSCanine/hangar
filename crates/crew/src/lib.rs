@@ -502,6 +502,7 @@ impl Crew {
             Request::TalkRead { share, after } => self.serve_talk_read(remote, &share, after).map(|v| (v, Vec::new())),
             Request::TalkPost { share, text, picture } => self.serve_talk_post(remote, &share, &text, picture.as_deref(), blob).map(|v| (v, Vec::new())),
             Request::TalkPicture { share, file } => self.serve_talk_picture(remote, &share, &file),
+            Request::Leave { share } => self.serve_leave(remote, &share).map(|v| (v, Vec::new())),
         }
     }
 

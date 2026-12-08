@@ -232,6 +232,12 @@ pub async fn crew_remote_suggest(app: tauri::AppHandle, peer: String, share: Str
 // ---- the room beside a shared chat: people only, Claude never reads it ----
 // `peer` is the friend who shares the chat; none means a chat I share myself.
 
+/// Leaves a chat or repo a friend shares with me (their app takes me off it).
+#[tauri::command]
+pub async fn crew_leave(app: tauri::AppHandle, peer: String, share: String) -> Result<(), String> {
+    get(&app).await?.leave(&peer, &share).await.map_err(e)
+}
+
 #[tauri::command]
 pub async fn crew_talk_read(app: tauri::AppHandle, share: String, peer: Option<String>, after: usize) -> Result<Value, String> {
     let c = get(&app).await?;

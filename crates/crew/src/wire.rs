@@ -45,6 +45,8 @@ pub enum Request {
     TalkPost { share: String, text: String, picture: Option<String> },
     /// One picture from that room (sent back as the attachment).
     TalkPicture { share: String, file: String },
+    /// Take me off a share (a chat or repo they share with me). Older apps answer with an error.
+    Leave { share: String },
 }
 
 /// Writes one frame and closes the sending side.

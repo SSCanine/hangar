@@ -39,9 +39,21 @@ interface State {
   toast: RoomAlert | null;
   /** The room open in the window (null = closed). */
   open: string | null;
+  /** Friends' shared chats I marked finished ("<peer>/<share>"): hidden from Chats, no notices. */
+  finished: string[];
 }
 
-let state: State = { rooms: [], alerts: [], toast: null, open: null };
+const FINISHED_KEY = "crew.finishedShared";
+function loadFinished(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(FINISHED_KEY) || "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+let state: State = { rooms: [], alerts: [], toast: null, open: null, finished: loadFinished() };
 const subs = new Set<() => void>();
 function setState(p: Partial<State>) {
   state = { ...state, ...p };
@@ -97,8 +109,29 @@ export function hideToast() {
   if (state.toast) setState({ toast: null });
 }
 
-export function openRoom(key: string | null) {
-  setState({ open: key, toast: key && state.toast?.room.key === key ? null : state.toast });
+/** Opens a room in the window (null closes it). Pass a Room to open one not listed yet. */
+export function openRoom(which: string | Room | null) {
+  const key = typeof which === "string" || which === null ? which : which.key;
+  const rooms = which && typeof which !== "string" && !state.rooms.some((r) => r.key === key) ? [...state.rooms, which] : state.rooms;
+  setState({ open: key, rooms, toast: key && state.toast?.room.key === key ? null : state.toast });
+}
+
+/** Marks a friend's shared chat finished (archived on my side only), or brings it back. */
+export function setFinished(key: string, on: boolean) {
+  const finished = on ? [...new Set([...state.finished, key])] : state.finished.filter((k) => k !== key);
+  try {
+    localStorage.setItem(FINISHED_KEY, JSON.stringify(finished));
+  } catch {
+    // Not remembered after a restart this time.
+  }
+  setState({ finished, rooms: on ? state.rooms.filter((r) => r.key !== key) : state.rooms });
+  if (on) dismiss(key);
+  refreshRooms();
+}
+
+/** Looks the room list up again on the next check (after sharing, leaving or finishing). */
+export function refreshRooms() {
+  roomsAt = 0;
 }
 
 /** Adds (or freshens) a room's alert and shows it as the toast. Exported for tests. */
@@ -124,7 +157,7 @@ async function listRooms(): Promise<Room[]> {
   const [mine, theirs] = await Promise.all([crew.shares().catch(() => []), sharedWithMe().then((r) => r.shared)]);
   return [
     ...(mine ?? []).filter((s) => s.kind === "chat").map((s) => ({ key: `me/${s.id}`, share: s.id, peer: null, title: s.title, owner: "You" })),
-    ...theirs.map((s) => ({ key: `${s.peer}/${s.share}`, share: s.share, peer: s.peer, title: s.title, owner: s.owner })),
+    ...theirs.filter((s) => !state.finished.includes(`${s.peer}/${s.share}`)).map((s) => ({ key: `${s.peer}/${s.share}`, share: s.share, peer: s.peer, title: s.title, owner: s.owner })),
   ];
 }
 
