@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Archive, Code2, Columns2, Copy, ExternalLink, FileText, FolderKanban, FolderOpen, Image as ImageIcon, Sparkles, ImagePlus, LayoutGrid, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Wrench, X } from "lucide-react";
+import { Archive, Code2, Columns2, Copy, ExternalLink, FileText, FolderKanban, FolderOpen, Image as ImageIcon, Sparkles, ImagePlus, LayoutGrid, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Users, Wrench, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -22,7 +22,8 @@ import { CHAT_COLORS, colorOf, withColor, type ChatColor } from "../lib/chatColo
 import { ChatBoard, ChatThumb, ProjectChip, STAGES, SectionHead, ago, folderName, needsYou, stageOf, type StageId } from "../components/ChatCards";
 import { groupColor, menuSections, projectKeyOf, projectOf, type ChatProject, type ChatProjects, type ProjectRef } from "../lib/chatProjects";
 import { PixelFlame } from "../components/PixelFlame";
-import { CHAT_DRAG, LayoutButton, PaneGrip, SidePane, SplitGrid, useSplit, type Item } from "../components/ChatSplit";
+import { CHAT_DRAG, LayoutButton, PaneGrip, SidePane, SplitGrid, sharedWithMe, useSplit, type Item, type Shared } from "../components/ChatSplit";
+import { CrewChatBody } from "./CrewView";
 import { NotesView } from "./NotesView";
 import { NO_THUMBS, ownThumb, projectThumb, type ChatThumbs } from "../lib/chatThumbs";
 import { makeThumb } from "../lib/chatThumbMake";
@@ -740,10 +741,51 @@ function Row({ c, stage, thumb, project, active, open, color, onClick, menu }: {
   );
 }
 
+/** A chat a Crew friend shares with you, listed with your own chats. The two-people mark says it is theirs. */
+function SharedRow({ s, active, onClick }: { s: Shared; active: boolean; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      title={`${s.owner} shares this chat with you through Crew`}
+      style={{ borderColor: active ? "var(--color-gold)" : "var(--color-line)" }}
+      className={clsx("relative block w-[calc(100%-24px)] mx-3 mb-1.5 text-left rounded-xl border overflow-hidden transition-colors", active ? "bg-raise" : "bg-panel hover:bg-raise/70")}
+    >
+      <span className="relative flex items-center gap-2.5 p-2">
+        <span className="w-10 h-10 rounded-lg grid place-items-center bg-gold/10 text-gold shrink-0">
+          <Users size={18} />
+        </span>
+        <span className="flex-1 min-w-0">
+          <span className="flex items-center gap-2">
+            <span className="truncate text-[13.5px] text-moon">{s.title}</span>
+            <Users size={12} className="ml-auto text-gold shrink-0" aria-label="Shared chat" />
+          </span>
+          <span className="block truncate text-[12px] text-dim">
+            {s.owner}'s chat · {s.auto ? "your messages go straight in" : `${s.owner} approves your messages`}
+          </span>
+        </span>
+      </span>
+    </button>
+  );
+}
+
 export function ChatsView() {
   const { toast, set, conversations, claudeChats, chatColors, chatNames, rememberChats, moveChat, forgetChat, deleteConv } = useStore();
   const [list, setList] = useState<ChatSession[] | null>(null);
   const [sel, setSel] = useState<string | null>(null);
+  // Chats Crew friends share with you: listed above your own, looked up every 20 s while Crew is on.
+  const [sharedChats, setSharedChats] = useState<Shared[]>([]);
+  const [crewSel, setCrewSel] = useState<Shared | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const look = () =>
+      void sharedWithMe().then((r) => alive && setSharedChats((old) => (JSON.stringify(old) === JSON.stringify(r.shared) ? old : r.shared)));
+    look();
+    const t = setInterval(look, 20000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, []);
   const [newOpen, setNewOpen] = useState(false);
   const [q, setQ] = useState("");
   // The new name being typed for the open chat (null = not renaming).
@@ -1032,6 +1074,7 @@ export function ChatsView() {
     // Clicking away from the name box already saved it (like Explorer); the box never follows you to another chat.
     if (id !== sel) setRenaming(null);
     setNewOpen(false);
+    setCrewSel(null);
     setSel(id);
     if (mode[id] === "term") openTerm(id);
   }
@@ -1184,9 +1227,9 @@ export function ChatsView() {
             <LayoutButton layout={split.layout} onPick={split.setLayout} />
             <button
               title="Board: every chat as a picture card"
-              aria-pressed={!sel && !newOpen}
-              onClick={() => (setSel(null), setNewOpen(false), setRenaming(null))}
-              className={clsx("w-8 h-8 grid place-items-center rounded-lg hover:bg-raise", !sel && !newOpen ? "text-gold bg-raise" : "text-dim hover:text-moon")}
+              aria-pressed={!sel && !newOpen && !crewSel}
+              onClick={() => (setSel(null), setCrewSel(null), setNewOpen(false), setRenaming(null))}
+              className={clsx("w-8 h-8 grid place-items-center rounded-lg hover:bg-raise", !sel && !newOpen && !crewSel ? "text-gold bg-raise" : "text-dim hover:text-moon")}
             >
               <LayoutGrid size={15} />
             </button>
@@ -1195,7 +1238,7 @@ export function ChatsView() {
             </button>
           </div>
           <button
-            onClick={() => (setNewOpen(true), setSel(null), setRenaming(null))}
+            onClick={() => (setNewOpen(true), setSel(null), setCrewSel(null), setRenaming(null))}
             className={clsx("w-full h-9 rounded-lg flex items-center justify-center gap-2 font-medium text-[13.5px]", newOpen ? "bg-gold text-night" : "bg-raise text-moon hover:text-gold")}
           >
             <Plus size={15} /> New chat
@@ -1230,6 +1273,21 @@ export function ChatsView() {
           )}
         </header>
         <div className="flex-1 overflow-y-auto pb-3">
+          {sharedChats.length > 0 && (
+            <section className="mb-1.5">
+              <div className="px-5 py-1.5 text-[12px] text-faint flex items-center gap-1.5">
+                <Users size={12} /> Shared with you
+              </div>
+              {sharedChats.map((s) => (
+                <SharedRow
+                  key={`${s.peer}/${s.share}`}
+                  s={s}
+                  active={crewSel?.peer === s.peer && crewSel.share === s.share}
+                  onClick={() => (setSel(null), setNewOpen(false), setRenaming(null), setCrewSel(s))}
+                />
+              ))}
+            </section>
+          )}
           {groups.map((g) =>
             g.items.length || g.search ? (
               <section key={g.stage} className="mb-1.5">
@@ -1399,7 +1457,17 @@ export function ChatsView() {
             <ChatPane key={cur.id} c={cur} termOpen={(id) => liveRef.current.includes(id)} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} />
           )}
           {!newOpen && cur && curNote && <p className="p-6 text-dim text-[13.5px] max-w-lg">{curNote}</p>}
-          {!newOpen && !cur && (
+          {!newOpen && !cur && crewSel && (
+            <div className="absolute inset-0 flex flex-col min-h-0">
+              <div className="flex items-center gap-2 px-4 h-11 border-b border-line shrink-0">
+                <Users size={15} className="text-gold" />
+                <span className="font-medium truncate">{crewSel.title}</span>
+                <span className="text-[12px] text-faint truncate">{crewSel.owner}'s chat, shared through Crew</span>
+              </div>
+              <CrewChatBody key={`${crewSel.peer}/${crewSel.share}`} peer={crewSel.peer} share={{ id: crewSel.share }} owner={crewSel.owner} />
+            </div>
+          )}
+          {!newOpen && !cur && !crewSel && (
             <ChatBoard
               groups={groups.map((g) => ({ stage: g.stage, items: g.items }))}
               projects={projects}

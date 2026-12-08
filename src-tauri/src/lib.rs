@@ -124,6 +124,8 @@ pub fn run() {
             chats::chats_done,
             chats::chat_mode_get,
             chats::chat_mode_set,
+            chats::chat_folder_get,
+            chats::chat_folder_set,
             closeout::chats_procs,
             closeout::chats_close,
             sessions::session_path,

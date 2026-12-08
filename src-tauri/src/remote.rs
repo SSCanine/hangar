@@ -519,7 +519,7 @@ async fn overview(State(ctx): State<Arc<Ctx>>) -> ApiResult {
         "gpu": gpu.ok().map(to_json),
         "usage": usage::read(&ctx.dir.join("claude-usage.json")).map(to_json),
         "inbox": recent,
-        "home": std::env::var("USERPROFILE").unwrap_or_default(),
+        "home": chats::start_dir(),
         "open_tools": ctx.registry().ok().map(|r| open_tools(&r)).unwrap_or_default(),
         "page": page_build().1,
     })))
@@ -995,7 +995,7 @@ struct NewBody {
 }
 
 async fn chat_new(Json(b): Json<NewBody>) -> ApiResult {
-    let cwd = if b.cwd.trim().is_empty() { std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()) } else { b.cwd };
+    let cwd = if b.cwd.trim().is_empty() { chats::start_dir() } else { b.cwd };
     let id = chats::chats_new(cwd, b.name, b.prompt).await?;
     Ok(Json(json!({ "id": id })))
 }

@@ -166,6 +166,9 @@ export const api = {
   /** How chats Hangar starts handle Claude's permission prompts. */
   chatModeGet: (): Promise<ChatMode> => (inTauri ? invoke("chat_mode_get") : Promise.resolve("default")),
   chatModeSet: (mode: ChatMode): Promise<ChatMode> => (inTauri ? invoke("chat_mode_set", { mode }) : Promise.resolve(mode)),
+  /** The folder new chats start in, from Settings ("" = the home folder). */
+  chatFolderGet: (): Promise<string> => (inTauri ? invoke("chat_folder_get") : Promise.resolve("")),
+  chatFolderSet: (folder: string): Promise<string> => (inTauri ? invoke("chat_folder_set", { folder }) : Promise.resolve(folder)),
   chatsDone: (id: string, sessionId: string, cwd: string, name: string): Promise<string> =>
     inTauri ? invoke("chats_done", { id, sessionId, cwd, name }) : Promise.resolve(""),
   /** Job ids of chats in the chat archive. */

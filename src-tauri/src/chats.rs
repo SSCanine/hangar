@@ -57,13 +57,45 @@ fn mode_file() -> PathBuf {
     PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("app.hangar.desktop").join("chat-settings.json")
 }
 
-pub fn permission_mode() -> String {
+/// Everything in chat-settings.json (an empty object when missing or unreadable).
+fn chat_settings() -> Value {
     std::fs::read_to_string(mode_file())
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v["permission_mode"].as_str().map(String::from))
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
+}
+
+/// Saves one key in chat-settings.json and keeps the others.
+fn chat_settings_put(key: &str, value: Value) -> Result<(), String> {
+    let mut all = chat_settings();
+    all[key] = value;
+    let f = mode_file();
+    if let Some(dir) = f.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&f, serde_json::to_string(&all).unwrap_or_default()).map_err(|e| e.to_string())
+}
+
+pub fn permission_mode() -> String {
+    chat_settings()["permission_mode"]
+        .as_str()
+        .map(String::from)
         .filter(|m| MODES.contains(&m.as_str()))
         .unwrap_or_else(|| "default".into())
+}
+
+/// The folder picked in Settings > Claude chats, when it is set and still exists.
+pub fn chat_folder() -> Option<String> {
+    chat_settings()["chat_folder"]
+        .as_str()
+        .map(|f| f.trim().to_string())
+        .filter(|f| !f.is_empty() && std::path::Path::new(f).is_dir())
+}
+
+/// Where new chats start: the Settings folder, otherwise the home folder (USERPROFILE).
+pub fn start_dir() -> String {
+    chat_folder().unwrap_or_else(|| std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()))
 }
 
 /// The `--permission-mode` flags for a new chat (none for Claude's default).
@@ -86,12 +118,25 @@ pub fn chat_mode_set(mode: String) -> Result<String, String> {
     if !MODES.contains(&mode.as_str()) {
         return Err(format!("Unknown permission mode: {mode}"));
     }
-    let f = mode_file();
-    if let Some(dir) = f.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&f, serde_json::to_string(&serde_json::json!({ "permission_mode": mode })).unwrap_or_default()).map_err(|e| e.to_string())?;
+    chat_settings_put("permission_mode", json!(mode))?;
     Ok(mode)
+}
+
+/// The folder new chats start in, as saved in Settings ("" = the home folder).
+#[tauri::command]
+pub fn chat_folder_get() -> String {
+    chat_settings()["chat_folder"].as_str().unwrap_or_default().to_string()
+}
+
+/// Saves the folder new chats start in. An empty value goes back to the home folder.
+#[tauri::command]
+pub fn chat_folder_set(folder: String) -> Result<String, String> {
+    let f = folder.trim().trim_matches('"').to_string();
+    if !f.is_empty() && !std::path::Path::new(&f).is_dir() {
+        return Err(format!("That folder doesn't exist: {f}"));
+    }
+    chat_settings_put("chat_folder", json!(f))?;
+    Ok(f)
 }
 
 fn jobs_dir() -> PathBuf {
@@ -363,7 +408,7 @@ pub(crate) fn done_blocking(id: &str, session_id: &str, cwd: &str, name: &str) -
 #[tauri::command]
 pub async fn chats_new(cwd: String, name: String, prompt: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = if std::path::Path::new(&cwd).is_dir() { cwd } else { std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()) };
+        let dir = if std::path::Path::new(&cwd).is_dir() { cwd } else { start_dir() };
         let mut c = claude_cmd();
         c.current_dir(&dir).arg("--bg").args(mode_flags());
         if !name.trim().is_empty() {
@@ -455,7 +500,7 @@ pub fn send_blocking(id: &str, session_id: &str, cwd: &str, name: &str, text: &s
     if text.is_empty() {
         return Err("Nothing to send".into());
     }
-    let dir = if std::path::Path::new(cwd).is_dir() { cwd.to_string() } else { std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()) };
+    let dir = if std::path::Path::new(cwd).is_dir() { cwd.to_string() } else { start_dir() };
     // A job Claude Code still knows reopens in place with `claude attach`, same session id.
     let job = job_state(id);
     if job.is_some() {

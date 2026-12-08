@@ -1,5 +1,6 @@
 import clsx from "clsx";
-import { Bell, CheckCircle2, MessagesSquare, Play, Volume2, XCircle } from "lucide-react";
+import { Bell, CheckCircle2, FolderOpen, MessagesSquare, Play, Volume2, X, XCircle } from "lucide-react";
+import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { api, errText, type ChatMode } from "../lib/api";
 import { ensureRunning } from "../lib/actions";
@@ -88,6 +89,18 @@ export function SettingsView() {
   useEffect(() => void api.chatModeGet().then(setMode).catch(() => setMode("default")), []);
   const pickMode = (m: ChatMode) => api.chatModeSet(m).then(setMode).catch((e) => s.toast(errText(e), "bad"));
 
+  // The folder new chats start in ("" = the home folder). Typed values save when the box loses focus.
+  const [folder, setFolder] = useState("");
+  const [savedFolder, setSavedFolder] = useState("");
+  useEffect(() => void api.chatFolderGet().then((f) => (setFolder(f), setSavedFolder(f))).catch(() => {}), []);
+  const saveFolder = (f: string) => {
+    if (f.trim() === savedFolder) return;
+    api
+      .chatFolderSet(f)
+      .then((v) => (setFolder(v), setSavedFolder(v), s.toast(v ? "New chats start in " + v : "New chats start in your home folder", "ok")))
+      .catch((e) => (setFolder(savedFolder), s.toast(errText(e), "bad")));
+  };
+
   const english = voices.filter((v) => GROUPS[v.slice(0, 2)]);
   const list = english.length ? english : KOKORO_VOICES.map((v) => v.id);
   const current = s.ttsVoice.kokoro ?? "af_heart";
@@ -127,6 +140,33 @@ export function SettingsView() {
               Claude can edit and delete files and run any command in that folder without asking, and so can anyone with a paired phone. Only use this in folders you can afford to lose.
             </p>
           )}
+          <div className="mt-4">
+            <div className="text-[13px] text-dim mb-2">Start new chats in</div>
+            <div className="flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-night border border-line focus-within:border-gold">
+              <input
+                value={folder}
+                onChange={(e) => setFolder(e.target.value)}
+                onBlur={() => saveFolder(folder)}
+                onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()}
+                placeholder="Your home folder"
+                spellCheck={false}
+                className="flex-1 min-w-0 bg-transparent text-[13.5px] focus:outline-none"
+              />
+              <button
+                title="Pick a folder"
+                onClick={() => void pickFolder({ directory: true, defaultPath: folder || undefined }).then((d) => typeof d === "string" && saveFolder(d))}
+                className="w-7 h-7 grid place-items-center rounded-md text-dim hover:text-moon hover:bg-raise"
+              >
+                <FolderOpen size={14} />
+              </button>
+              {folder && (
+                <button title="Use my home folder" onClick={() => (setFolder(""), saveFolder(""))} className="w-7 h-7 grid place-items-center rounded-md text-dim hover:text-moon hover:bg-raise">
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+            <p className="text-[12px] text-dim mt-1.5">The Folder box on New chat, Phone access and the phone page starts here. You can still change it for one chat.</p>
+          </div>
         </Card>
 
         <Card icon={<Bell size={18} className="text-gold" />} title="Chimes">

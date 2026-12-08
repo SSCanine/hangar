@@ -93,10 +93,10 @@ export function LayoutButton({ layout, onPick }: { layout: Layout; onPick: (l: L
   );
 }
 
-type Shared = { peer: string; owner: string; share: string; title: string; auto: boolean };
+export type Shared = { peer: string; owner: string; share: string; title: string; auto: boolean };
 
 /** Chats your Crew friends share with you, asked for when the pane picker opens. */
-async function sharedWithMe(): Promise<{ shared: Shared[]; note?: string }> {
+export async function sharedWithMe(): Promise<{ shared: Shared[]; note?: string }> {
   try {
     const st = await crew.status();
     if (!st.enabled) return { shared: [], note: "Crew is off (turn it on in Crew)" };

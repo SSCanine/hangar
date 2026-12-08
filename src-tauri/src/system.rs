@@ -88,10 +88,11 @@ pub fn open_folder(path: String) -> Result<(), String> {
     c.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// Your home folder (USERPROFILE), the starting folder for new chats.
+/// The starting folder for new chats: the one picked in Settings > Claude chats, else your
+/// home folder (USERPROFILE).
 #[tauri::command]
 pub fn home_dir() -> String {
-    std::env::var("USERPROFILE").unwrap_or_default()
+    crate::chats::start_dir()
 }
 
 /// Opens a file with its default app.
