@@ -102,6 +102,11 @@ export function SettingsView() {
       .catch((e) => (setFolder(savedFolder), s.toast(errText(e), "bad")));
   };
 
+  // Keep a task list: chats Hangar starts check and add tasks (Tasks page) through hangar.exe.
+  const [trackTasks, setTrackTasks] = useState<boolean | null>(null);
+  useEffect(() => void api.chatTasksGet().then(setTrackTasks).catch(() => setTrackTasks(true)), []);
+  const pickTrack = (on: boolean) => api.chatTasksSet(on).then(setTrackTasks).catch((e) => s.toast(errText(e), "bad"));
+
   const english = voices.filter((v) => GROUPS[v.slice(0, 2)]);
   const list = english.length ? english : KOKORO_VOICES.map((v) => v.id);
   const current = s.ttsVoice.kokoro ?? "af_heart";
@@ -168,6 +173,14 @@ export function SettingsView() {
               )}
             </div>
             <p className="text-[12px] text-dim mt-1.5">The Folder box on New chat, Phone access and the phone page starts here. You can still change it for one chat.</p>
+          </div>
+          <div className="mt-3">
+            <Toggle
+              on={trackTasks ?? true}
+              onChange={(v) => void pickTrack(v)}
+              label="Keep a task list"
+              hint="Chats Hangar starts check the open tasks for their folder, and log anything they leave open on the Tasks page. Chats you start elsewhere are not affected."
+            />
           </div>
         </Card>
 

@@ -8,6 +8,7 @@ import type { ProcSnapshot } from "./procmatch";
 import { mockChats, mockConversation, mockInbox, mockProjectList, mockProjects, mockThumbs } from "./chatMocks";
 import type { ChatThumbs } from "./chatThumbs";
 import type { ChatProjects, ProjectRef } from "./chatProjects";
+import type { Task, TaskFields } from "./tasks";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -37,6 +38,13 @@ export interface ChatEvent {
 const mockNotes: Note[] = [
   { id: "a1", text: "Idea: a dark theme for the phone page\nMaybe follow the system setting.", color: "gold", pinned: true, project: "Hangar", created: "2026-12-06T18:00:00.000Z", updated: "2026-12-06T18:05:00.000Z", deleted: null },
   { id: "b2", text: "Try the new image model", color: "", pinned: false, project: "", created: "2026-12-05T10:00:00.000Z", updated: "2026-12-05T10:00:00.000Z", deleted: null },
+];
+
+// A few tasks for the Tasks page in a plain browser (npm run dev).
+const mockTasks: Task[] = [
+  { id: 1, title: "Try the new export on a big project", project: "D:/Projects/notes-app", who: "me", status: "open", priority: "high", next: "Export a project over 1 GB and open the result", notes: "", log: [], created: "2026-12-06T18:00:00.000Z", updated: "2026-12-06T18:00:00.000Z", done_note: "", chat: "" },
+  { id: 2, title: "Add tests for the settings file", project: "D:/Projects/notes-app", who: "claude", status: "open", priority: "normal", next: "Cover a missing and a damaged file", notes: "Follow the pattern in the store tests.", log: [{ at: "2026-12-06T19:00:00.000Z", text: "Handed to Claude" }], created: "2026-12-06T18:30:00.000Z", updated: "2026-12-06T19:00:00.000Z", done_note: "", chat: "" },
+  { id: 3, title: "Update the README screenshots", project: "Hangar", who: "claude", status: "done", priority: "low", next: "", notes: "", log: [], created: "2026-12-05T10:00:00.000Z", updated: "2026-12-05T12:00:00.000Z", done_note: "Replaced all four images.", chat: "" },
 ];
 
 const mock = {
@@ -194,6 +202,20 @@ export const api = {
   notesUpdate: (id: string, fields: NoteFields): Promise<{ note: Note; conflict?: boolean }> =>
     invoke<Note & { conflict?: boolean }>("notes_update", { id, fields }).then(({ conflict, ...note }) => ({ note, conflict })),
   notesDelete: (id: string, deleted: boolean): Promise<Note> => invoke("notes_delete", { id, deleted }),
+  /** The task list (tasks.json), shared with `hangar.exe task ...`. */
+  tasksList: (): Promise<Task[]> => (inTauri ? invoke("tasks_list") : Promise.resolve(mockTasks)),
+  /** Adds a task. `existing`: the same open task was already there, so it got a log note instead. */
+  tasksAdd: (fields: TaskFields): Promise<{ task: Task; existing?: boolean }> =>
+    invoke<Task & { existing?: boolean }>("tasks_add", { fields }).then(({ existing, ...task }) => ({ task, existing })),
+  tasksUpdate: (id: number, fields: TaskFields): Promise<Task> => invoke("tasks_update", { id, fields }),
+  tasksDone: (id: number, note: string): Promise<Task> => invoke("tasks_done", { id, note }),
+  tasksNote: (id: number, text: string): Promise<Task> => invoke("tasks_note", { id, text }),
+  tasksDrop: (id: number, note: string): Promise<Task> => invoke("tasks_drop", { id, note }),
+  /** This hangar.exe's full path, for the `task` commands in prompts. */
+  tasksCli: (): Promise<string> => (inTauri ? invoke("tasks_cli") : Promise.resolve("C:/Program Files/Hangar/hangar.exe")),
+  /** Settings > Claude chats > Keep a task list. */
+  chatTasksGet: (): Promise<boolean> => (inTauri ? invoke("chat_tasks_get") : Promise.resolve(true)),
+  chatTasksSet: (on: boolean): Promise<boolean> => (inTauri ? invoke("chat_tasks_set", { on }) : Promise.resolve(on)),
   remoteAway: (on: boolean): Promise<RemoteStatus> => invoke("remote_away", { on }),
   remoteAwayReset: (): Promise<RemoteStatus> => invoke("remote_away_reset"),
   remoteRevoke: (id: string): Promise<RemoteStatus> => invoke("remote_revoke", { id }),

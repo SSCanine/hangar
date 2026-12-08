@@ -98,6 +98,31 @@ pub fn start_dir() -> String {
     chat_folder().unwrap_or_else(|| std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()))
 }
 
+/// Settings > Claude chats > Keep a task list (on unless turned off).
+pub fn track_tasks() -> bool {
+    chat_settings()["track_tasks"].as_bool().unwrap_or(true)
+}
+
+/// The note that asks a chat Hangar starts in `dir` to keep the task list, when that is on.
+fn task_flags(dir: &str) -> Vec<String> {
+    if track_tasks() {
+        vec!["--append-system-prompt".into(), crate::tasks::chat_instruction(&crate::tasks::exe_path(), dir)]
+    } else {
+        vec![]
+    }
+}
+
+#[tauri::command]
+pub fn chat_tasks_get() -> bool {
+    track_tasks()
+}
+
+#[tauri::command]
+pub fn chat_tasks_set(on: bool) -> Result<bool, String> {
+    chat_settings_put("track_tasks", json!(on))?;
+    Ok(on)
+}
+
 /// The `--permission-mode` flags for a new chat (none for Claude's default).
 fn mode_flags() -> Vec<String> {
     let m = permission_mode();
@@ -410,7 +435,7 @@ pub async fn chats_new(cwd: String, name: String, prompt: String) -> Result<Stri
     tauri::async_runtime::spawn_blocking(move || {
         let dir = if std::path::Path::new(&cwd).is_dir() { cwd } else { start_dir() };
         let mut c = claude_cmd();
-        c.current_dir(&dir).arg("--bg").args(mode_flags());
+        c.current_dir(&dir).arg("--bg").args(mode_flags()).args(task_flags(&dir));
         if !name.trim().is_empty() {
             c.args(["-n", name.trim()]);
         }
@@ -514,7 +539,13 @@ pub fn send_blocking(id: &str, session_id: &str, cwd: &str, name: &str, text: &s
     // Claude Code has pruned the job or can't start it: continue the conversation as a new
     // background session, with the flags it was running under when there are any.
     let mut c = claude_cmd();
-    c.current_dir(&dir).args(["--bg", "--resume", session_id]).args(resume_flags(job.as_ref()));
+    let flags = resume_flags(job.as_ref());
+    c.current_dir(&dir).args(["--bg", "--resume", session_id]).args(&flags);
+    // Claude Code keeps a conversation's first system prompt on resume, so this only matters
+    // for a chat that never had it; a job's own flags may already carry it.
+    if !flags.iter().any(|f| f == "--append-system-prompt") {
+        c.args(task_flags(&dir));
+    }
     if !name.trim().is_empty() {
         c.args(["-n", name.trim()]);
     }

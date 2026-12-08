@@ -3,6 +3,7 @@ import { persist } from "zustand/middleware";
 import type { ClaudeChatRef, Conversation, GpuStats, OutItem, Registry, RolesConfig, SysStats, Tool, ToolStatus, View } from "./types";
 import type { InboxItem } from "./api";
 import type { Brief } from "./brief";
+import type { Task } from "./tasks";
 
 export interface Endpoint {
   id: string;
@@ -83,6 +84,8 @@ interface Live {
   chatsWaiting: number;
   /** Crew messages and proposals waiting on you. */
   crewWaiting: number;
+  /** The task list (null until first read). App.tsx re-reads it on focus and every 10 seconds. */
+  tasks: Task[] | null;
   /** A chat to open in the Chats view (from a hangar://chat link or an embedded tool). */
   chatFocus: { id: string; session_id?: string; name?: string; cwd?: string } | null;
   /** Messages typed into Claude chats that are on their way in, per chat id. Kept here, not in
@@ -168,6 +171,7 @@ export const useStore = create<State>()(
       registryError: null,
       chatsWaiting: 0,
       crewWaiting: 0,
+      tasks: null,
       chatFocus: null,
       outbox: {},
       roles: null,

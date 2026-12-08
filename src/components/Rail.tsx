@@ -1,9 +1,10 @@
 import clsx from "clsx";
-import { FolderKanban, House, MessagesSquare, Plus, Settings, Star, StickyNote, Users, X } from "lucide-react";
+import { FolderKanban, House, ListTodo, MessagesSquare, Plus, Settings, Star, StickyNote, Users, X } from "lucide-react";
 import { openMenu } from "./ContextMenu";
 import { useStore, toolById } from "../lib/store";
 import { themeIcon } from "../lib/icons";
 import { listedTools } from "../lib/partof";
+import { waitingOnYou } from "../lib/tasks";
 import type { View } from "../lib/types";
 
 function same(a: View, b: View) {
@@ -30,6 +31,7 @@ export function Rail() {
   const themes = registry?.themes ?? [];
   // Tools merged into a hub (part_of) count once, as the hub.
   const listed = listedTools(registry?.tools ?? []);
+  const myTasks = waitingOnYou(s.tasks ?? []);
 
   return (
     <nav className="w-[248px] shrink-0 border-r border-line bg-panel/40 flex flex-col min-h-0">
@@ -50,6 +52,14 @@ export function Rail() {
         </RailButton>
         <RailButton active={view.type === "notes"} onClick={() => go({ type: "notes" })}>
           <StickyNote size={16} /> Notes
+        </RailButton>
+        <RailButton active={view.type === "tasks"} onClick={() => go({ type: "tasks" })}>
+          <ListTodo size={16} /> <span className="flex-1">Tasks</span>
+          {!!myTasks && (
+            <span title="Open tasks waiting on you" className="min-w-5 h-5 px-1.5 rounded-full bg-gold text-night text-[11.5px] font-semibold grid place-items-center num">
+              {myTasks}
+            </span>
+          )}
         </RailButton>
         <RailButton active={view.type === "crew"} onClick={() => go({ type: "crew" })}>
           <Users size={16} /> <span className="flex-1">Crew</span>

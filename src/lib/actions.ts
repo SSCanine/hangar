@@ -214,3 +214,11 @@ export function primaryVerb(tool: Tool, running: boolean): string {
   if (!tool.embed) return "Open in browser";
   return "Open";
 }
+
+/** Re-reads the task list (tasks.json). `hangar.exe task ...` writes it from Claude chats too. */
+export async function refreshTasks(): Promise<void> {
+  const fresh = await api.tasksList().catch(() => null);
+  if (!fresh) return;
+  const s = useStore.getState();
+  if (JSON.stringify(fresh) !== JSON.stringify(s.tasks)) s.set({ tasks: fresh });
+}

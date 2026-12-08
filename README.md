@@ -14,6 +14,7 @@ Hangar has no account and no server of its own. What leaves your PC is listed un
 - **Chats panel.** Every Claude Code session on the PC, background jobs included. Read them as a conversation, reply, attach files, open a live terminal, or start a new one. **Split view** (the button next to the board icon) shows two, three (1 & 2 or 2 & 1) or four panes: each side pane holds another chat, your notes, or a chat a Crew friend shares with you. Chats friends share with you are also listed at the top of the panel under **Shared with you** (marked with a two-people icon) and open like your own.
 - **Bell and notifications.** A chime and a Windows notification when Claude finishes or needs you, with "Open conversation" and "Read aloud" buttons.
 - **Appearance.** Settings > Appearance: six color palettes (including a light one and high contrast), five fonts, five text sizes, a Simple layout that hides the meters and extras, and Calm motion.
+- **Tasks.** What is left open after a piece of work, split into *Your turn* (waiting on you) and *Claude's queue* (a later session can do it). Claude chats that Hangar starts add tasks as they finish; *Work through tasks* hands Claude a whole list in one chat. See [Tasks](#tasks).
 - **Notes.** A notepad of sticky notes for ideas that aren't worth a task: each saves itself as you type, with ten colors, a priority (high sorts first and gets a red edge), a card size (small, medium, large, or wide), pin, project tag, search and filters. Deleting only moves a note to *Deleted notes*, where it can be restored. The phone page has the same notes.
 - **Phone remote.** A phone page for your chats, tools and meters, served by Hangar on your home Wi-Fi. With **Away from home** on, the same page works from anywhere, on Android or iPhone, with nothing to install: scan one QR code. Each phone pairs once. Off until you switch it on.
 - **Crew.** Work with friends who also run Hangar, anywhere: pair once with a security code you compare together, then share chosen Claude chats (they suggest messages, you approve them) and git repos (they propose changes, they go in once approved). Off until you switch it on. See [Crew](#crew).
@@ -114,6 +115,25 @@ Chats that Hangar starts (from the Chats page or the phone) use Claude Code's no
 **Settings > Claude chats > Start new chats in** picks the folder new chats start in (New chat, Phone access and the phone page), for example your projects folder. Empty means your home folder. You can still pick another folder for one chat.
 
 "Done" on a chat stops it and moves its transcript to `%USERPROFILE%\.claude\chat-archive` (nothing is deleted). Claude Code's own `--resume` list no longer shows archived chats.
+
+## Tasks
+
+The **Tasks** page keeps what is left open after a piece of work. Each task has a title, an optional project (a folder or a name), who it waits on (*me*: an approval, a test or a decision; *claude*: a follow-up a later session can do), a priority, one concrete next step, notes and a log. The tabs are *Your turn*, *Claude's queue*, *All open* and *Done*; the rail badge counts what is waiting on you. On a card, *Done* asks what was done, *Hand to Claude* flips who it waits on, and *Start a chat on this* opens a new chat about it (in the task's folder when that exists).
+
+**Work through tasks** (on *Claude's queue* and in the page header) starts one new chat that works through the tasks you tick, marks each one done, and hands anything that needs you back as your task. With *Use agents in parallel* on, Claude runs tasks that don't depend on each other in subagents, which is faster and uses more of your usage. The chat uses the permission mode from Settings > Claude chats, so an unattended run may stop and wait for an answer.
+
+With **Settings > Claude chats > Keep a task list** on (the default), chats Hangar starts get a short added instruction (`--append-system-prompt`) to check the open tasks for their folder at the start and to log what they leave open when they finish. Your own `CLAUDE.md` and Claude Code settings are not touched. Tasks are kept in `%APPDATA%\app.hangar.desktop\tasks.json` (with a `.bak` copy), and the command line works whether or not Hangar is running:
+
+```
+hangar.exe task add "<title>" [-p project] [-w me|claude] [-n "<next step>"] [-d "<notes>"] [-P high|normal|low]
+hangar.exe task done <id> -m "<what was done>"
+hangar.exe task note <id> "<text>"
+hangar.exe task update <id> [-t title] [-p project] [-w me|claude] [-n next] [-d notes] [-P priority] [--reopen]
+hangar.exe task drop <id> [-m "<why>"]
+hangar.exe task list [-p project] [-w me|claude] [--all] [--json]
+```
+
+Adding an open task with the same title and project as one already on the list adds a note to that task instead of a copy. `list -p <folder>` also shows tasks of a folder above it. In Command Prompt or PowerShell the output of the release build can show up after the next prompt; piping it (`hangar.exe task list | more`) waits for it.
 
 ## Optional setup
 

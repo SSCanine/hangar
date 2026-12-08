@@ -80,7 +80,7 @@ pub fn store() -> Result<&'static Notes, String> {
     STORE.get().ok_or_else(|| "Notes aren't ready yet.".to_string())
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
     iso_utc(ms)
 }

@@ -17,6 +17,7 @@ import { SystemView } from "./views/SystemView";
 import { ChatsView } from "./views/ChatsView";
 import { CrewView } from "./views/CrewView";
 import { NotesView } from "./views/NotesView";
+import { TasksView } from "./views/TasksView";
 import { crew } from "./lib/crew";
 import { InboxPanel } from "./components/InboxPanel";
 import { ConversationModal } from "./components/ConversationModal";
@@ -26,7 +27,7 @@ import { inTauri } from "./lib/api";
 import { getBrief, readInbox } from "./lib/brief";
 import { ToolHost } from "./views/ToolHost";
 import { api } from "./lib/api";
-import { refreshRegistry, refreshStatus } from "./lib/actions";
+import { refreshRegistry, refreshStatus, refreshTasks } from "./lib/actions";
 import { useStore } from "./lib/store";
 import { pushMachine } from "./lib/sysHistory";
 
@@ -188,6 +189,21 @@ function useCrewBadge() {
   }, []);
 }
 
+/** The task list, for the Tasks page and its rail badge. Claude chats add tasks from the command
+ * line, so re-read the file when Hangar comes back into focus and every 10 seconds. */
+function useTasks() {
+  useEffect(() => {
+    void refreshTasks();
+    const t = setInterval(() => !document.hidden && void refreshTasks(), 10_000);
+    const onFocus = () => void refreshTasks();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
+}
+
 function useShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -219,6 +235,7 @@ export default function App() {
   useLinks();
   useToolMessages();
   useCrewBadge();
+  useTasks();
   const view = useStore((s) => s.view);
   const dockOpen = useStore((s) => s.dockOpen);
   const railOpen = useStore((s) => s.railOpen);
@@ -247,6 +264,7 @@ export default function App() {
           {view.type === "chats" && <ChatsView />}
           {view.type === "crew" && <CrewView />}
           {view.type === "notes" && <NotesView />}
+          {view.type === "tasks" && <TasksView />}
           <ToolHost />
           {registry && view.type === "tool" && !registry.tools.some((t) => t.id === view.id) && (
             <div className="p-10 text-dim">That tool isn't in the tool list ({registryPath}).</div>

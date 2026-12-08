@@ -22,11 +22,73 @@ mod registry;
 mod remote;
 mod roles;
 mod system;
+mod tasks;
 mod toolproxy;
 mod uploads;
 mod tools;
 mod update;
 mod usage;
+
+/// `hangar.exe task ...`: the task list from a terminal or a Claude Code session. main() calls this
+/// before anything else, so a command never reaches the single-instance plugin or opens a window.
+/// Returns the exit code, or None when the arguments aren't a `task` command.
+pub fn cli(args: &[String]) -> Option<i32> {
+    if args.get(1).map(String::as_str) != Some("task") {
+        return None;
+    }
+    attach_console();
+    let store = tasks::Tasks::new(tasks::default_dir().join("tasks.json"));
+    let (out, code) = match tasks::parse(&args[2..]) {
+        Ok(cmd) => tasks::run(&store, cmd),
+        Err(e) => (format!("{e}\n\n{}", tasks::USAGE), 2),
+    };
+    use std::io::Write;
+    if code == 0 {
+        let mut o = std::io::stdout().lock();
+        let _ = writeln!(o, "{out}");
+        let _ = o.flush();
+    } else {
+        let mut e = std::io::stderr().lock();
+        let _ = writeln!(e, "{out}");
+        let _ = e.flush();
+    }
+    Some(code)
+}
+
+/// A release build is a Windows (GUI) program, so a terminal that runs it gives it no output
+/// handles. Then borrow the calling terminal's console. When output is piped or redirected (a
+/// Claude Code Bash call, `| more`), the handles are already there and are kept as they are.
+#[cfg(windows)]
+fn attach_console() {
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::System::Console::{AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    let bad = |h: HANDLE| h.is_null() || h == INVALID_HANDLE_VALUE;
+    // SAFETY: plain Win32 calls on this process's own standard handles.
+    unsafe {
+        let (out, err) = (GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE));
+        if !bad(out) && !bad(err) {
+            return;
+        }
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return;
+        }
+        let name: Vec<u16> = "CONOUT$\0".encode_utf16().collect();
+        let con = CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
+        if bad(con) {
+            return;
+        }
+        if bad(out) {
+            SetStdHandle(STD_OUTPUT_HANDLE, con);
+        }
+        if bad(err) {
+            SetStdHandle(STD_ERROR_HANDLE, con);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_console() {}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -47,6 +109,7 @@ pub fn run() {
             attach::install_drop_bridge(app.handle());
             let dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("hangar"));
             notes::init(dir.clone());
+            tasks::init(dir.clone());
             app.manage(crew_app::CrewState::new(dir.clone()));
             app.manage(remote::RemoteState::new(dir));
             remote::autostart(app.handle());
@@ -153,6 +216,15 @@ pub fn run() {
             notes::notes_add,
             notes::notes_update,
             notes::notes_delete,
+            tasks::tasks_list,
+            tasks::tasks_add,
+            tasks::tasks_update,
+            tasks::tasks_done,
+            tasks::tasks_note,
+            tasks::tasks_drop,
+            tasks::tasks_cli,
+            chats::chat_tasks_get,
+            chats::chat_tasks_set,
             crew_app::crew_status,
             crew_app::crew_enable,
             crew_app::crew_set_name,

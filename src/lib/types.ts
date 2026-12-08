@@ -146,6 +146,7 @@ export type View =
   | { type: "chats" }
   | { type: "crew" }
   | { type: "notes" }
+  | { type: "tasks" }
   | { type: "settings" };
 
 /** A note on the notepad (Notes page and phone page). The first line of `text` is its title. */
