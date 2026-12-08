@@ -9,6 +9,7 @@ import { open as pickFile } from "@tauri-apps/plugin-dialog";
 import { errText } from "../lib/api";
 import { crew, type TalkLine } from "../lib/crew";
 import { useStore } from "../lib/store";
+import { roomShown } from "../lib/roomWatch";
 import { ChatAttachments } from "./ChatAttachments";
 
 function RoomPicture({ share, peer, file }: { share: string; peer: string | null; file: string }) {
@@ -26,15 +27,22 @@ function RoomPicture({ share, peer, file }: { share: string; peer: string | null
   return <ChatAttachments files={[path]} />;
 }
 
+// Unsent text per room, so closing the room window (or switching chats) doesn't lose it.
+const drafts = new Map<string, string>();
+
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 /** `peer` = the friend who shares the chat (null when it is your own chat). `owner` names whose chat it is. */
-export function CrewRoom({ share, peer, owner, onToClaude, onClose }: { share: string; peer: string | null; owner: string; onToClaude?: (text: string) => void; onClose?: () => void }) {
+export function CrewRoom({ share, peer, owner, title, autoFocus, onToClaude, onClose }: { share: string; peer: string | null; owner: string; title?: string; autoFocus?: boolean; onToClaude?: (text: string) => void; onClose?: () => void }) {
+  const key = `${peer ?? "me"}/${share}`;
   const toast = useStore((s) => s.toast);
   const [lines, setLines] = useState<TalkLine[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [err, setErr] = useState("");
-  const [text, setText] = useState("");
+  const [text, setTextRaw] = useState(() => drafts.get(key) ?? "");
+  const setText = (t: string) => (setTextRaw(t), t ? drafts.set(key, t) : drafts.delete(key));
+  // While this room is on screen its messages count as seen: no toast or badge for them.
+  useEffect(() => roomShown(key), [key]);
   const [picture, setPicture] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const count = useRef(0);
@@ -99,7 +107,8 @@ export function CrewRoom({ share, peer, owner, onToClaude, onClose }: { share: s
     <div className="h-full flex flex-col min-h-0 bg-panel">
       <div className="flex items-center gap-2 px-4 h-11 border-b border-line shrink-0">
         <Users size={14} className="text-gold" />
-        <span className="font-medium text-[13.5px]">Room</span>
+        <span className="font-medium text-[13.5px] shrink-0">Room</span>
+        {title && <span className="text-[12.5px] text-moon truncate">{title}</span>}
         <span className="text-[11.5px] text-faint truncate">people only, Claude doesn't read it</span>
         <span className="flex-1" />
         {onClose && (
@@ -153,6 +162,7 @@ export function CrewRoom({ share, peer, owner, onToClaude, onClose }: { share: s
             <ImagePlus size={15} />
           </button>
           <textarea
+            autoFocus={autoFocus}
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {

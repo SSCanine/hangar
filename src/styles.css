@@ -49,6 +49,22 @@ textarea, input, .selectable { user-select: text; }
 .led.busy { background: var(--color-warn); animation: pulse 1.1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
 
+/* Crew room alerts: the toast slides in, counts down, then folds up toward the title-bar badge. */
+@keyframes room-in { from { opacity: 0; transform: translateX(28px) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes room-out { to { opacity: 0; transform: translate(36px, -30px) scale(.35); } }
+@keyframes room-timer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@keyframes room-pop { 0% { transform: scale(.4); opacity: 0; } 60% { transform: scale(1.12); opacity: 1; } 100% { transform: scale(1); } }
+@keyframes room-ring { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-gold) 55%, transparent); } 100% { box-shadow: 0 0 0 9px transparent; } }
+@keyframes room-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes room-rise { from { opacity: 0; transform: translateY(10px) scale(.97); } to { opacity: 1; transform: none; } }
+.room-toast { animation: room-in .38s cubic-bezier(.2, .9, .25, 1.15) both; }
+.room-toast.leaving { animation: room-out .32s cubic-bezier(.55, 0, .75, 0) both; pointer-events: none; }
+.room-timer { transform-origin: left; animation: room-timer linear both; }
+.room-toast:hover .room-timer { animation-play-state: paused; }
+.room-bell { animation: room-pop .45s cubic-bezier(.2, .9, .25, 1.3) both, room-ring 1.6s ease-out .45s infinite; }
+.room-backdrop { animation: room-fade .18s ease-out both; }
+.room-dialog { animation: room-rise .26s cubic-bezier(.2, .9, .25, 1.1) both; }
+
 /* Theme channel strip meter segments. */
 .seg { height: 10px; width: 4px; border-radius: 2px; background: color-mix(in srgb, var(--strip) 18%, transparent); }
 .seg.lit { background: var(--strip); box-shadow: 0 0 8px color-mix(in srgb, var(--strip) 60%, transparent); }

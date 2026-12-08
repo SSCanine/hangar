@@ -23,7 +23,7 @@ import { ChatBoard, ChatThumb, ProjectChip, STAGES, SectionHead, ago, folderName
 import { groupColor, menuSections, projectKeyOf, projectOf, type ChatProject, type ChatProjects, type ProjectRef } from "../lib/chatProjects";
 import { PixelFlame } from "../components/PixelFlame";
 import { CHAT_DRAG, LayoutButton, PaneGrip, SidePane, SplitGrid, sharedWithMe, useSplit, type Item, type Shared } from "../components/ChatSplit";
-import { CrewChatBody } from "./CrewView";
+import { CrewChatBody, ShareChatDialog } from "./CrewView";
 import { CrewRoom } from "../components/CrewRoom";
 import { crew, type CrewShare } from "../lib/crew";
 import { NotesView } from "./NotesView";
@@ -783,6 +783,14 @@ export function ChatsView() {
   const [crewSel, setCrewSel] = useState<Shared | null>(null);
   // Chats I share: they get a room too.
   const [myShares, setMyShares] = useState<CrewShare[]>([]);
+  // The chat being shared from its right-click menu (null = none).
+  const [shareFor, setShareFor] = useState<ChatSession | null>(null);
+  const shareOf = (c: ChatSession) => myShares.find((s) => s.chat && ((c.session_id && s.chat.session_id === c.session_id) || s.chat.id === c.id));
+  const reloadShares = () =>
+    crew
+      .shares()
+      .then((l) => setMyShares((l ?? []).filter((s) => s.kind === "chat" && s.chat)))
+      .catch(() => {});
   // The people-only room beside a shared chat (shown unless you hid it) and what it hands to Claude.
   const [roomOpen, setRoomOpen] = useState(() => localStorage.getItem("chats.roomHidden") !== "1");
   // `to` names the room it came from, so it never lands in a chat opened afterwards.
@@ -1142,7 +1150,7 @@ export function ChatsView() {
   const cur = sel ? byId.get(sel) : undefined;
   const curMode = cur ? (mode[cur.id] ?? "chat") : "chat";
   // The room beside the open chat: mine when I share it, or the friend's chat that is open.
-  const curShare = cur ? myShares.find((s) => s.chat && ((cur.session_id && s.chat.session_id === cur.session_id) || s.chat.id === cur.id)) : undefined;
+  const curShare = cur ? shareOf(cur) : undefined;
   const room = newOpen ? null : curShare ? { share: curShare.id, peer: null, owner: "You" } : !cur && crewSel ? { share: crewSel.share, peer: crewSel.peer, owner: crewSel.owner } : null;
   const roomKey = room ? `${room.peer ?? "me"}/${room.share}` : "";
   const injectHere = inject && inject.to === roomKey ? inject : undefined;
@@ -1235,6 +1243,9 @@ export function ChatsView() {
       { label: "Rename…", icon: PencilLine, onClick: () => startRename(c) },
       c.claude_name !== undefined && { label: "Use Claude's name", hint: c.claude_name || c.id, onClick: () => void setName(c, "") },
       { label: "Color", icon: Palette, hint: colorOf(chatColors, c)?.name, items: colorItems(c) },
+      shareOf(c)
+        ? { label: "Shared with Crew…", icon: Users, hint: shareOf(c)!.members.map((m) => m.name).join(", "), onClick: () => setShareFor(c) }
+        : { label: "Share with Crew…", icon: Users, onClick: () => setShareFor(c) },
       { label: "Project", icon: FolderKanban, hint: projectOf(projects, c)?.name, items: projectItems(c) },
       { label: "Picture", icon: ImageIcon, hint: ownThumb(thumbs, c) ? "this chat" : pictureOf(c) ? "project" : undefined, items: pictureItems(c) },
       {
@@ -1548,6 +1559,7 @@ export function ChatsView() {
       </>
         }
       />
+      {shareFor && <ShareChatDialog chat={shareFor} existing={shareOf(shareFor)} onClose={(changed) => (changed ? void reloadShares().then(() => setShareFor(null)) : setShareFor(null))} />}
     </div>
   );
 }

@@ -1093,3 +1093,88 @@ export function CrewView() {
     </div>
   );
 }
+
+/** Share an existing chat with Crew friends, from the chat's right-click menu: who sees it and
+ * whether they see the earlier messages. For a chat already shared: change who, or stop sharing. */
+export function ShareChatDialog({ chat, existing, onClose }: { chat: ChatSession; existing?: CrewShare; onClose: (changed: boolean) => void }) {
+  const { busy, run } = useRun();
+  const [peers, setPeers] = useState<CrewPeer[] | null>(null);
+  const [on, setOn] = useState<boolean | null>(null);
+  const [who, setWho] = useState<string[]>(() => existing?.members.map((m) => m.peer) ?? []);
+  const [history, setHistory] = useState(true);
+  const [title, setTitle] = useState(existing?.title || chat.name || "");
+  useEffect(() => {
+    void crew.status().then((s) => setOn(!!s?.enabled)).catch(() => setOn(false));
+    void crew.peers().then((p) => setPeers(p ?? [])).catch(() => setPeers([]));
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && (e.stopPropagation(), onClose(false));
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+
+  const share = () =>
+    void run("s", () => crew.shareChat({ id: chat.id, session_id: chat.session_id, cwd: chat.cwd, name: chat.name }, title.trim() || chat.name || chat.id, who, history), "Chat shared").then(
+      (id) => id !== undefined && onClose(true),
+    );
+  const update = () => existing && void run("u", async () => (await crew.setMembers(existing.id, who), true), "Sharing updated").then((ok) => ok && onClose(true));
+  const stop = () => existing && void run("x", async () => (await crew.unshare(existing.id), true), "Stopped sharing").then((ok) => ok && onClose(true));
+
+  return (
+    <div className="room-backdrop fixed inset-0 z-[60] bg-night/60 backdrop-blur-[2px] grid place-items-center p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose(false)}>
+      <div role="dialog" aria-modal="true" aria-label="Share with Crew" className="room-dialog w-full max-w-[440px] rounded-2xl border border-line bg-panel shadow-2xl p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <Users size={17} className="text-gold" />
+          <h2 className="text-[16px] font-semibold flex-1">{existing ? "Shared with Crew" : "Share with Crew"}</h2>
+          <button aria-label="Close" onClick={() => onClose(false)} className="w-7 h-7 grid place-items-center rounded-md text-dim hover:text-moon hover:bg-raise">
+            <X size={15} />
+          </button>
+        </div>
+        {on === false ? (
+          <p className="text-[13px] text-dim">Crew is off. Turn it on in the Crew page and pair with someone first.</p>
+        ) : peers === null ? (
+          <p className="text-[13px] text-faint">Loading…</p>
+        ) : (
+          <>
+            {!existing && (
+              <label className="block">
+                <span className="text-[12.5px] text-dim">Name they see</span>
+                <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={80} className="mt-1 w-full h-9 bg-night border border-line rounded-md px-2.5 text-[13.5px] focus:outline-none focus:border-gold" />
+              </label>
+            )}
+            <div>
+              <div className="text-[12.5px] text-dim mb-1.5">With</div>
+              <PeerPicker peers={peers} chosen={who} onChange={setWho} />
+            </div>
+            {!existing && (
+              <label className="flex items-center gap-2 text-[13px] text-dim cursor-pointer">
+                <input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} /> Let them see the earlier messages too
+              </label>
+            )}
+            <p className="text-[12px] text-faint">They read the chat live and suggest messages; you approve each one before Claude sees it. The chat also gets a people-only room.</p>
+            <div className="flex items-center gap-1.5">
+              {existing && (
+                <button className={clsx(ghost, "text-bad hover:text-bad")} disabled={!!busy} onClick={stop}>
+                  Stop sharing
+                </button>
+              )}
+              <span className="flex-1" />
+              <button className={ghost} onClick={() => onClose(false)}>
+                Cancel
+              </button>
+              {existing ? (
+                <button className={primary} disabled={!who.length || !!busy} onClick={update}>
+                  Save
+                </button>
+              ) : (
+                <button className={primary} disabled={!who.length || !!busy} onClick={share}>
+                  Share
+                </button>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

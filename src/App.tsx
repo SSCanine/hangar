@@ -6,6 +6,7 @@ import { ProcessPanel } from "./components/ProcessPanel";
 import { AssistantDock } from "./components/AssistantDock";
 import { ToolEditor } from "./components/ToolEditor";
 import { ConfirmDialog, Toasts } from "./components/Overlays";
+import { RoomAlerts } from "./components/RoomAlerts";
 import { ContextMenu } from "./components/ContextMenu";
 import { CloseSession } from "./components/CloseSession";
 import { HomeView } from "./views/HomeView";
@@ -262,6 +263,7 @@ export default function App() {
       <ConfirmDialog />
       <ContextMenu />
       <Toasts />
+      <RoomAlerts />
     </div>
   );
 }

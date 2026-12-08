@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { inTauri } from "../lib/api";
 import { useStore } from "../lib/store";
 import { ClaudeMeter } from "./ClaudeMeter";
+import { RoomBell } from "./RoomAlerts";
 
 const gb = (mb: number, digits = 1) => (mb / 1024).toFixed(digits);
 
@@ -151,6 +152,7 @@ export function TitleBar() {
       <SystemMeters />
       <SystemButton />
 
+      <RoomBell />
       <InboxBell />
 
       <button

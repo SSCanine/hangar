@@ -190,9 +190,44 @@ const mock: Record<string, unknown> = {
   ],
 };
 
+// Rooms in a plain browser (mock mode): keyed "<peer or me>/<share>". `__push` lets a test (or you,
+// from the console) play a friend writing in a room.
+const mockRooms: Record<string, TalkLine[]> = {};
+const roomKey = (a?: Record<string, unknown>) => `${(a?.peer as string | null) ?? "me"}/${a?.share as string}`;
+mock.crew_talk_read = (a?: Record<string, unknown>) => {
+  const lines = mockRooms[roomKey(a)] ?? [];
+  const start = Math.min(Number(a?.after ?? 0), lines.length);
+  return { total: lines.length, start, lines: lines.slice(start) };
+};
+mock.crew_talk_post = (a?: Record<string, unknown>) => {
+  const k = roomKey(a);
+  const id = Math.random().toString(16).slice(2, 10);
+  (mockRooms[k] ??= []).push({ id, name: "You", mine: true, text: String(a?.text ?? ""), at: Date.now(), picture: null });
+  return { id };
+};
+mock.__push = (key: string, name: string, text: string) =>
+  (mockRooms[key] ??= []).push({ id: Math.random().toString(16).slice(2, 10), name, mine: false, text, at: Date.now(), picture: null });
+mock.crew_share_chat = (a?: Record<string, unknown>) => {
+  const id = "s" + Math.random().toString(16).slice(2, 8);
+  const peers = (a?.peers as string[]) ?? [];
+  (mock.crew_shares as CrewShare[]).unshift({ id, kind: "chat", title: String(a?.title ?? ""), members: peers.map((p) => ({ peer: p, name: mockPeers.find((m) => m.id === p)?.name ?? p, auto: false })), chat: a?.chat as ChatRef, branch: null, rule: null, path: null, from: 0, created: Date.now(), waiting: 0 });
+  return id;
+};
+mock.crew_set_members = (a?: Record<string, unknown>) => {
+  const s = (mock.crew_shares as CrewShare[]).find((x) => x.id === a?.share);
+  if (s) s.members = ((a?.peers as string[]) ?? []).map((p) => ({ peer: p, name: mockPeers.find((m) => m.id === p)?.name ?? p, auto: false }));
+  return null;
+};
+mock.crew_unshare = (a?: Record<string, unknown>) => {
+  mock.crew_shares = (mock.crew_shares as CrewShare[]).filter((x) => x.id !== a?.share);
+  return null;
+};
+if (import.meta.env.DEV && typeof window !== "undefined") (window as unknown as { __crewMock: typeof mock }).__crewMock = mock;
+
 function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (inTauri) return invoke<T>(cmd, args);
-  return new Promise((r) => setTimeout(() => r((mock[cmd] ?? null) as T), 120));
+  const m = mock[cmd];
+  return new Promise((r) => setTimeout(() => r((typeof m === "function" ? m(args) : (m ?? null)) as T), 120));
 }
 
 export const crew = {
