@@ -70,7 +70,10 @@ export function CrewRoom({ share, peer, owner, onToClaude, onClose }: { share: s
     const t = setInterval(() => void tick(), 2500);
     return () => clearInterval(t);
   }, [tick]);
-  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [lines.length]);
+  // Braces matter: newer WebView2 returns a Promise from scrollIntoView, and React would call it as the cleanup.
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" });
+  }, [lines.length]);
 
   async function send() {
     if ((!text.trim() && !picture) || sending) return;

@@ -6,9 +6,12 @@ import { applyAppearance } from "./lib/appearance";
 // Before the first paint, so the chosen look never flashes.
 applyAppearance();
 import App from "./App";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </React.StrictMode>,
 );
