@@ -462,11 +462,9 @@ pub fn start_partner_chat(cwd: &str, name: &str, rules: &str, first: &str, send:
     if !std::path::Path::new(cwd).is_dir() {
         return Err("That folder doesn't exist. Pick another one.".into());
     }
-    let mut prompt = rules.to_string();
-    if track_tasks() {
-        prompt.push_str("\n\n");
-        prompt.push_str(&crate::tasks::chat_instruction(&crate::tasks::exe_path(), cwd));
-    }
+    // No task-list note here: its first step would stop the new chat on a permission prompt
+    // before it has even said hello, and the link is what this chat is for.
+    let prompt = rules.to_string();
     let mut c = claude_cmd();
     let allow = format!("Bash({send}:*)");
     c.current_dir(cwd).args(["--bg", "--permission-mode", "default", "--append-system-prompt", &prompt, "--allowedTools", &allow]);
