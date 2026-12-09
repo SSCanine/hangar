@@ -84,6 +84,7 @@ export function PartnerControls({
   const control = (action: "pause" | "resume" | "end") => {
     if (!link) return;
     setBusy(true);
+    actedOn.set(link.id, Date.now());
     void crew
       .partnerControl(link.id, action)
       .then(() => toast(action === "pause" ? "Paused: the Claudes can't message each other until someone resumes" : action === "resume" ? "Resumed" : "Link ended. Both chats are kept.", "ok"))
@@ -124,17 +125,19 @@ export function PartnerControls({
   return (
     <div className="flex items-center gap-0.5 shrink-0">
       <button
-        title={panelOpen ? "Hide the Claudes' messages" : "Show every message between the two Claudes"}
+        title={(paused ? "Paused: the Claudes can't message each other until someone writes or resumes. " : "") + (panelOpen ? "Hide the Claudes' messages" : "Show every message between the two Claudes")}
         aria-label="Claudes"
         aria-pressed={panelOpen}
+        data-state={link!.state}
         onClick={onPanel}
-        className={clsx(btn, panelOpen ? "text-gold" : "text-dim hover:text-moon")}
+        // In a full chat header the paused state is the red icon (Resume sits next to it), not a label.
+        className={clsx(btn, compact && paused ? "text-bad" : panelOpen ? "text-gold" : "text-dim hover:text-moon")}
       >
         <Bot size={13} />
         <span className={clsx(compact && "hidden")}>Claudes</span>
         <span
           title={paused ? "Paused" : `${link!.hops} of ${link!.cap} messages before the link pauses`}
-          className={clsx("text-[11px] tabular-nums px-1 rounded", paused ? "bg-bad/15 text-bad" : "text-faint")}
+          className={clsx("text-[11px] tabular-nums px-1 rounded", paused ? "bg-bad/15 text-bad" : "text-faint", compact && paused && "hidden")}
         >
           {paused ? "Paused" : `${link!.hops}/${link!.cap}`}
         </span>
@@ -344,6 +347,10 @@ export function PartnerJoinDialog({ room, title, onClose, onJoined }: { room: Pa
   );
 }
 
+/** Links this person just paused, resumed or ended: they already got a toast for it. */
+const actedOn = new Map<string, number>();
+const actedNow = (id: string) => Date.now() - (actedOn.get(id) ?? 0) < 20_000;
+
 /** Notices for links on any chat: a guest's Claude joined, the link paused or ended. */
 export function PartnerAlerts() {
   const toast = useStore((s) => s.toast);
@@ -358,7 +365,7 @@ export function PartnerAlerts() {
       for (const o of l.owned) {
         next.set(o.id, o.state);
         const was = prev.current?.get(o.id);
-        if (!prev.current) continue;
+        if (!prev.current || actedNow(o.id)) continue;
         if (was === undefined && o.state === "active") say.push(`${o.guest_name}'s Claude joined "${o.title}"`);
         else if (was && was !== o.state && o.state === "paused") say.push(`Claudes paused in "${o.title}": ${o.note || "waiting for a person"}`);
         else if (was && was !== o.state && o.state === "ended") say.push(`The link with ${o.guest_name}'s Claude ended`);
@@ -366,7 +373,7 @@ export function PartnerAlerts() {
       for (const j of l.joined) {
         next.set(j.link, j.state);
         const was = prev.current?.get(j.link);
-        if (!prev.current || was === undefined) continue;
+        if (!prev.current || was === undefined || actedNow(j.link)) continue;
         if (was !== j.state && j.state === "paused") say.push(`Claudes paused in "${j.title}": write to your Claude or press Resume`);
         else if (was !== j.state && j.state === "ended") say.push(`The link with ${j.owner_name}'s Claude ended`);
       }
