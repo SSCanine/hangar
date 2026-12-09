@@ -105,6 +105,8 @@ export interface CrewSuggestion {
   at: number;
   state: SuggestionState;
   note: string;
+  /** Written by the guest's Claude through a linked-Claude link. */
+  claude?: boolean;
 }
 
 export type ProposalState = "open" | "approved" | "merged" | "rejected" | "conflict" | "closed";
@@ -148,6 +150,57 @@ export interface RemoteShare {
   branch: string | null;
   rule: Rule | null;
   members: string[];
+}
+
+/** Linked Claudes: each person's own Claude, linked to a shared chat. */
+export type LinkState = "active" | "paused" | "ended";
+
+export interface PartnerSettings {
+  allowed: boolean;
+  cap: number;
+  min: number;
+  max: number;
+}
+
+export interface PartnerLink {
+  id: string;
+  state: LinkState;
+  note: string;
+  /** Messages between the Claudes since a person last wrote. */
+  hops: number;
+  cap: number;
+  owner_name: string;
+  guest_name: string;
+  /** I'm the guest (my Claude joined someone else's chat). */
+  mine: boolean;
+  /** Guest side: my partner chat has started. */
+  started?: boolean;
+}
+
+export interface PartnerLine {
+  seq: number;
+  kind: "claude" | "note";
+  side: "owner" | "guest" | "note";
+  name: string;
+  /** Written by my own Claude. */
+  mine: boolean;
+  text: string;
+  at: number;
+  /** The guest's Claude's messages: the owner's approval; the owner's Claude's: "delivered". */
+  state: SuggestionState | "delivered" | null;
+  note: string;
+}
+
+export interface PartnerPage {
+  link: PartnerLink | null;
+  total: number;
+  start: number;
+  lines: PartnerLine[];
+}
+
+export interface PartnerLinks {
+  owned: { id: string; share: string; title: string; guest: string; guest_name: string; state: LinkState; note: string; hops: number; cap: number; created: number }[];
+  joined: { link: string; peer: string; owner_name: string; share: string; title: string; state: LinkState; chat: ChatRef | null; created: number }[];
 }
 
 export interface RemoteChat {
@@ -222,6 +275,77 @@ mock.crew_unshare = (a?: Record<string, unknown>) => {
   mock.crew_shares = (mock.crew_shares as CrewShare[]).filter((x) => x.id !== a?.share);
   return null;
 };
+
+// Linked Claudes in a plain browser. `?partnerMock=` picks a starting point: none (no link yet),
+// active, waiting (a message waiting for approval), paused, ended, off (the owner hasn't turned it on).
+const partnerStart = typeof location !== "undefined" ? new URLSearchParams(location.search).get("partnerMock") : null;
+const mockPartner = {
+  allowed: partnerStart !== "off",
+  cap: 6,
+  state: (partnerStart && !["none", "off"].includes(partnerStart) ? (partnerStart === "waiting" ? "active" : partnerStart) : null) as string | null,
+  lines: [] as PartnerLine[],
+};
+const pline = (side: "owner" | "guest" | "note", text: string, state: PartnerLine["state"] = null): PartnerLine => ({
+  seq: mockPartner.lines.length + 1,
+  kind: side === "note" ? "note" : "claude",
+  side,
+  name: side === "owner" ? "Riley's Claude" : side === "guest" ? "Your Claude" : "",
+  mine: side === "guest",
+  text,
+  at: Date.now() - (8 - mockPartner.lines.length) * 6e4,
+  state,
+  note: state === "waiting" ? "Waiting for approval: this chat runs without Claude's permission prompts, so auto-accept is paused" : "",
+});
+function mockPartnerFill() {
+  if (!mockPartner.state || mockPartner.lines.length) return;
+  const add = (l: PartnerLine) => mockPartner.lines.push(l);
+  add(pline("note", "Your Claude joined this chat"));
+  add(pline("guest", "Hi! I'm in the study-planner repo. Which branch has the new schedule view?", "sent"));
+  add(pline("owner", "It's on feature/schedule. The calendar component is in src/views/Schedule.tsx.", "delivered"));
+  add(pline("guest", "Got it. I'll add the week view there and push a branch called week-view.", partnerStart === "waiting" ? "waiting" : "sent"));
+  if (mockPartner.state === "paused") {
+    add(pline("owner", "Sounds good. Tell me when it's pushed.", "delivered"));
+    add(pline("note", "Paused: the Claudes sent each other 6 messages with no one writing. Write to your Claude, or press Resume, to go on."));
+  }
+  if (mockPartner.state === "ended") add(pline("note", "Ended by Riley. Both chats are kept."));
+}
+mock.crew_partner_settings = () => ({ allowed: mockPartner.allowed, cap: mockPartner.cap, min: 2, max: 30 });
+mock.crew_partner_allow = (a?: Record<string, unknown>) => ((mockPartner.allowed = !!a?.on), null);
+mock.crew_partner_cap = (a?: Record<string, unknown>) => (mockPartner.cap = Number(a?.cap ?? 6));
+mock.crew_partner_read = (a?: Record<string, unknown>) => {
+  mockPartnerFill();
+  if (!mockPartner.state) return { link: null, total: 0, start: 0, lines: [] };
+  const hops = mockPartner.state === "paused" ? 6 : mockPartner.lines.filter((l) => l.kind === "claude").length;
+  const guest = a?.peer != null;
+  // My own chat: the same messages, seen from the owner's side.
+  const lines = mockPartner.lines.map((l) => (guest ? l : { ...l, mine: l.side === "owner", name: l.side === "owner" ? "Your Claude" : l.side === "guest" ? "Sam's Claude" : "" }));
+  const start = Math.min(Number(a?.after ?? 0), lines.length);
+  return {
+    link: { id: "0123456789abcdef", state: mockPartner.state, note: "", hops, cap: mockPartner.cap, owner_name: guest ? "Riley" : "You", guest_name: guest ? "You" : "Sam", mine: guest, started: true },
+    total: lines.length,
+    start,
+    lines: lines.slice(start),
+  };
+};
+// After joining, a mock chat stands in for the new partner chat.
+const mockJoined: PartnerLinks["joined"] = [];
+mock.crew_partner_join = () => {
+  mockPartner.state = "active";
+  mockPartner.lines = [pline("note", "Your Claude joined this chat")];
+  mockJoined.splice(0, 1, { link: "0123456789abcdef", peer: "a1", owner_name: "Riley", share: "r1", title: "Shader experiments", state: "active", chat: { id: "e5f6a7b8", session_id: "e5f6a7b8-0000-4000-8000-000000000002", cwd: "", name: "dashboard charts" }, created: Date.now() });
+  return { link: "0123456789abcdef", chat: "e5f6a7b8" };
+};
+mock.crew_partner_control = (a?: Record<string, unknown>) => {
+  const act = String(a?.action);
+  mockPartner.state = act === "pause" ? "paused" : act === "resume" ? "active" : "ended";
+  mockPartner.lines.push(pline("note", act === "pause" ? "Paused by You" : act === "resume" ? "Resumed by You" : "Ended by You. Both chats are kept."));
+  return null;
+};
+mock.crew_partner_links = () => ({ owned: [], joined: mockJoined });
+// With ?partnerMock, my shared chat is one of the mock chats, so the owner's side can be seen too.
+if (partnerStart) (mock.crew_shares as CrewShare[])[0].chat = { id: "a1b2c3d4", session_id: "a1b2c3d4-0000-4000-8000-000000000001", cwd: "", name: "notes app search" };
+mock.crew_partner_intro = () => "[Crew: link started] Crew link: this Claude chat is linked with Sam's Claude, for the shared chat \"Website redesign\".";
+(mock.crew_remote_shares as { partner?: boolean }).partner = mockPartner.allowed;
 if (import.meta.env.DEV && typeof window !== "undefined") (window as unknown as { __crewMock: typeof mock }).__crewMock = mock;
 
 function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -251,7 +375,7 @@ export const crew = {
   suggestions: () => call<CrewSuggestion[]>("crew_suggestions"),
   decide: (id: string, approve: boolean, text?: string) => call<void>("crew_decide", { id, approve, text: text ?? null }),
 
-  remoteShares: (peer: string) => call<{ owner: string; shares: RemoteShare[] }>("crew_remote_shares", { peer }),
+  remoteShares: (peer: string) => call<{ owner: string; shares: RemoteShare[]; partner?: boolean }>("crew_remote_shares", { peer }),
   remoteChat: (peer: string, share: string, after: number) => call<RemoteChat>("crew_remote_chat", { peer, share, after }),
   remoteSuggest: (peer: string, share: string, text: string) => call<{ id: string; state: SuggestionState; note?: string }>("crew_remote_suggest", { peer, share, text }),
 
@@ -259,6 +383,16 @@ export const crew = {
   talkRead: (share: string, peer: string | null, after: number) => call<TalkPage>("crew_talk_read", { share, peer, after }),
   talkPost: (share: string, peer: string | null, text: string, picture?: string) => call<{ id: string }>("crew_talk_post", { share, peer, text, picture: picture ?? null }),
   talkPicture: (share: string, peer: string | null, file: string) => call<string>("crew_talk_picture", { share, peer, file }),
+
+  // Linked Claudes. `peer` = the friend who shares the chat; null = my own chat.
+  partnerSettings: () => call<PartnerSettings | null>("crew_partner_settings"),
+  partnerAllow: (on: boolean) => call<void>("crew_partner_allow", { on }),
+  partnerCap: (cap: number) => call<number>("crew_partner_cap", { cap }),
+  partnerLinks: () => call<PartnerLinks>("crew_partner_links"),
+  partnerRead: (share: string, peer: string | null, after: number) => call<PartnerPage>("crew_partner_read", { share, peer, after }),
+  partnerJoin: (peer: string, share: string, cwd: string) => call<{ link: string; chat: string }>("crew_partner_join", { peer, share, cwd }),
+  partnerControl: (link: string, action: "pause" | "resume" | "end") => call<void>("crew_partner_control", { link, action }),
+  partnerIntro: (link: string) => call<string>("crew_partner_intro", { link }),
 
   shareRepo: (path: string, peers: string[], rule: Rule) => call<string>("crew_share_repo", { path, peers, ruleName: rule }),
   setRule: (share: string, rule: Rule) => call<void>("crew_set_rule", { share, ruleName: rule }),

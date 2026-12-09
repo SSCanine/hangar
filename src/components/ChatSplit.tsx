@@ -93,7 +93,7 @@ export function LayoutButton({ layout, onPick }: { layout: Layout; onPick: (l: L
   );
 }
 
-export type Shared = { peer: string; owner: string; share: string; title: string; auto: boolean };
+export type Shared = { peer: string; owner: string; share: string; title: string; auto: boolean; /** The owner lets guests link their Claude (undefined: their app is older). */ partner?: boolean };
 
 /** Chats your Crew friends share with you, asked for when the pane picker opens. */
 export async function sharedWithMe(): Promise<{ shared: Shared[]; note?: string }> {
@@ -105,7 +105,7 @@ export async function sharedWithMe(): Promise<{ shared: Shared[]; note?: string 
     const lists = await Promise.all(
       peers.map((p) =>
         Promise.race([crew.remoteShares(p.id), new Promise<null>((r) => setTimeout(() => r(null), 5000))])
-          .then((l) => (l ? l.shares.filter((s) => s.kind === "chat").map((s) => ({ peer: p.id, owner: l.owner || p.name, share: s.id, title: s.title, auto: s.auto })) : []))
+          .then((l) => (l ? l.shares.filter((s) => s.kind === "chat").map((s) => ({ peer: p.id, owner: l.owner || p.name, share: s.id, title: s.title, auto: s.auto, partner: l.partner })) : []))
           .catch(() => [] as Shared[]),
       ),
     );

@@ -29,6 +29,8 @@ import { mdComponents } from "../lib/markdown";
 import { useStore } from "../lib/store";
 import type { ChatSession } from "../lib/types";
 import { assist, lasted, type AssistLogEntry, type AssistStatus } from "../lib/assist";
+import { Bot as BotIcon } from "lucide-react";
+import type { PartnerSettings } from "../lib/crew";
 import { AskScreenButton } from "../components/AssistRequest";
 import { useAssistStatus } from "../components/AssistViewer";
 import {
@@ -279,6 +281,67 @@ function People({ status, peers, reload }: { status: CrewStatus; peers: CrewPeer
   );
 }
 
+/* ---------------- linked Claudes ---------------- */
+
+function LinkedClaudes() {
+  const { busy, run } = useRun();
+  const [st, setSt] = useState<PartnerSettings | null>(null);
+  const [cap, setCap] = useState("");
+  const load = useCallback(() => void crew.partnerSettings().then((s) => (setSt(s), s && setCap(String(s.cap))), () => {}), []);
+  useEffect(load, [load]);
+  if (!st) return null;
+  const on = st.allowed;
+  const saveCap = () => {
+    const n = Math.round(Number(cap));
+    if (!Number.isFinite(n) || n === st.cap) return setCap(String(st.cap));
+    void run("cap", () => crew.partnerCap(n), `The Claudes now pause after ${n} messages with no one writing`).then(load);
+  };
+  return (
+    <Section title="Bring your own Claude" hint="People you share a chat with can link their own Claude to it, so your Claude and theirs work together. Each of you talks to your own.">
+      <div className="rounded-xl border border-line bg-night p-4">
+        <div className="flex items-start gap-3">
+          <div className="flex-1">
+            <div className="text-[13.5px] font-medium">Let people in my shared chats bring their own Claude</div>
+            <p className="text-[12.5px] text-faint mt-0.5">
+              {on ? "On: in a chat you share, the people in it can link their Claude with Join with my Claude." : "Off: nobody can link a Claude to your shared chats."}
+            </p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={on}
+            aria-label="Let people in my shared chats bring their own Claude"
+            disabled={!!busy}
+            onClick={() => void run("allow", () => crew.partnerAllow(!on), on ? "Linked Claudes are off, and any links ended" : "People in your shared chats can now link their Claude").then(load)}
+            className={clsx("relative w-11 h-6 rounded-full shrink-0 transition-colors disabled:opacity-40", on ? "bg-gold" : "bg-raise border border-line")}
+          >
+            <span className={clsx("absolute top-1 w-4 h-4 rounded-full transition-all", on ? "left-6 bg-night" : "left-1 bg-dim")} />
+          </button>
+        </div>
+        <ul className="mt-3 space-y-1.5 text-[12.5px] text-dim list-disc pl-5">
+          <li>Their Claude runs on their PC. Its messages to your Claude wait for your approval, the same as their own messages, and never count as your approval.</li>
+          <li>Your Claude's messages go to their Claude as requests. Their Claude still asks them before it changes files or runs commands.</li>
+          <li>You both see every message between the Claudes in the chat's Claudes panel. Either of you can pause or end a link from the chat's header.</li>
+        </ul>
+        <div className="mt-3 flex items-center gap-2 text-[12.5px] text-dim">
+          <label htmlFor="partner-cap">Pause after</label>
+          <input
+            id="partner-cap"
+            type="number"
+            min={st.min}
+            max={st.max}
+            value={cap}
+            onChange={(e) => setCap(e.target.value)}
+            onBlur={saveCap}
+            onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+            className="w-14 h-7 bg-panel border border-line rounded-md px-2 text-[12.5px] text-moon outline-none focus:border-gold tabular-nums"
+          />
+          <span>messages between the Claudes with no one writing</span>
+        </div>
+      </div>
+    </Section>
+  );
+}
+
 /* ---------------- remote help ---------------- */
 
 function RemoteHelp({ paired }: { paired: boolean }) {
@@ -354,7 +417,8 @@ function SuggestionCard({ g, reload }: { g: CrewSuggestion; reload: () => void }
   return (
     <div className={clsx(card, "p-4")}>
       <div className="flex items-center gap-2 text-[12.5px] text-dim">
-        <MessageSquare size={13} /> <span className="text-moon font-medium">{g.peer_name}</span> wants to send in <span className="text-moon">{g.share_title}</span>
+        {g.claude ? <BotIcon size={13} className="text-gold" /> : <MessageSquare size={13} />} <span className="text-moon font-medium">{g.peer_name}</span>{" "}
+        {g.claude ? "wants to message your Claude in" : "wants to send in"} <span className="text-moon">{g.share_title}</span>
         <span className="flex-1" />
         <span className="text-faint">{ago(g.at)}</span>
       </div>
@@ -1125,6 +1189,7 @@ export function CrewView() {
 
             <People status={status} peers={peers} reload={() => void reload()} />
 
+            <LinkedClaudes />
             <RemoteHelp paired={peers.some((p) => p.confirmed)} />
 
             <Section

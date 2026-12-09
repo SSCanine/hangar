@@ -51,6 +51,8 @@ pub struct SuggestionView {
     pub at: i64,
     pub state: SuggestionState,
     pub note: String,
+    /// Written by the guest's Claude through a partner link, not by the guest.
+    pub claude: bool,
 }
 
 fn member<'a>(st: &'a State, share: &str, peer: &str) -> Result<(&'a Share, &'a Member)> {
@@ -151,6 +153,8 @@ impl Crew {
             st.suggestions.retain(|g| !(g.share == sid && g.state == SuggestionState::Waiting && !keep.contains(&g.peer)));
             Ok(())
         })?;
+        let keep = peers.to_vec();
+        self.end_links(|l| l.share == share && !keep.contains(&l.guest), "Ended: the chat isn't shared with them any more");
         self.inner.host.changed(Change::Shares);
         Ok(())
     }
@@ -177,6 +181,7 @@ impl Crew {
             st.suggestions.retain(|g| !(g.share == share && g.state == SuggestionState::Waiting));
             Ok(())
         })?;
+        self.end_links(|l| l.share == share, "Ended: the chat isn't shared any more");
         self.inner.host.changed(Change::Shares);
         Ok(())
     }
@@ -192,11 +197,12 @@ impl Crew {
                 share: g.share.clone(),
                 share_title: st.shares.iter().find(|s| s.id == g.share).map(|s| s.title.clone()).unwrap_or_default(),
                 peer: g.peer.clone(),
-                peer_name: Crew::name_of(&st, &g.peer, "You"),
+                peer_name: if g.link.is_empty() { Crew::name_of(&st, &g.peer, "You") } else { format!("{}'s Claude", Crew::name_of(&st, &g.peer, "Someone")) },
                 text: g.text.clone(),
                 at: g.at,
                 state: g.state.clone(),
                 note: g.note.clone(),
+                claude: !g.link.is_empty(),
             })
             .collect();
         v.sort_by(|a, b| (b.state == SuggestionState::Waiting).cmp(&(a.state == SuggestionState::Waiting)).then(b.at.cmp(&a.at)));
@@ -230,13 +236,25 @@ impl Crew {
 
     /// Sends a suggestion to its chat, labelled with who wrote it.
     async fn deliver(&self, id: &str) -> Result<()> {
-        let (chat, text, share) = {
+        let (chat, text, share, intro_for) = {
             let st = self.lock();
             let g = st.suggestions.iter().find(|g| g.id == id).ok_or_else(|| anyhow!("That message is gone"))?;
             let s = st.shares.iter().find(|s| s.id == g.share).ok_or_else(|| anyhow!("That chat isn't shared any more"))?;
             let chat = s.chat.clone().ok_or_else(|| anyhow!("Not a chat"))?;
             let who = Crew::name_of(&st, &g.peer, "You");
-            (chat, format!("[{who}, via Crew] {}", g.text), s.id.clone())
+            if g.link.is_empty() {
+                (chat, format!("[{who}, via Crew] {}", g.text), s.id.clone(), None)
+            } else {
+                // From the guest's Claude: framed so it never reads as a person, and the first one
+                // on a link carries the full explanation for the owner's Claude.
+                let mut text = crate::partner::framed(&who, &g.text, &self.inner.host.partner_command(), &g.link);
+                let first = st.links.iter().find(|l| l.id == g.link).is_some_and(|l| !l.intro_sent);
+                if first {
+                    text.push_str("\n\n");
+                    text.push_str(&self.partner_rules_owner(&st, &g.link, &who, &s.title));
+                }
+                (chat, text, s.id.clone(), first.then(|| g.link.clone()))
+            }
         };
         let host = self.inner.host.clone();
         let res = tokio::task::spawn_blocking(move || host.chat_send(&chat, &text)).await?;
@@ -246,6 +264,11 @@ impl Crew {
                 Ok(new_ref) => {
                     g.state = SuggestionState::Sent;
                     g.note.clear();
+                    if let Some(link) = &intro_for {
+                        if let Some(l) = st.links.iter_mut().find(|l| &l.id == link) {
+                            l.intro_sent = true;
+                        }
+                    }
                     if let Some(s) = st.shares.iter_mut().find(|s| s.id == share) {
                         s.chat = Some(new_ref.clone());
                     }
@@ -282,7 +305,7 @@ impl Crew {
                 }))
             })
             .collect();
-        json!({"ok": true, "owner": st.name, "shares": list})
+        json!({"ok": true, "owner": st.name, "shares": list, "partner": st.partner_allowed})
     }
 
     pub(crate) async fn serve_chat_read(&self, peer: &str, share: &str, after: usize) -> Result<Value> {
@@ -321,6 +344,13 @@ impl Crew {
     }
 
     pub(crate) async fn serve_suggest(&self, peer: &str, share: &str, text: &str) -> Result<Value> {
+        self.suggest_from(peer, share, text, "").await
+    }
+
+    /// A message for a shared chat from a guest (`link` empty) or from the guest's Claude through
+    /// a partner link. Both take the same way in: approval, auto-accept and the permission-prompt
+    /// rule are the same for either.
+    pub(crate) async fn suggest_from(&self, peer: &str, share: &str, text: &str, link: &str) -> Result<Value> {
         let text = text.trim();
         if text.is_empty() {
             bail!("Nothing to send");
@@ -358,6 +388,7 @@ impl Crew {
             at: now_ms(),
             state: SuggestionState::Waiting,
             note,
+            link: link.to_string(),
         };
         self.update(|st| {
             st.suggestions.push(g);

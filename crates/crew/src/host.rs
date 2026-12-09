@@ -33,6 +33,8 @@ pub enum Change {
     Proposals,
     /// Remote help: a question, a session starting, changing or ending.
     Assist,
+    /// Partner Claudes: a link starting, a message between the Claudes, a pause or an end.
+    Partner,
 }
 
 pub trait Host: Send + Sync + 'static {
@@ -50,6 +52,11 @@ pub trait Host: Send + Sync + 'static {
     /// the fields). Called off the async runtime. Default: none to share.
     fn usage(&self) -> Option<serde_json::Value> {
         None
+    }
+    /// The command a Claude chat on this machine runs to message its partner Claude, without
+    /// the link and the text: the app's own program and `crew say`, quoted for any shell.
+    fn partner_command(&self) -> String {
+        "crew say".into()
     }
     /// The desktop remote help shares (screens, capture, input). Default: this computer's own,
     /// where supported. Tests give a fake.

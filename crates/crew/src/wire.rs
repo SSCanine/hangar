@@ -57,6 +57,43 @@ pub enum Request {
     AssistScreen { id: String, screen: usize },
     /// Remote help: stop now (either side).
     AssistStop { id: String },
+    /// Partner Claudes: link my own Claude to a chat you share with me. `v` is
+    /// [`PARTNER_V`]. Older apps answer with an error.
+    PartnerJoin { share: String, v: u32 },
+    /// Partner Claudes: a message from my Claude to yours (guest to owner). `humans` counts the
+    /// messages people wrote in my chat, so a person stepping in resets the message count.
+    PartnerSay { msg: PartnerMsg, humans: usize },
+    /// Partner Claudes: a message from my Claude to yours (owner to guest). The reply carries
+    /// the guest's `humans`.
+    PartnerDeliver { msg: PartnerMsg },
+    /// Partner Claudes: every message between the two Claudes on a chat you share with me, from `after`.
+    PartnerRead { share: String, after: usize },
+    /// Partner Claudes: pause, resume or end a link (either side).
+    PartnerControl { link: String, action: PartnerAction },
+}
+
+/// The partner Claude messages' version. Bump it for a change an older app cannot follow.
+pub const PARTNER_V: u32 = 1;
+
+/// One message between two linked Claudes.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct PartnerMsg {
+    pub link: String,
+    /// Whose Claude wrote it, as the sender names its person (display only).
+    pub from_person: String,
+    /// The sender's own count, so a message sent twice is taken once.
+    pub seq: u64,
+    pub text: String,
+    /// When it was written (ms).
+    pub ts: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PartnerAction {
+    Pause,
+    Resume,
+    End,
 }
 
 /// Writes one frame and closes the sending side.

@@ -159,7 +159,7 @@ fn conversation(folder: &Path, session_id: &str) -> Option<String> {
             p.is_file() && p.extension().is_some_and(|x| x == "jsonl") && p.file_name().is_some_and(|n| n != USAGE_FILE)
         })?;
     }
-    std::fs::read_to_string(&main).ok().map(|t| condense(&sessions::parse_transcript(&t).0)).filter(|t| !t.trim().is_empty())
+    std::fs::read_to_string(&main).ok().map(|t| condense(&sessions::parse_transcript_with(&t, false).0)).filter(|t| !t.trim().is_empty())
 }
 
 const NOTE_PROMPT: &str = "Below is a finished conversation between the user and Claude (Claude Code). Its full text is about to be \
