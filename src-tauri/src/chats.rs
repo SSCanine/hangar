@@ -453,6 +453,45 @@ pub async fn chats_new(cwd: String, name: String, prompt: String) -> Result<Stri
     .map_err(|e| e.to_string())?
 }
 
+/// Starts the chat for a Crew partner link in `cwd` and returns (job id, session id). It always
+/// runs with Claude's normal permission prompts, whatever Settings > Claude chats says, because the
+/// other person's Claude can write to it. `rules` explains the link (appended to the system prompt)
+/// and `first` is its first message.
+/// `send` is the command it messages the other Claude with: only that command runs without asking.
+pub fn start_partner_chat(cwd: &str, name: &str, rules: &str, first: &str, send: &str) -> Result<(String, String), String> {
+    if !std::path::Path::new(cwd).is_dir() {
+        return Err("That folder doesn't exist. Pick another one.".into());
+    }
+    let mut prompt = rules.to_string();
+    if track_tasks() {
+        prompt.push_str("\n\n");
+        prompt.push_str(&crate::tasks::chat_instruction(&crate::tasks::exe_path(), cwd));
+    }
+    let mut c = claude_cmd();
+    let allow = format!("Bash({send}:*)");
+    c.current_dir(cwd).args(["--bg", "--permission-mode", "default", "--append-system-prompt", &prompt, "--allowedTools", &allow]);
+    if !name.trim().is_empty() {
+        c.args(["-n", name.trim()]);
+    }
+    let out = c.arg(first).output().map_err(|e| format!("Couldn't run claude ({e}). Hangar needs Claude Code installed with its native installer, so claude.exe is on PATH."))?;
+    let printed = String::from_utf8_lossy(&out.stdout).to_string();
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect());
+    }
+    let id = bg_id(&printed).ok_or("Started, but couldn't read the new chat's id")?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let found = agents_json(false)?.into_iter().find(|a| a["id"].as_str() == Some(id.as_str()));
+        if let Some(sid) = found.and_then(|a| a["sessionId"].as_str().map(String::from)) {
+            return Ok((id, sid));
+        }
+        if Instant::now() > deadline {
+            return Err("Started, but the new chat didn't show up in the list".into());
+        }
+        std::thread::sleep(Duration::from_millis(800));
+    }
+}
+
 /// The model a new chat started in a folder will use, and where that is set.
 #[derive(Serialize, Debug, PartialEq)]
 pub struct DefaultModel {

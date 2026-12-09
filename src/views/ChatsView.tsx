@@ -26,6 +26,7 @@ import { PixelFlame } from "../components/PixelFlame";
 import { CHAT_DRAG, LayoutButton, PaneGrip, SidePane, SplitGrid, sharedWithMe, useSplit, type Item, type Shared } from "../components/ChatSplit";
 import { CrewChatBody, ShareChatDialog } from "./CrewView";
 import { CrewRoom } from "../components/CrewRoom";
+import { PartnerControls, PartnerJoinDialog, PartnerPanel, usePartner, type PartnerRoom } from "../components/CrewPartner";
 import { crew, type CrewShare } from "../lib/crew";
 import { NotesView } from "./NotesView";
 import { NO_THUMBS, ownThumb, projectThumb, type ChatThumbs } from "../lib/chatThumbs";
@@ -804,6 +805,29 @@ export function ChatsView() {
       // Not remembered this time.
     }
   }
+  // The side panel shows the people's room or the linked Claudes' messages.
+  const [sideTab, setSideTabRaw] = useState<"room" | "claudes">(() => (localStorage.getItem("chats.sideTab") === "claudes" ? "claudes" : "room"));
+  function showSide(tab: "room" | "claudes", keepOpen = false) {
+    if (!keepOpen && roomOpen && sideTab === tab) return showRoom(false);
+    setSideTabRaw(tab);
+    showRoom(true);
+    try {
+      localStorage.setItem("chats.sideTab", tab);
+    } catch {
+      // Not remembered this time.
+    }
+  }
+  // Linked Claudes: my own chats that are linked to a friend's shared chat, and the Allow dialog.
+  const [joinedLinks, setJoinedLinks] = useState<{ chat: string; session: string; share: string; peer: string; owner: string }[]>([]);
+  const reloadLinks = () =>
+    crew
+      .partnerLinks()
+      .then((l) => {
+        const next = (l?.joined ?? []).filter((j) => j.chat).map((j) => ({ chat: j.chat!.id, session: j.chat!.session_id, share: j.share, peer: j.peer, owner: j.owner_name }));
+        setJoinedLinks((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
+      })
+      .catch(() => {});
+  const [joinFor, setJoinFor] = useState<{ room: PartnerRoom; title: string } | null>(null);
   useEffect(() => {
     let alive = true;
     const look = () =>
@@ -819,7 +843,8 @@ export function ChatsView() {
           .catch(() => alive && setMyShares([]));
       });
     look();
-    const t = setInterval(look, 20000);
+    void reloadLinks();
+    const t = setInterval(() => (look(), void reloadLinks()), 20000);
     return () => {
       alive = false;
       clearInterval(t);
@@ -1153,19 +1178,45 @@ export function ChatsView() {
   const curMode = cur ? (mode[cur.id] ?? "chat") : "chat";
   // The room beside the open chat: mine when I share it, or the friend's chat that is open.
   const curShare = cur ? shareOf(cur) : undefined;
-  const room = newOpen ? null : curShare ? { share: curShare.id, peer: null, owner: "You" } : !cur && crewSel ? { share: crewSel.share, peer: crewSel.peer, owner: crewSel.owner } : null;
+  // My own chat linked to a friend's shared chat shows that chat's room and Claudes beside it.
+  const curJoined = cur ? joinedLinks.find((j) => j.chat === cur.id || (!!cur.session_id && j.session === cur.session_id)) : undefined;
+  const room: PartnerRoom | null = newOpen
+    ? null
+    : curShare
+      ? { share: curShare.id, peer: null, owner: "You" }
+      : curJoined
+        ? { share: curJoined.share, peer: curJoined.peer, owner: curJoined.owner }
+        : !cur && crewSel
+          ? { share: crewSel.share, peer: crewSel.peer, owner: crewSel.owner }
+          : null;
+  const partner = usePartner(room);
+  const roomTab = roomOpen && sideTab === "room";
+  const claudesTab = roomOpen && sideTab === "claudes" && !!partner.page?.link;
   const roomKey = room ? `${room.peer ?? "me"}/${room.share}` : "";
   const injectHere = inject && inject.to === roomKey ? inject : undefined;
   // Leaving the room drops anything handed over and not used, so coming back doesn't paste it twice.
   useEffect(() => {
     setInject((i) => (i && i.to !== roomKey ? undefined : i));
   }, [roomKey]);
+  const sideOpen = roomTab || claudesTab;
+  const partnerControls = room && (
+    <PartnerControls
+      room={room}
+      page={partner.page}
+      partnerOn={curJoined ? true : crewSel?.partner}
+      panelOpen={claudesTab}
+      // A chat's own header is full of buttons: there the Claudes control is an icon and its count.
+      compact={split.layout !== 1 || !!cur}
+      onPanel={() => showSide("claudes")}
+      onJoin={() => crewSel && setJoinFor({ room, title: crewSel.title })}
+    />
+  );
   const roomButton = room && (
     <button
-      title={roomOpen ? "Hide the room (people only)" : "Show the room: talk with the people in this chat without Claude reading it"}
-      aria-pressed={roomOpen}
-      onClick={() => showRoom(!roomOpen)}
-      className={clsx("h-7 px-2 rounded-md flex items-center gap-1.5 text-[12.5px] hover:bg-raise", roomOpen ? "text-gold" : "text-dim hover:text-moon")}
+      title={roomTab ? "Hide the room (people only)" : "Show the room: talk with the people in this chat without Claude reading it"}
+      aria-pressed={roomTab}
+      onClick={() => showSide("room")}
+      className={clsx("h-7 px-2 rounded-md flex items-center gap-1.5 text-[12.5px] hover:bg-raise", roomTab ? "text-gold" : "text-dim hover:text-moon")}
     >
       <Users size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Room</span>
     </button>
@@ -1490,6 +1541,7 @@ export function ChatsView() {
             )}
             <span className={clsx("text-[12px] text-faint font-mono truncate", split.layout !== 1 && "hidden")}>{cur.cwd}</span>
             <span className="flex-1" />
+            {partnerControls}
             {roomButton}
             <button
               title={colorOf(chatColors, cur) ? `Color: ${colorOf(chatColors, cur)!.name}. Click to change it.` : "Give this chat a color"}
@@ -1573,6 +1625,7 @@ export function ChatsView() {
                 <span className="font-medium truncate">{crewSel.title}</span>
                 <span className="text-[12px] text-faint truncate">{crewSel.owner}'s chat, shared through Crew</span>
                 <span className="flex-1" />
+                {partnerControls}
                 {roomButton}
               </div>
               <CrewChatBody key={`${crewSel.peer}/${crewSel.share}`} peer={crewSel.peer} share={{ id: crewSel.share }} owner={crewSel.owner} inject={injectHere} />
@@ -1590,22 +1643,46 @@ export function ChatsView() {
             />
           )}
         </div>
-        {room && roomOpen && (
+        {room && sideOpen && (
           <div className="w-[340px] shrink-0 border-l border-line min-h-0">
-            <CrewRoom
-              key={roomKey}
-              share={room.share}
-              peer={room.peer}
-              owner={room.owner}
-              onToClaude={(text) => setInject({ text, n: Date.now(), to: roomKey })}
-              onClose={() => showRoom(false)}
-            />
+            {claudesTab ? (
+              <PartnerPanel
+                key={roomKey}
+                room={room}
+                page={partner.page}
+                err={partner.err}
+                onToClaude={curShare ? (text) => setInject({ text, n: Date.now(), to: roomKey }) : undefined}
+                onClose={() => showRoom(false)}
+              />
+            ) : (
+              <CrewRoom
+                key={roomKey}
+                share={room.share}
+                peer={room.peer}
+                owner={room.owner}
+                onToClaude={(text) => setInject({ text, n: Date.now(), to: roomKey })}
+                onClose={() => showRoom(false)}
+              />
+            )}
           </div>
         )}
         </div>
       </>
         }
       />
+      {joinFor && (
+        <PartnerJoinDialog
+          room={joinFor.room}
+          title={joinFor.title}
+          onClose={() => setJoinFor(null)}
+          onJoined={(chat) => {
+            setJoinFor(null);
+            void reloadLinks()
+              .then(() => refresh())
+              .then(() => (select(chat), showSide("claudes", true)));
+          }}
+        />
+      )}
       {shareFor && <ShareChatDialog chat={shareFor} existing={shareOf(shareFor)} onClose={(changed) => (changed ? void reloadShares().then(() => setShareFor(null)) : setShareFor(null))} />}
     </div>
   );

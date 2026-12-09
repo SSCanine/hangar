@@ -26,6 +26,19 @@ pub struct State {
     /// "Let paired people ask to see my screen" (remote help). Off until switched on.
     #[serde(default)]
     pub assist_allowed: bool,
+    /// "Let people in my shared chats bring their own Claude". Off until turned on.
+    #[serde(default)]
+    pub partner_allowed: bool,
+    /// Messages the two Claudes may send each other with no person writing before the link
+    /// pauses. 0 = the default.
+    #[serde(default)]
+    pub partner_cap: u32,
+    /// Partner Claude links on chats this machine shares (this machine is the owner).
+    #[serde(default)]
+    pub links: Vec<Link>,
+    /// Partner Claude links this machine joined, on chats someone else shares.
+    #[serde(default)]
+    pub joined: Vec<Joined>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -125,6 +138,9 @@ pub struct Suggestion {
     /// Why it is waiting or failed, in words.
     #[serde(default)]
     pub note: String,
+    /// Set when the guest's Claude wrote it, through this partner link (not the guest).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub link: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -168,6 +184,63 @@ pub struct RepoClone {
     pub title: String,
     pub path: String,
     pub branch: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkState {
+    Active,
+    Paused,
+    Ended,
+}
+
+/// A guest's own Claude linked to a chat this machine shares. Kept by the chat's owner, who
+/// counts the messages between the two Claudes.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Link {
+    pub id: String,
+    pub share: String,
+    /// The guest whose Claude it is.
+    pub guest: String,
+    pub state: LinkState,
+    /// Why it is paused or ended.
+    #[serde(default)]
+    pub note: String,
+    /// Messages between the Claudes since a person last wrote in either chat.
+    #[serde(default)]
+    pub hops: u32,
+    /// Messages people wrote in each chat, when last counted.
+    #[serde(default)]
+    pub owner_humans: usize,
+    #[serde(default)]
+    pub guest_humans: usize,
+    /// The guest's last message number, so a resent message is taken once.
+    #[serde(default)]
+    pub guest_seq: u64,
+    /// The owner's chat has had the full explanation of the link.
+    #[serde(default)]
+    pub intro_sent: bool,
+    pub created: i64,
+}
+
+/// A link this machine joined: my own Claude chat, linked to a chat `peer` shares with me.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Joined {
+    pub link: String,
+    pub peer: String,
+    pub share: String,
+    pub title: String,
+    /// My chat for the link, once it has started.
+    #[serde(default)]
+    pub chat: Option<ChatRef>,
+    /// The owner keeps the real state; this is the last one heard.
+    pub state: LinkState,
+    #[serde(default)]
+    pub seq: u64,
+    /// The owner's message cap when I joined, for my Claude's instructions.
+    #[serde(default)]
+    pub cap: u32,
+    pub created: i64,
 }
 
 pub fn file(dir: &Path) -> PathBuf {

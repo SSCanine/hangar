@@ -634,3 +634,178 @@ async fn remote_help_on_a_secure_screen_sends_no_picture() {
     until("not secure", || b.crew.assist_status().helping.is_some_and(|h| !h.secure)).await;
     a.crew.assist_stop(&id);
 }
+
+// ---------------------------------------------------------------- partner Claudes
+
+/// Ana shares a chat with Ben and lets guests bring their Claude; Ben joins and his partner chat starts.
+async fn linked(a: &Side, b: &Side, aid: &str, bid: &str) -> (String, String) {
+    let chat = ChatRef { id: "c1".into(), session_id: "s1".into(), cwd: "C:/x".into(), name: "Build".into() };
+    let share = a.crew.share_chat(chat, "Build", &[bid.to_string()], true).await.unwrap();
+    a.crew.set_partner_allowed(true).unwrap();
+    let v = b.crew.partner_join(aid, &share).await.unwrap();
+    let link = v["link"].as_str().unwrap().to_string();
+    b.crew.partner_attach(&link, ChatRef { id: "p1".into(), session_id: "ps1".into(), cwd: "C:/y".into(), name: "Partner".into() }).unwrap();
+    (share, link)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn partner_claudes_are_off_until_the_owner_turns_them_on() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let c = side("Cat").await;
+    let (aid, bid) = pair(&a, &b).await;
+    let (_, cid) = pair(&a, &c).await;
+    let share = a.crew.share_chat(ChatRef { id: "c1".into(), ..Default::default() }, "Build", std::slice::from_ref(&bid), true).await.unwrap();
+    let err = b.crew.partner_join(&aid, &share).await.unwrap_err().to_string();
+    assert!(err.contains("hasn't turned on"), "{err}");
+    assert_eq!(b.crew.remote_shares(&aid).await.unwrap()["partner"], false);
+    a.crew.set_partner_allowed(true).unwrap();
+    assert_eq!(b.crew.remote_shares(&aid).await.unwrap()["partner"], true);
+    // Only people the chat is shared with.
+    let err = c.crew.partner_join(&aid, &share).await.unwrap_err().to_string();
+    assert!(err.contains("isn't shared with you"), "{err}");
+    let v = b.crew.partner_join(&aid, &share).await.unwrap();
+    assert_eq!(v["owner"], "Ana");
+    // One linked Claude per chat at a time.
+    a.crew.set_members(&share, &[bid.clone(), cid.clone()]).unwrap();
+    let err = c.crew.partner_join(&aid, &share).await.unwrap_err().to_string();
+    assert!(err.contains("already linked"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_partner_claude_message_waits_for_the_owner_exactly_like_a_guest_message() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let (aid, bid) = pair(&a, &b).await;
+    // Ana's chat runs without permission prompts (as every chat in some apps does).
+    *a.host.prompts_off.lock().unwrap() = true;
+    let (share, link) = linked(&a, &b, &aid, &bid).await;
+    // Even set to auto-accept, nothing goes straight in.
+    a.crew.set_auto(&share, &bid, true).unwrap();
+
+    let out = b.crew.partner_say(&link, "Which branch should I work on?").await.unwrap();
+    assert!(out.contains("waits for Ana to approve"), "{out}");
+    assert!(a.host.sent.lock().unwrap().is_empty(), "nothing reaches Ana's Claude before she approves");
+    let g = a.crew.suggestions().into_iter().find(|g| g.state == SuggestionState::Waiting).unwrap();
+    assert!(g.claude);
+    assert_eq!(g.peer_name, "Ben's Claude");
+    a.crew.decide(&g.id, true, None).await.unwrap();
+    let first = a.host.sent.lock().unwrap()[0].clone();
+    assert!(first.starts_with("[Crew: from Ben's Claude] Which branch should I work on?"), "{first}");
+    assert!(first.contains("not your person's approval"));
+    // The first one explains the link to Ana's Claude, with the command to answer.
+    assert!(first.contains("Crew link:") && first.contains(&format!("--link {link}")), "{first}");
+
+    // Ana's Claude answers; it lands in Ben's partner chat, framed.
+    let out = a.crew.partner_say(&link, "Use main.").await.unwrap();
+    assert!(out.contains("Sent to Ben's Claude"), "{out}");
+    let got = b.host.sent.lock().unwrap().last().unwrap().clone();
+    assert!(got.starts_with("[Crew: from Ana's Claude] Use main."), "{got}");
+
+    // A second message carries no second explanation.
+    b.crew.partner_say(&link, "Thanks").await.unwrap();
+    let g = a.crew.suggestions().into_iter().find(|g| g.state == SuggestionState::Waiting).unwrap();
+    a.crew.decide(&g.id, true, None).await.unwrap();
+    assert!(!a.host.sent.lock().unwrap()[1].contains("Crew link:"));
+
+    // Both people see every message between the Claudes, with the approval state.
+    let mine = a.crew.partner_read(&share, 0).unwrap();
+    let theirs = b.crew.remote_partner_read(&aid, &share, 0).await.unwrap();
+    let claude_lines = |v: &serde_json::Value| v["lines"].as_array().unwrap().iter().filter(|l| l["kind"] == "claude").count();
+    assert_eq!(claude_lines(&mine), 3);
+    assert_eq!(claude_lines(&theirs), 3);
+    assert_eq!(theirs["link"]["id"], link.as_str());
+    let first_line = theirs["lines"].as_array().unwrap().iter().find(|l| l["kind"] == "claude").unwrap();
+    assert_eq!(first_line["mine"], true);
+    assert_eq!(first_line["state"], "sent");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_link_pauses_after_the_cap_until_a_person_writes_or_resumes() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let (aid, bid) = pair(&a, &b).await;
+    let (share, link) = linked(&a, &b, &aid, &bid).await;
+    a.crew.set_partner_cap(3).unwrap();
+    a.crew.set_auto(&share, &bid, true).unwrap();
+
+    b.crew.partner_say(&link, "one").await.unwrap();
+    a.crew.partner_say(&link, "two").await.unwrap();
+    let out = b.crew.partner_say(&link, "three").await.unwrap();
+    assert!(out.contains("paused"), "{out}");
+    let err = a.crew.partner_say(&link, "four").await.unwrap_err().to_string();
+    assert!(err.contains("paused"), "{err}");
+    let err = b.crew.partner_say(&link, "four").await.unwrap_err().to_string();
+    assert!(err.contains("paused"), "{err}");
+    let v = b.crew.remote_partner_read(&aid, &share, 0).await.unwrap();
+    assert_eq!(v["link"]["state"], "paused");
+    assert!(v["lines"].as_array().unwrap().iter().any(|l| l["kind"] == "note" && l["text"].as_str().unwrap().contains("Paused")));
+
+    // Ana writes to her own Claude: the count starts again.
+    a.host.lines.lock().unwrap().push(line("user", "ok, keep going"));
+    a.crew.partner_say(&link, "four").await.unwrap();
+    b.crew.partner_say(&link, "five").await.unwrap();
+    assert!(a.crew.partner_say(&link, "six").await.unwrap().contains("paused"));
+
+    // Ben presses Resume.
+    b.crew.partner_control(&link, PartnerAction::Resume).await.unwrap();
+    b.crew.partner_say(&link, "seven").await.unwrap();
+    assert_eq!(a.crew.partner_read(&share, 0).unwrap()["link"]["state"], "active");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_chat_without_permission_prompts_refuses_the_other_claude() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let (aid, bid) = pair(&a, &b).await;
+    let (_share, link) = linked(&a, &b, &aid, &bid).await;
+    *b.host.prompts_off.lock().unwrap() = true;
+    let err = a.crew.partner_say(&link, "delete the old files").await.unwrap_err().to_string();
+    assert!(err.contains("permission prompts"), "{err}");
+    assert!(b.host.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn either_person_ends_the_link_and_unsharing_ends_it_too() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let (aid, bid) = pair(&a, &b).await;
+    let (share, link) = linked(&a, &b, &aid, &bid).await;
+    b.crew.partner_control(&link, PartnerAction::End).await.unwrap();
+    assert!(a.crew.partner_say(&link, "hi").await.unwrap_err().to_string().contains("ended"));
+    assert!(b.crew.partner_say(&link, "hi").await.unwrap_err().to_string().contains("ended"));
+    // Chats are kept: nothing was sent or removed.
+    assert!(a.host.sent.lock().unwrap().is_empty());
+
+    // Join again: a new link the owner can end, and unsharing ends it as well.
+    let v = b.crew.partner_join(&aid, &share).await.unwrap();
+    let link2 = v["link"].as_str().unwrap().to_string();
+    assert_ne!(link, link2);
+    b.crew.partner_attach(&link2, ChatRef { id: "p2".into(), ..Default::default() }).unwrap();
+    a.crew.partner_control(&link2, PartnerAction::End).await.unwrap();
+    assert!(b.crew.partner_say(&link2, "hi").await.unwrap_err().to_string().contains("ended"));
+
+    let v = b.crew.partner_join(&aid, &share).await.unwrap();
+    let link3 = v["link"].as_str().unwrap().to_string();
+    a.crew.unshare(&share).unwrap();
+    assert!(a.crew.partner_say(&link3, "hi").await.unwrap_err().to_string().contains("ended"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn crew_say_from_the_command_line_goes_through_the_running_app() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let (aid, bid) = pair(&a, &b).await;
+    let (_share, link) = linked(&a, &b, &aid, &bid).await;
+    let dir = b._dir.path().to_path_buf();
+    let l = link.clone();
+    let (text, code) = tokio::task::spawn_blocking(move || outbox::say(&dir, &l, "hello from the command line", Duration::from_secs(15))).await.unwrap();
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("waits for Ana"), "{text}");
+    assert_eq!(a.crew.suggestions()[0].text, "hello from the command line");
+    // A link that isn't here is refused with a reason.
+    let dir = b._dir.path().to_path_buf();
+    let (text, code) = tokio::task::spawn_blocking(move || outbox::say(&dir, "0123456789abcdef", "x", Duration::from_secs(15))).await.unwrap();
+    assert_eq!(code, 1);
+    assert!(text.contains("no Crew link"), "{text}");
+}

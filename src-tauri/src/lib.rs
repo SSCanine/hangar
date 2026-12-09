@@ -34,14 +34,22 @@ mod wipe;
 /// before anything else, so a command never reaches the single-instance plugin or opens a window.
 /// Returns the exit code, or None when the arguments aren't a `task` command.
 pub fn cli(args: &[String]) -> Option<i32> {
-    if args.get(1).map(String::as_str) != Some("task") {
-        return None;
-    }
-    attach_console();
-    let store = tasks::Tasks::new(tasks::default_dir().join("tasks.json"));
-    let (out, code) = match tasks::parse(&args[2..]) {
-        Ok(cmd) => tasks::run(&store, cmd),
-        Err(e) => (format!("{e}\n\n{}", tasks::USAGE), 2),
+    let (out, code) = match args.get(1).map(String::as_str) {
+        Some("task") => {
+            attach_console();
+            let store = tasks::Tasks::new(tasks::default_dir().join("tasks.json"));
+            match tasks::parse(&args[2..]) {
+                Ok(cmd) => tasks::run(&store, cmd),
+                Err(e) => (format!("{e}\n\n{}", tasks::USAGE), 2),
+            }
+        }
+        // `hangar.exe crew say --link <id> "<text>"`: a Claude chat messages its partner Claude
+        // through the running Hangar (see crates/crew/src/outbox.rs).
+        Some("crew") => {
+            attach_console();
+            crew::outbox::cli(&crew_app::cli_dir(&context().config().identifier), &args[2..])
+        }
+        _ => return None,
     };
     use std::io::Write;
     if code == 0 {
@@ -272,6 +280,14 @@ pub fn run() {
             crew_app::crew_branches,
             crew_app::crew_assist_status,
             crew_app::crew_assist_allow,
+            crew_app::crew_partner_settings,
+            crew_app::crew_partner_allow,
+            crew_app::crew_partner_cap,
+            crew_app::crew_partner_links,
+            crew_app::crew_partner_read,
+            crew_app::crew_partner_join,
+            crew_app::crew_partner_control,
+            crew_app::crew_partner_intro,
             crew_app::crew_assist_request,
             crew_app::crew_assist_answer,
             crew_app::crew_assist_ask,
@@ -283,7 +299,7 @@ pub fn run() {
             crew_app::crew_assist_frame,
             crew_app::crew_assist_log,
         ])
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("error while running Hangar")
         .run(|app, event| {
             match event {
@@ -300,4 +316,9 @@ pub fn run() {
                 _ => {}
             }
         });
+}
+
+/// The app's built-in configuration and files (also read by the command line for the app id).
+fn context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
 }

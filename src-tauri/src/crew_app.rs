@@ -70,6 +70,16 @@ impl crew::Host for HangarHost {
     fn usage(&self) -> Option<Value> {
         crate::usage::share_summary(&self.app.path().app_data_dir().ok()?)
     }
+
+    fn partner_command(&self) -> String {
+        format!("\"{}\" crew say", crate::tasks::exe_path())
+    }
+}
+
+/// Crew's folder for the command line (`hangar.exe crew ...`), which runs without Tauri:
+/// the app's data folder (%APPDATA%\<app id>) plus `crew`, as Tauri itself names it.
+pub fn cli_dir(app_id: &str) -> PathBuf {
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join(app_id).join("crew")
 }
 
 async fn start(app: &tauri::AppHandle) -> Result<(), String> {
@@ -606,4 +616,100 @@ pub async fn crew_assist_frame(app: tauri::AppHandle, after: u64) -> Result<taur
 #[tauri::command]
 pub async fn crew_assist_log(app: tauri::AppHandle) -> Result<Vec<crew::AssistLogEntry>, String> {
     Ok(crew_or_off(&app).await.map(|c| c.assist_log()).unwrap_or_default())
+}
+
+// ---- partner Claudes: each person's own Claude, linked over Crew ----
+
+/// "Let people in my shared chats bring their own Claude" and the message cap. None while Crew is off.
+#[tauri::command]
+pub async fn crew_partner_settings(app: tauri::AppHandle) -> Result<Option<Value>, String> {
+    Ok(app.state::<CrewState>().crew.lock().await.clone().map(|c| c.partner_settings()))
+}
+
+#[tauri::command]
+pub async fn crew_partner_allow(app: tauri::AppHandle, on: bool) -> Result<(), String> {
+    get(&app).await?.set_partner_allowed(on).map_err(e)
+}
+
+#[tauri::command]
+pub async fn crew_partner_cap(app: tauri::AppHandle, cap: u32) -> Result<u32, String> {
+    get(&app).await?.set_partner_cap(cap).map_err(e)
+}
+
+/// Every link I'm part of (as owner and as guest). Empty while Crew is off.
+#[tauri::command]
+pub async fn crew_partner_links(app: tauri::AppHandle) -> Result<Value, String> {
+    match app.state::<CrewState>().crew.lock().await.clone() {
+        Some(c) => Ok(c.partner_links()),
+        None => Ok(serde_json::json!({"owned": [], "joined": []})),
+    }
+}
+
+/// The messages between the Claudes on a shared chat. `peer` = the friend who shares it; none = my own chat.
+#[tauri::command]
+pub async fn crew_partner_read(app: tauri::AppHandle, share: String, peer: Option<String>, after: usize) -> Result<Value, String> {
+    let c = get(&app).await?;
+    match peer {
+        Some(p) => c.remote_partner_read(&p, &share, after).await,
+        None => c.partner_read(&share, after),
+    }
+    .map_err(e)
+}
+
+#[derive(Serialize)]
+pub struct Joined {
+    link: String,
+    /// My new chat for the link (its job id), to open it.
+    chat: String,
+}
+
+/// Links my own Claude to a chat `peer` shares with me: asks their app, then starts my partner
+/// chat in `cwd` with the link explained in its system prompt.
+#[tauri::command]
+pub async fn crew_partner_join(app: tauri::AppHandle, peer: String, share: String, cwd: String) -> Result<Joined, String> {
+    let c = get(&app).await?;
+    if !std::path::Path::new(&cwd).is_dir() {
+        return Err("Pick a folder for your Claude to work in".into());
+    }
+    let v = c.partner_join(&peer, &share).await.map_err(e)?;
+    let link = v["link"].as_str().unwrap_or_default().to_string();
+    let owner = v["owner"].as_str().unwrap_or("Your friend").to_string();
+    let title = v["title"].as_str().unwrap_or("Shared chat").to_string();
+    let rules = c.partner_guest_rules(&link).map_err(e)?;
+    let me = c.status().name;
+    let first = format!(
+        "[Crew: link started] {owner} shared the chat \"{title}\" with {me}, and {me} linked you to {owner}'s Claude. Greet {me} in one or two short lines, say you're ready, and wait for {me} to say what to work on. Don't message {owner}'s Claude until {me} asks you to."
+    );
+    let name: String = format!("With {owner}'s Claude: {title}").chars().take(80).collect();
+    let (cwd2, name2, send) = (cwd.clone(), name.clone(), c.partner_command());
+    let started = tauri::async_runtime::spawn_blocking(move || crate::chats::start_partner_chat(&cwd2, &name2, &rules, &first, &send)).await.map_err(|er| er.to_string())?;
+    match started {
+        Ok((id, session_id)) => {
+            c.partner_attach(&link, ChatRef { id: id.clone(), session_id, cwd, name }).map_err(e)?;
+            Ok(Joined { link, chat: id })
+        }
+        Err(er) => {
+            // No chat, no link: tell the owner's app it's over.
+            let _ = c.partner_control(&link, crew::PartnerAction::End).await;
+            Err(er)
+        }
+    }
+}
+
+/// Pause, resume or end a link, from either side.
+#[tauri::command]
+pub async fn crew_partner_control(app: tauri::AppHandle, link: String, action: String) -> Result<(), String> {
+    let action = match action.as_str() {
+        "pause" => crew::PartnerAction::Pause,
+        "resume" => crew::PartnerAction::Resume,
+        "end" => crew::PartnerAction::End,
+        _ => return Err("unknown action".into()),
+    };
+    get(&app).await?.partner_control(&link, action).await.map_err(e)
+}
+
+/// What to tell my own Claude about a link on a chat I share (it goes in the message box).
+#[tauri::command]
+pub async fn crew_partner_intro(app: tauri::AppHandle, link: String) -> Result<String, String> {
+    get(&app).await?.partner_intro(&link).map_err(e)
 }

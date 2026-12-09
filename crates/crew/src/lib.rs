@@ -19,6 +19,8 @@ pub mod code;
 mod dns;
 pub mod git;
 pub mod host;
+pub mod outbox;
+pub mod partner;
 pub mod phone;
 pub mod store;
 pub mod wire;
@@ -33,7 +35,8 @@ pub use host::{Change, ChatLine, ChatRef, Host};
 pub use repo::ProposalView;
 pub use usage::{clean_usage, FriendUsage};
 pub use assist::{AssistStatus, LogEntry as AssistLogEntry};
-pub use store::{Member, Rule, ShareKind};
+pub use store::{LinkState, Member, Rule, ShareKind};
+pub use wire::PartnerAction;
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
@@ -138,6 +141,8 @@ struct Inner {
     talk: Mutex<()>,
     /// Remote help sessions.
     assist: assist::Hub,
+    /// One partner link log write at a time.
+    partner: Mutex<()>,
 }
 
 fn load_key(dir: &Path) -> Result<SecretKey> {
@@ -205,6 +210,7 @@ impl Crew {
                 online: AtomicBool::new(net == Net::Local),
                 talk: Mutex::new(()),
                 assist: assist::Hub::new(host_desk),
+                partner: Mutex::new(()),
             }),
         };
         let c = crew.clone();
@@ -216,6 +222,15 @@ impl Crew {
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                 let Some(inner) = weak.upgrade() else { break };
                 Crew { inner }.assist_tick();
+            }
+        });
+        // Messages chats on this machine left for their partner Claude (`crew say`).
+        let weak = Arc::downgrade(&crew.inner);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                let Some(inner) = weak.upgrade() else { break };
+                Crew { inner }.outbox_tick().await;
             }
         });
         if net == Net::Internet {
@@ -348,6 +363,8 @@ impl Crew {
             Ok(())
         })?;
         self.assist_forget(peer);
+        self.end_links(|l| l.guest == peer, "Ended: the two apps were unpaired");
+        self.end_joined_with(peer);
         if let Some(c) = self.inner.conns.lock().await.remove(peer) {
             c.close(0u32.into(), b"unpaired");
         }
@@ -531,6 +548,11 @@ impl Crew {
             Request::AssistInput { id, events } => self.serve_assist_input(remote, &id, &events).map(|v| (v, Vec::new())),
             Request::AssistScreen { id, screen } => self.serve_assist_screen(remote, &id, screen).map(|v| (v, Vec::new())),
             Request::AssistStop { id } => self.serve_assist_stop(remote, &id).map(|v| (v, Vec::new())),
+            Request::PartnerJoin { share, v } => self.serve_partner_join(remote, &share, v).await.map(|v| (v, Vec::new())),
+            Request::PartnerSay { msg, humans } => self.serve_partner_say(remote, msg, humans).await.map(|v| (v, Vec::new())),
+            Request::PartnerDeliver { msg } => self.serve_partner_deliver(remote, msg).await.map(|v| (v, Vec::new())),
+            Request::PartnerRead { share, after } => self.serve_partner_read(remote, &share, after).map(|v| (v, Vec::new())),
+            Request::PartnerControl { link, action } => self.serve_partner_control(remote, &link, action).map(|v| (v, Vec::new())),
         }
     }
 
