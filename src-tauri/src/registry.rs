@@ -3,8 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct StartSpec {
@@ -172,26 +172,120 @@ pub fn ensure_from_example(path: &std::path::Path, example_name: &str) {
     if path.exists() {
         return;
     }
-    let example = path.with_file_name(example_name);
-    let text = match std::fs::read_to_string(&example) {
-        Ok(t) => t,
-        Err(_) if example_name == "tools.example.json" => TOOLS_EXAMPLE.to_string(),
-        Err(_) if example_name == "model-roles.example.json" => ROLES_EXAMPLE.to_string(),
-        Err(_) => return,
-    };
+    let Some(text) = example_text(path, example_name) else { return };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    // Written aside and renamed into place, so a reader never sees half a file.
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    let _ = write_aside(path, &text);
+}
+
+/// The example: the file next to your list (updated with Hangar), else the copy built into the exe.
+fn example_text(path: &Path, example_name: &str) -> Option<String> {
+    match std::fs::read_to_string(path.with_file_name(example_name)) {
+        Ok(t) => Some(t),
+        Err(_) if example_name == "tools.example.json" => Some(TOOLS_EXAMPLE.to_string()),
+        Err(_) if example_name == "model-roles.example.json" => Some(ROLES_EXAMPLE.to_string()),
+        Err(_) => None,
     }
+}
+
+/// Written aside and renamed into place, so a reader never sees half a file.
+fn write_aside(path: &Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// Which built-in items each of your lists has already been offered, kept next to them.
+const SEEN_FILE: &str = "defaults-seen.json";
+
+/// When an update brings new built-in items (a theme, a tool, a model job), they are added to
+/// your own list once, at the end. Nothing you have is changed, and an item you removed is never
+/// put back: Hangar remembers every built-in it has offered. The first time this runs on a list
+/// it only takes note of today's built-ins, so nothing you deleted before reappears.
+/// Runs once per list per start. Returns the names of what it added.
+pub fn add_new_defaults(path: &Path, example_name: &str, lists: &[&str]) -> Vec<String> {
+    static DONE: std::sync::Mutex<Option<HashSet<PathBuf>>> = std::sync::Mutex::new(None);
+    {
+        let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        if !done.get_or_insert_with(HashSet::new).insert(path.to_path_buf()) {
+            return Vec::new();
+        }
+    }
+    let (Some(ex_text), Ok(user_text)) = (example_text(path, example_name), std::fs::read_to_string(path)) else {
+        return Vec::new();
+    };
+    let (Ok(example), Ok(mut user)) = (serde_json::from_str::<Value>(&ex_text), serde_json::from_str::<Value>(&user_text)) else {
+        return Vec::new();
+    };
+    let seen_path = path.with_file_name(SEEN_FILE);
+    let mut seen_all = std::fs::read_to_string(&seen_path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    let key = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let (added, seen) = merge_new_defaults(&mut user, &example, seen_all.get(&key), lists);
+    if !added.is_empty() {
+        let Ok(text) = serde_json::to_string_pretty(&user) else { return Vec::new() };
+        // Not noted as offered unless your list really got them, so a failed write tries again.
+        if write_aside(path, &(text + "\n")).is_err() {
+            return Vec::new();
+        }
+    }
+    if seen_all.get(&key) != Some(&seen) {
+        seen_all[key.as_str()] = seen;
+        if let Ok(text) = serde_json::to_string_pretty(&seen_all) {
+            let _ = write_aside(&seen_path, &(text + "\n"));
+        }
+    }
+    added
+}
+
+/// The merge behind `add_new_defaults`: appends each built-in (matched by `id`) that is neither
+/// in `seen` nor already in your list. Returns what it added and the new `seen` for this file.
+/// With no `seen` yet for a list, nothing is added there: today's built-ins are only noted.
+fn merge_new_defaults(user: &mut Value, example: &Value, seen: Option<&Value>, lists: &[&str]) -> (Vec<String>, Value) {
+    let ids = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|x| x.get("id").or(Some(x)).and_then(Value::as_str).map(String::from)).collect())
+            .unwrap_or_default()
+    };
+    let mut out = Map::new();
+    let mut added = Vec::new();
+    for list in lists {
+        let built_in: Vec<Value> = example.get(*list).and_then(Value::as_array).cloned().unwrap_or_default();
+        let before = seen.and_then(|s| s.get(*list));
+        let mut noted = ids(before);
+        if before.is_some() {
+            if let Some(mine) = user.get_mut(*list).and_then(Value::as_array_mut) {
+                let have: HashSet<String> = ids(Some(&Value::Array(mine.clone()))).into_iter().collect();
+                for item in &built_in {
+                    let Some(id) = item.get("id").and_then(Value::as_str) else { continue };
+                    if !noted.iter().any(|n| n == id) && !have.contains(id) {
+                        mine.push(item.clone());
+                        added.push(item.get("name").and_then(Value::as_str).unwrap_or(id).to_string());
+                    }
+                }
+            }
+        }
+        for id in ids(Some(&Value::Array(built_in))) {
+            if !noted.contains(&id) {
+                noted.push(id);
+            }
+        }
+        out.insert(list.to_string(), Value::from(noted));
+    }
+    (added, Value::Object(out))
 }
 
 pub fn load() -> Result<Registry, String> {
     let path = registry_path();
     ensure_from_example(&path, "tools.example.json");
+    add_new_defaults(&path, "tools.example.json", &["themes", "tools"]);
     load_from(&path)
 }
 
@@ -361,6 +455,68 @@ pub fn registry_delete(id: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// New built-ins reach an existing list once; what you removed or changed stays as you left it.
+    #[test]
+    fn updates_add_only_new_built_ins() {
+        let v1 = serde_json::json!({"version":1,"themes":[{"id":"ai","name":"AI"}],"tools":[{"id":"a","name":"A"},{"id":"b","name":"B"}]});
+        let v2 = serde_json::json!({"version":1,"themes":[{"id":"ai","name":"AI"},{"id":"games","name":"Games"}],
+            "tools":[{"id":"a","name":"A"},{"id":"b","name":"B"},{"id":"c","name":"C"}]});
+        let lists = ["themes", "tools"];
+        // Someone's own list: renamed A, deleted B, added their own tool.
+        let mut mine = serde_json::json!({"version":1,"themes":[{"id":"ai","name":"AI"}],
+            "tools":[{"id":"a","name":"My A","port":7001},{"id":"mine","name":"Mine"}]});
+
+        // First run with this feature: nothing added (B stays deleted), today's built-ins noted.
+        let (added, seen) = merge_new_defaults(&mut mine, &v1, None, &lists);
+        assert!(added.is_empty());
+        assert_eq!(seen["tools"], serde_json::json!(["a", "b"]));
+
+        // An update brings Games and C: added at the end, B still not back, A still theirs.
+        let (added, seen) = merge_new_defaults(&mut mine, &v2, Some(&seen), &lists);
+        assert_eq!(added, vec!["Games", "C"]);
+        assert_eq!(ids(&mine["tools"]), vec!["a", "mine", "c"]);
+        assert_eq!(mine["tools"][0]["name"], "My A");
+        assert_eq!(mine["tools"][0]["port"], 7001);
+        assert_eq!(ids(&mine["themes"]), vec!["ai", "games"]);
+
+        // They delete C. The next start does not put it back.
+        mine["tools"].as_array_mut().unwrap().retain(|t| t["id"] != "c");
+        let (added, _) = merge_new_defaults(&mut mine, &v2, Some(&seen), &lists);
+        assert!(added.is_empty());
+        assert_eq!(ids(&mine["tools"]), vec!["a", "mine"]);
+    }
+
+    fn ids(v: &Value) -> Vec<&str> {
+        v.as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect()
+    }
+
+    /// The whole round trip on disk: a list from an older Hangar, then an update's example.
+    #[test]
+    fn new_built_ins_land_in_the_file() {
+        let dir = std::env::temp_dir().join(format!("hangar-defaults-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mine = dir.join("tools.json");
+        let example = dir.join("tools.example.json");
+        std::fs::write(&example, r#"{"version":1,"themes":[{"id":"ai","name":"AI"}],"tools":[{"id":"a","name":"A"}]}"#).unwrap();
+        std::fs::write(&mine, r#"{"version":1,"themes":[{"id":"ai","name":"AI"}],"tools":[{"id":"mine","name":"Mine"}]}"#).unwrap();
+        assert!(add_new_defaults(&mine, "tools.example.json", &["themes", "tools"]).is_empty());
+        assert!(dir.join(SEEN_FILE).is_file());
+        // The update: a new theme and tool in the example. (Once per start, so clear that mark.)
+        std::fs::write(&example, r#"{"version":1,"themes":[{"id":"ai","name":"AI"},{"id":"art","name":"Art"}],"tools":[{"id":"a","name":"A"},{"id":"n","name":"New"}]}"#).unwrap();
+        let other = dir.join("again").join("tools.json");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        for f in ["tools.json", "tools.example.json", SEEN_FILE] {
+            std::fs::copy(dir.join(f), other.with_file_name(f)).unwrap();
+        }
+        assert_eq!(add_new_defaults(&other, "tools.example.json", &["themes", "tools"]), vec!["Art", "New"]);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&other).unwrap()).unwrap();
+        assert_eq!(ids(&saved["tools"]), vec!["mine", "n"]);
+        assert_eq!(ids(&saved["themes"]), vec!["ai", "art"]);
+        // Key order in the file is kept (version first), not alphabetized.
+        assert!(std::fs::read_to_string(&other).unwrap().trim_start().starts_with("{\n  \"version\""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn registry_file_parses_and_ids_are_unique() {

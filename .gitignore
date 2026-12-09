@@ -12,6 +12,7 @@ __pycache__/
 registry/tools.json
 registry/projects.json
 registry/model-roles.json
+registry/defaults-seen.json
 
 # Mobile icon sets from `tauri icon`; Hangar is desktop only.
 src-tauri/icons/android/
