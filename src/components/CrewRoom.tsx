@@ -11,6 +11,7 @@ import { crew, type TalkLine } from "../lib/crew";
 import { useStore } from "../lib/store";
 import { roomShown } from "../lib/roomWatch";
 import { ChatAttachments } from "./ChatAttachments";
+import { AskScreenButton, type AskPerson } from "./AssistRequest";
 
 function RoomPicture({ share, peer, file }: { share: string; peer: string | null; file: string }) {
   const [path, setPath] = useState<string | null>(null);
@@ -47,6 +48,20 @@ export function CrewRoom({ share, peer, owner, title, autoFocus, onToClaude, onC
   const [sending, setSending] = useState(false);
   const count = useRef(0);
   const end = useRef<HTMLDivElement>(null);
+  // Remote help from the room: ask the chat's owner, or (in my own chat) one of its guests.
+  const [people, setPeople] = useState<AskPerson[]>([]);
+  useEffect(() => {
+    let live = true;
+    if (peer) setPeople([{ id: peer, name: owner }]);
+    else
+      void crew
+        .shares()
+        .then((all) => live && setPeople((all ?? []).find((s) => s.id === share)?.members.map((m) => ({ id: m.peer, name: m.name })) ?? []))
+        .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [peer, owner, share]);
 
   const tick = useCallback(async () => {
     try {
@@ -111,6 +126,7 @@ export function CrewRoom({ share, peer, owner, title, autoFocus, onToClaude, onC
         {title && <span className="text-[12.5px] text-moon truncate">{title}</span>}
         <span className="text-[11.5px] text-faint truncate">people only, Claude doesn't read it</span>
         <span className="flex-1" />
+        <AskScreenButton people={people} compact />
         {onClose && (
           <button title="Hide the room" onClick={onClose} className="w-7 h-7 grid place-items-center rounded-md text-dim hover:text-moon hover:bg-raise">
             <X size={14} />

@@ -270,6 +270,18 @@ pub fn run() {
             crew_app::crew_remote_vote,
             crew_app::crew_branch_off,
             crew_app::crew_branches,
+            crew_app::crew_assist_status,
+            crew_app::crew_assist_allow,
+            crew_app::crew_assist_request,
+            crew_app::crew_assist_answer,
+            crew_app::crew_assist_ask,
+            crew_app::crew_assist_view_only,
+            crew_app::crew_assist_stop,
+            crew_app::crew_assist_dismiss,
+            crew_app::crew_assist_input,
+            crew_app::crew_assist_screen,
+            crew_app::crew_assist_frame,
+            crew_app::crew_assist_log,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Hangar")

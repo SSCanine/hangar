@@ -30,6 +30,7 @@ Work through these in order. Ask before installing software or editing anything 
 - Crew usage sharing is off per friend until the user turns it on, and carries numbers only (`crates/crew/src/usage.rs` cleans what arrives). Keep it that way.
 - The Crew room beside a shared chat (`crates/crew/src/talk.rs`, `src/components/CrewRoom.tsx`) is people only: never feed it to Claude automatically. A room message reaches Claude only through *Give to Claude*, which fills the message box (and a guest's message still goes through the owner's approval).
 - Crew never lets a guest message reach a chat that runs without permission prompts unless the chat's owner approves it. Keep it that way.
+- Remote help (`crates/crew/src/assist/`, `src/components/Assist*.tsx`) is a watched session, never unattended access. Keep all of these: off until the user turns on "Let paired people ask to see my screen"; only paired, confirmed people can ask; seeing, control and more time are each a question the sharer answers with Allow, and nothing is ever approved ahead of time or automatically; the bar, border and Ctrl+Alt+End stop key show while sharing; local input wins over remote input; 15 minutes at most per Allow; no screen content is saved. Test input injection as logic only (`assist/input.rs`, the fake desk in `crates/crew/src/tests.rs`), never by sending real input.
 - Chats Hangar starts use Claude Code's normal permission prompts unless the user picks another mode in Settings > Claude chats. Never change that default or turn on `bypassPermissions` for the user without asking them.
 - Deleting user files goes to the Recycle Bin (the `trash` crate), never a permanent delete.
 
@@ -49,6 +50,7 @@ Work through these in order. Ask before installing software or editing anything 
 | `src-tauri/src/remote.rs`, `toolproxy.rs`, `remote/index.html` | Phone remote server and page |
 | `crates/crew/src/phone.rs`, `crates/phone-link/`, `docs/phone/` | Phone link (Away from home): PC side, the browser side compiled to WebAssembly (`build.ps1`), and the page GitHub Pages serves |
 | `crates/crew/`, `src-tauri/src/crew_app.rs`, `src/views/CrewView.tsx` | Crew: pairing over iroh, shared chats and repos. The crate is app-neutral; keep Hangar specifics in `crew_app.rs` |
+| `crates/crew/src/assist/`, `src/lib/assist*.ts`, `src/components/Assist*.tsx` | Remote help: consent rules (`state.rs`), input mapping and local-input-wins (`input.rs`), Windows capture/input/stop key (`win.rs`), the viewer, and the sharer's question, bar and border windows (opened by `crew_app.rs`) |
 | `src/` | The React UI; `src/lib/api.ts` wraps every Rust command and mocks them in a plain browser |
 | `hooks/` | The Claude Code notification hook and its Windows toast helper |
 

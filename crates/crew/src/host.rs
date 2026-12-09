@@ -31,6 +31,8 @@ pub enum Change {
     Shares,
     Suggestions,
     Proposals,
+    /// Remote help: a question, a session starting, changing or ending.
+    Assist,
 }
 
 pub trait Host: Send + Sync + 'static {
@@ -48,5 +50,10 @@ pub trait Host: Send + Sync + 'static {
     /// the fields). Called off the async runtime. Default: none to share.
     fn usage(&self) -> Option<serde_json::Value> {
         None
+    }
+    /// The desktop remote help shares (screens, capture, input). Default: this computer's own,
+    /// where supported. Tests give a fake.
+    fn desk(&self) -> Option<std::sync::Arc<dyn crate::assist::Desk>> {
+        crate::assist::system_desk()
     }
 }

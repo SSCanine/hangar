@@ -45,6 +45,18 @@ pub enum Request {
     TalkPost { share: String, text: String, picture: Option<String> },
     /// One picture from that room (sent back as the attachment).
     TalkPicture { share: String, file: String },
+    /// Remote help: may I see your screen (`view`), control it (`control`), or have more time
+    /// (`more`)? The reply comes once the other person answers. Older apps answer with an error.
+    AssistAsk { id: String, kind: crate::assist::state::Kind, reason: String },
+    /// Remote help: the screen stream. The reply is many frames on this stream: a JSON header
+    /// (mode, time left, screens) and, when the picture changed, a JPEG; the last one says why it ended.
+    AssistWatch { id: String },
+    /// Remote help: my mouse and keys, while I have control.
+    AssistInput { id: String, events: Vec<crate::assist::input::InputEvent> },
+    /// Remote help: show another of your screens.
+    AssistScreen { id: String, screen: usize },
+    /// Remote help: stop now (either side).
+    AssistStop { id: String },
 }
 
 /// Writes one frame and closes the sending side.
@@ -60,6 +72,21 @@ pub async fn write_frame<T: Serialize>(send: &mut SendStream, head: &T, blob: &[
         send.write_all(blob).await?;
     }
     send.finish()?;
+    Ok(())
+}
+
+/// Writes one frame of several on a stream (the remote help screen stream), leaving it open.
+pub async fn write_part<T: Serialize>(send: &mut SendStream, head: &T, blob: &[u8]) -> Result<()> {
+    let json = serde_json::to_vec(head)?;
+    if json.len() > MAX_JSON {
+        bail!("message too large");
+    }
+    let mut buf = Vec::with_capacity(12 + json.len() + blob.len());
+    buf.extend_from_slice(&(json.len() as u32).to_be_bytes());
+    buf.extend_from_slice(&json);
+    buf.extend_from_slice(&(blob.len() as u64).to_be_bytes());
+    buf.extend_from_slice(blob);
+    send.write_all(&buf).await?;
     Ok(())
 }
 
