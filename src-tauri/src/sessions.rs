@@ -115,7 +115,6 @@ fn tool_line(block: &Value) -> String {
     if arg.is_empty() { name.to_string() } else { format!("{name}: {arg}") }
 }
 
-#[cfg(test)]
 pub fn parse_transcript(text: &str) -> (Vec<Message>, String, String) {
     parse_transcript_with(text, false)
 }
