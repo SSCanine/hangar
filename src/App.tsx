@@ -96,7 +96,7 @@ function useInbox() {
   }, [chime, chimeWaiting, style, popups]);
 }
 
-/** Embedded tools ask Hangar to open a Claude chat, or to show the "Close completely" dialog for
+/** Embedded tools ask Hangar to open a Claude chat, or to show the "Close & wipe" dialog for
  * one. Only pages served from a registered embedded tool's address are listened to; closing still
  * waits for your click in Hangar's own dialog. */
 function useToolMessages() {

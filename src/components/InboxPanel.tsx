@@ -211,7 +211,7 @@ export function InboxPanel() {
                       },
                       "-",
                       m.session_id && {
-                        label: "Close session completely…",
+                        label: "Close & wipe session…",
                         icon: Power,
                         danger: true,
                         onClick: () => set({ inboxOpen: false, closing: { id: "", session_id: m.session_id, name: m.title || m.project || "", cwd: m.cwd } }),

@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Archive, Code2, Columns2, Copy, ExternalLink, FileText, FolderKanban, FolderOpen, Image as ImageIcon, Sparkles, ImagePlus, LayoutGrid, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Users, Wrench, X } from "lucide-react";
+import { Archive, Code2, Eraser, Columns2, Copy, ExternalLink, FileText, FolderKanban, FolderOpen, Image as ImageIcon, Sparkles, ImagePlus, LayoutGrid, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Users, Wrench, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -17,6 +17,7 @@ import type { ChatSession, ClaudeChatRef, ClaudeMessage, OutItem, PhoneStatus } 
 import { countSaid, stripPasted } from "../lib/pasted";
 import { attachBlock, baseName, isImage, splitAttached, useAttachments } from "../lib/attach";
 import { ChatAttachments } from "../components/ChatAttachments";
+import { PastChats, gb } from "../components/PastChats";
 import { SpeakButton } from "../components/InboxPanel";
 import { CHAT_COLORS, colorOf, withColor, type ChatColor } from "../lib/chatColors";
 import { ChatBoard, ChatThumb, ProjectChip, STAGES, SectionHead, ago, folderName, needsYou, stageOf, type StageId } from "../components/ChatCards";
@@ -826,6 +827,7 @@ export function ChatsView() {
   }, []);
   const [newOpen, setNewOpen] = useState(false);
   const [q, setQ] = useState("");
+  const [pastKey, setPastKey] = useState(0);
   // The new name being typed for the open chat (null = not renaming).
   const [renaming, setRenaming] = useState<string | null>(null);
   // Show only chats with this color (null = all).
@@ -1210,7 +1212,41 @@ export function ChatsView() {
     });
   }
 
-  /** Ends the session, everything it started and its claude.ai link, then archives it. */
+  /** Done, then keeps only a short note and the usage numbers; every other file goes to the Recycle Bin. */
+  function doneWipe(c: ChatSession) {
+    set({
+      confirm: {
+        title: `Done & wipe "${c.name || c.id}"?`,
+        body:
+          `${c.running ? "Hangar stops it, then Haiku" : "Haiku"} writes a short note of what you asked, what got done, where the results live and what is still open. ` +
+          "The note stays under Past chats (and as a file in Hangar's data folder), and the usage panel keeps counting this chat. " +
+          "Its conversation and working files go to the Recycle Bin.",
+        action: "Done & wipe",
+        danger: true,
+        onYes: () => {
+          toast("Wiping: Haiku is writing the note…", "info");
+          void api
+            .chatsDoneWipe(c.id, c.session_id, c.cwd, c.name)
+            .then((w) => {
+              detach(c.id);
+              forgetChat(c.id);
+              setColor(c, null);
+              clearPicture("chat", c);
+              if (c.claude_name !== undefined) void setName(c, "");
+              setSel(null);
+              setPastKey((k) => k + 1);
+              if (!w.folder) toast("Taken off the list (its files were already gone).", "ok");
+              else if (w.left.length) toast(`Note kept, ${gb(w.freed)} to the Recycle Bin, but ${w.left.length} item(s) wouldn't go. They are still in ${w.folder}.`, "bad");
+              else toast(`Done. Note kept under Past chats; ${gb(w.freed)} went to the Recycle Bin.`, "ok");
+              return refresh();
+            })
+            .catch((e) => toast(`${errText(e)} The chat is archived; nothing was recycled.`, "bad"));
+        },
+      },
+    });
+  }
+
+  /** Ends the session, the programs only it used and its claude.ai link, then wipes it (note kept). */
   function closeFully(c: ChatSession) {
     set({
       closing: {
@@ -1272,7 +1308,8 @@ export function ChatsView() {
       "-",
       bg && c.running && { label: "Stop (keep the conversation)", icon: Square, onClick: () => stop(c) },
       bg && { label: "Done: archive it", icon: Archive, onClick: () => done(c) },
-      canClose(c) && { label: "Close completely…", icon: Power, danger: true, onClick: () => closeFully(c) },
+      bg && { label: "Done & wipe…", icon: Eraser, onClick: () => doneWipe(c) },
+      canClose(c) && { label: "Close & wipe…", hint: "ends everything it started", icon: Power, danger: true, onClick: () => closeFully(c) },
     ];
   }
 
@@ -1369,6 +1406,7 @@ export function ChatsView() {
               </section>
             ) : null,
           )}
+          <PastChats q={q} reloadKey={pastKey} />
           {conversations.length > 0 && (
             <section className="mt-3">
               <div className="px-5 py-1.5 text-[12px] text-faint">Assistant chats</div>
@@ -1497,9 +1535,18 @@ export function ChatsView() {
                 <Archive size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Done</span>
               </button>
             )}
+            {cur.kind === "background" && (
+              <button
+                title="Done & wipe: keep a short note and the usage numbers, send the chat's files to the Recycle Bin"
+                onClick={() => doneWipe(cur)}
+                className="h-7 px-2 rounded-md text-dim hover:text-moon hover:bg-raise flex items-center gap-1.5 text-[12.5px]"
+              >
+                <Eraser size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Wipe</span>
+              </button>
+            )}
             {canClose(cur) && (
               <button
-                title="Close completely: end the session, every process it started and its claude.ai link, then archive it"
+                title="Close & wipe: end the chat and the programs only it was using, keep a short note, send its files to the Recycle Bin"
                 onClick={() => closeFully(cur)}
                 className="h-7 px-2 rounded-md text-dim hover:text-bad hover:bg-raise flex items-center gap-1.5 text-[12.5px]"
               >

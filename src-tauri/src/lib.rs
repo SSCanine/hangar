@@ -28,6 +28,7 @@ mod uploads;
 mod tools;
 mod update;
 mod usage;
+mod wipe;
 
 /// `hangar.exe task ...`: the task list from a terminal or a Claude Code session. main() calls this
 /// before anything else, so a command never reaches the single-instance plugin or opens a window.
@@ -114,6 +115,7 @@ pub fn run() {
             app.manage(remote::RemoteState::new(dir));
             remote::autostart(app.handle());
             crew_app::autostart(app.handle());
+            wipe::start_sweeper();
             Ok(())
         })
         .manage(assistant::Streams::default())
@@ -186,6 +188,10 @@ pub fn run() {
             attach::attach_save,
             chats::chats_open_external,
             chats::chats_done,
+            wipe::chats_done_wipe,
+            wipe::chats_past,
+            wipe::chats_wipe_plan,
+            wipe::chats_wipe_archived,
             chats::chat_mode_get,
             chats::chat_mode_set,
             chats::chat_folder_get,

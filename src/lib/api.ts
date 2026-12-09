@@ -165,10 +165,12 @@ export const api = {
   /** Stops the chat if needed and moves its files to ~/.claude/chat-archive. Returns that folder ("" if nothing was on disk). */
   /** What closing a session would end: whether it runs, and every process it started. */
   chatsProcs: (sessionId: string): Promise<SessionProcs> =>
-    inTauri ? invoke("chats_procs", { sessionId }) : Promise.resolve({ running: true, kind: "background", worker: 1, procs: [{ pid: 4242, name: "node.exe", cmd: "node server.js", ports: [3999], mem: 120, via: "env", refused: null, yours: false }] }),
-  /** Ends the session, kills its processes except `keep`, and (with `archive`) archives its conversation. */
-  chatsClose: (id: string, sessionId: string, cwd: string, name: string, keep: number[], archive: boolean): Promise<Closed> =>
-    inTauri ? invoke("chats_close", { id, sessionId, cwd, name, keep, archive }) : Promise.resolve({ ended: true, killed: [], left: [], archived: "" }),
+    inTauri ? invoke("chats_procs", { sessionId }) : Promise.resolve({ running: true, kind: "background", worker: 1, procs: [{ pid: 4242, name: "node.exe", cmd: "node server.js", ports: [3999], mem: 120, via: "env", refused: null, yours: false, close: true, why: "only this chat used it (:3999)" }] }),
+  /** Ends the session, closes the programs only it was using, then archives and wipes it (note kept, rest to the Recycle Bin). */
+  chatsClose: (id: string, sessionId: string, cwd: string, name: string): Promise<Closed> =>
+    inTauri
+      ? invoke("chats_close", { id, sessionId, cwd, name })
+      : Promise.resolve({ ended: true, killed: [], left: [], kept: [], archived: "", wiped: null, wipe_error: "" }),
   /** The conversation's transcript file ("" when not found). */
   sessionPath: (sessionId: string, cwd: string): Promise<string> => (inTauri ? invoke("session_path", { sessionId, cwd }) : Promise.resolve("")),
   /** How chats Hangar starts handle Claude's permission prompts. */
@@ -184,6 +186,15 @@ export const api = {
   updateRestart: (): Promise<void> => (inTauri ? invoke("update_restart") : Promise.resolve()),
   chatsDone: (id: string, sessionId: string, cwd: string, name: string): Promise<string> =>
     inTauri ? invoke("chats_done", { id, sessionId, cwd, name }) : Promise.resolve(""),
+  /** Done, then keeps only a short Haiku note and the usage numbers; the rest goes to the Recycle Bin. */
+  chatsDoneWipe: (id: string, sessionId: string, cwd: string, name: string): Promise<Wiped> =>
+    inTauri ? invoke("chats_done_wipe", { id, sessionId, cwd, name }) : Promise.resolve({ folder: "", note: "", replies: 0, freed: 0, recycled: [], left: [] }),
+  /** Chats finished with Done & wipe: name, date and the note kept of each, newest first. */
+  chatsPast: (): Promise<PastChat[]> => (inTauri ? invoke("chats_past") : Promise.resolve([])),
+  /** Archived chats not wiped yet, biggest first, with sizes. Changes nothing. */
+  chatsWipePlan: (): Promise<WipePlanRow[]> => (inTauri ? invoke("chats_wipe_plan") : Promise.resolve([])),
+  /** Wipes the listed archive folders one by one; progress comes on the hangar://wipe event. */
+  chatsWipeArchived: (folders: string[]): Promise<unknown[]> => invoke("chats_wipe_archived", { folders }),
   /** Job ids of chats in the chat archive. */
   chatsArchived: (): Promise<string[]> => (inTauri ? invoke("chats_archived") : Promise.resolve([])),
   phoneStatus: (): Promise<PhoneStatus> =>
@@ -283,8 +294,12 @@ export interface SessionProc {
   /** "child" runs under the session; "env" was started by it and outlived its parent. */
   via: "child" | "env";
   refused: string | null;
-  /** A desktop app you likely use yourself: starts unticked. */
+  /** A desktop app you likely use yourself. */
   yours: boolean;
+  /** Hangar's call: close it with the chat, or leave it open. */
+  close: boolean;
+  /** Why, in plain words. */
+  why: string;
 }
 
 export interface SessionProcs {
@@ -298,7 +313,44 @@ export interface Closed {
   ended: boolean;
   killed: string[];
   left: string[];
+  /** "name (pid): why" of each program left open because something else still uses it. */
+  kept: string[];
   archived: string;
+  wiped: Wiped | null;
+  /** Why the wipe didn't happen; the chat is then archived only. */
+  wipe_error: string;
+}
+
+export interface Wiped {
+  folder: string;
+  /** The note file ("" when there was no conversation left to write it from). */
+  note: string;
+  replies: number;
+  /** Bytes sent to the Recycle Bin. */
+  freed: number;
+  recycled: string[];
+  /** Paths the Recycle Bin refused; still where they were. */
+  left: string[];
+}
+
+export interface PastChat {
+  id: string;
+  session_id: string;
+  name: string;
+  cwd: string;
+  date: string;
+  note: string;
+  text: string;
+  wiped_at: number;
+}
+
+export interface WipePlanRow {
+  folder: string;
+  id: string;
+  name: string;
+  date: string;
+  bytes: number;
+  has_text: boolean;
 }
 
 export function errText(e: unknown): string {

@@ -107,7 +107,7 @@ interface Live {
   conversation: { sessionId: string; cwd?: string; title?: string } | null;
   editing: { tool: Tool | null; open: boolean };
   confirm: { title: string; body: string; action: string; onYes: () => void; danger?: boolean } | null;
-  /** A Claude session to close completely (components/CloseSession.tsx). */
+  /** A Claude session to close and wipe (components/CloseSession.tsx). */
   closing: CloseTarget | null;
   toasts: Toast[];
 }

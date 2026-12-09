@@ -1,6 +1,7 @@
-//! Close a Claude session completely: end the session (which also drops its link to
-//! claude.ai and the phone app), kill every process it started, and archive its
-//! conversation (moved into ~/.claude/chat-archive, never deleted).
+//! Close & wipe a Claude session: end the session (which also drops its link to claude.ai and
+//! the phone app), close the processes only it was using (`judge` decides; anything another
+//! chat, app or tool still uses stays open), then archive it and wipe it like Done & wipe
+//! (wipe.rs: a short note kept, the rest to the Recycle Bin).
 //!
 //! A session's processes are found two ways: everything under the session's own process,
 //! and anything carrying `CLAUDE_CODE_SESSION_ID=<session>` in its environment. Claude Code
@@ -136,8 +137,165 @@ pub struct SessionProc {
     /// Why Hangar won't kill it (part of Windows), if so.
     refused: Option<String>,
     /// A desktop app you likely use yourself (a session that ran `code .` passed its id on to
-    /// VS Code): starts unticked in the dialog.
+    /// VS Code).
     yours: bool,
+    /// Hangar's own call: close it with the session, or leave it running.
+    close: bool,
+    /// Why, in plain words ("only this chat used it", "Chat X uses it too").
+    why: String,
+}
+
+// ---------- Deciding what to close ----------
+//
+// You may run many chats at once, so Close decides on its own instead of showing a checklist.
+// A process this session started is closed unless something says it is not only this
+// session's: it is part of Windows, it is one of your own desktop apps, it runs
+// under another live chat, it serves a port that one of Hangar's tools uses, or something outside
+// this session (another chat, a browser tab, Hangar) has a live connection to its port. A
+// launcher whose child stays open stays open with it.
+
+/// TCP state from one `netstat -ano -p TCP`: who listens where, and who is connected to which
+/// port on this PC.
+#[derive(Default, Debug)]
+struct Net {
+    listen: HashMap<u32, Vec<u16>>,
+    /// (pid that opened the connection, port on this PC it connects to).
+    conns: Vec<(u32, u16)>,
+}
+
+fn host_port(addr: &str) -> Option<(&str, u16)> {
+    let (host, port) = addr.rsplit_once(':')?;
+    Some((host, port.parse().ok()?))
+}
+
+fn parse_netstat(text: &str) -> Net {
+    let mut net = Net::default();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() != 5 || f[0] != "TCP" {
+            continue;
+        }
+        let Ok(pid) = f[4].parse::<u32>() else { continue };
+        let (Some((lhost, lport)), Some((rhost, rport))) = (host_port(f[1]), host_port(f[2])) else { continue };
+        match f[3] {
+            "LISTENING" => {
+                let v = net.listen.entry(pid).or_default();
+                if !v.contains(&lport) {
+                    v.push(lport);
+                }
+            }
+            // A connection to a port on this same PC (loopback, or this PC's own address).
+            "ESTABLISHED" if rhost.starts_with("127.") || rhost == "[::1]" || rhost == lhost => net.conns.push((pid, rport)),
+            _ => {}
+        }
+    }
+    net
+}
+
+fn netstat() -> Net {
+    let mut c = std::process::Command::new("netstat");
+    c.args(["-ano", "-p", "TCP"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c.output().map(|o| parse_netstat(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+}
+
+/// Another chat that is running now: its name and its own Claude process.
+#[derive(Clone, Debug)]
+struct OtherChat {
+    name: String,
+    worker: u32,
+}
+
+fn other_chats(session_id: &str) -> Vec<OtherChat> {
+    chats::agents_json(false)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| a["sessionId"].as_str() != Some(session_id))
+        .filter_map(|a| {
+            let worker = a["pid"].as_u64()? as u32;
+            let name = a["name"].as_str().filter(|s| !s.trim().is_empty()).or(a["id"].as_str()).unwrap_or("another chat");
+            Some(OtherChat { name: name.chars().take(40).collect(), worker })
+        })
+        .collect()
+}
+
+/// Ports that belong to tools in Hangar's Tools list, with the tool's name.
+fn tool_ports() -> HashMap<u16, String> {
+    crate::registry::load().map(|r| r.tools.into_iter().filter_map(|t| Some((t.port?, t.name))).collect()).unwrap_or_default()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Verdict {
+    close: bool,
+    why: String,
+}
+
+fn keep(why: impl Into<String>) -> Verdict {
+    Verdict { close: false, why: why.into() }
+}
+
+/// Hangar's call for each process the session started (`cands`, from `pick`).
+fn judge(procs: &[P], cands: &[(u32, &'static str)], net: &Net, others: &[OtherChat], tools: &HashMap<u16, String>) -> HashMap<u32, Verdict> {
+    let by_pid: HashMap<u32, &P> = procs.iter().map(|p| (p.pid, p)).collect();
+    let mine: HashSet<u32> = cands.iter().map(|c| c.0).collect();
+    // Every process under another running chat, with that chat's name.
+    let mut theirs: HashMap<u32, &str> = HashMap::new();
+    for o in others {
+        theirs.insert(o.worker, &o.name);
+        for d in descendants(procs, o.worker) {
+            theirs.entry(d).or_insert(&o.name);
+        }
+    }
+    let name_of = |pid: u32| by_pid.get(&pid).map(|p| p.name.clone()).unwrap_or_else(|| format!("process {pid}"));
+    let mut out: HashMap<u32, Verdict> = HashMap::new();
+    for &(pid, _) in cands {
+        let Some(p) = by_pid.get(&pid) else { continue };
+        let ports = net.listen.get(&pid).cloned().unwrap_or_default();
+        let v = if let Some(w) = monitor::refusal(&p.name) {
+            keep(format!("{} {w}", p.name))
+        } else if likely_yours(&p.name) {
+            keep("one of your own apps; close it yourself when you're done with it")
+        } else if let Some(chat) = theirs.get(&pid) {
+            keep(format!("runs under \"{chat}\", which is still open"))
+        } else if let Some((port, tool)) = ports.iter().find_map(|port| tools.get(port).map(|t| (port, t))) {
+            keep(format!("serves :{port}, the {tool} tool in Hangar's Tools list"))
+        } else if let Some((port, user)) = ports.iter().find_map(|port| {
+            net.conns
+                .iter()
+                .find(|(c, p2)| p2 == port && *c != pid && !mine.contains(c))
+                .map(|(c, _)| (port, theirs.get(c).map(|chat| format!("\"{chat}\"")).unwrap_or_else(|| name_of(*c))))
+        }) {
+            keep(format!("{user} is still using it on :{port}"))
+        } else if ports.is_empty() {
+            Verdict { close: true, why: "only this chat used it".into() }
+        } else {
+            Verdict { close: true, why: format!("only this chat used it (:{})", ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", :")) }
+        };
+        out.insert(pid, v);
+    }
+    // A launcher stays open while anything it runs stays open.
+    loop {
+        let staying: Vec<u32> = out.iter().filter(|(_, v)| !v.close).map(|(p, _)| *p).collect();
+        let mut changed = false;
+        for pid in staying {
+            for up in ancestors(procs, pid) {
+                if let Some(v) = out.get_mut(&up) {
+                    if v.close {
+                        *v = keep(format!("runs {}, which stays open", name_of(pid)));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    out
 }
 
 /// Apps that inherit a session's id when it opens them, but are yours to close.
@@ -160,8 +318,8 @@ pub struct SessionProcs {
     procs: Vec<SessionProc>,
 }
 
-fn rows(procs: &[P], picked: &[(u32, &'static str)]) -> Vec<SessionProc> {
-    let ports = monitor::listening_ports();
+fn rows(procs: &[P], picked: &[(u32, &'static str)], net: &Net, verdicts: &HashMap<u32, Verdict>) -> Vec<SessionProc> {
+    let ports = &net.listen;
     let by_pid: HashMap<u32, &P> = procs.iter().map(|p| (p.pid, p)).collect();
     let mut out: Vec<SessionProc> = picked
         .iter()
@@ -176,11 +334,13 @@ fn rows(procs: &[P], picked: &[(u32, &'static str)]) -> Vec<SessionProc> {
                 via,
                 refused: monitor::refusal(&p.name).map(|w| format!("{} {w}", p.name)),
                 yours: likely_yours(&p.name),
+                close: verdicts.get(pid).is_some_and(|v| v.close),
+                why: verdicts.get(pid).map(|v| v.why.clone()).unwrap_or_default(),
             })
         })
         .collect();
-    // Servers first (they hold ports), then the biggest.
-    out.sort_by(|a, b| a.ports.is_empty().cmp(&b.ports.is_empty()).then(b.mem.cmp(&a.mem)));
+    // What closes first, then servers (they hold ports), then the biggest.
+    out.sort_by(|a, b| b.close.cmp(&a.close).then(a.ports.is_empty().cmp(&b.ports.is_empty())).then(b.mem.cmp(&a.mem)));
     out
 }
 
@@ -200,11 +360,13 @@ pub async fn chats_procs(session_id: String) -> Result<SessionProcs, String> {
         let worker = live.as_ref().and_then(|a| a["pid"].as_u64()).map(|p| p as u32);
         let procs = snapshot();
         let picked = pick(&procs, &session_id, worker, std::process::id());
+        let net = netstat();
+        let verdicts = judge(&procs, &picked, &net, &other_chats(&session_id), &tool_ports());
         Ok(SessionProcs {
             running: live.is_some(),
             kind: live.as_ref().and_then(|a| a["kind"].as_str()).unwrap_or("").to_string(),
             worker,
-            procs: rows(&procs, &picked),
+            procs: rows(&procs, &picked, &net, &verdicts),
         })
     })
     .await
@@ -219,8 +381,14 @@ pub struct Closed {
     killed: Vec<String>,
     /// Ones still alive afterwards.
     left: Vec<String>,
-    /// The archive folder, "" when not archived (or nothing was left on disk).
+    /// "name: why" of each process left running on purpose (another chat or app uses it).
+    kept: Vec<String>,
+    /// The archive folder, "" when nothing was left on disk.
     archived: String,
+    /// The wipe that followed: note kept, files recycled. None when there was nothing to wipe.
+    wiped: Option<crate::wipe::Wiped>,
+    /// Why the wipe didn't happen (the note couldn't be written); the chat is then archived only.
+    wipe_error: String,
 }
 
 fn wait_gone(session_id: &str, secs: u64) -> Result<bool, String> {
@@ -252,11 +420,11 @@ fn kill_exact(targets: &HashMap<u32, (u64, String)>) -> Vec<String> {
     killed
 }
 
-/// Ends the session, kills its processes except the pids in `keep`, and (with `archive`) moves
-/// its conversation into the chat archive.
+/// Close: ends the session, closes the processes only it was using (`judge`), then archives
+/// and wipes the chat like Done & wipe (a short note kept, the rest to the Recycle Bin).
 #[tauri::command]
-pub async fn chats_close(id: String, session_id: String, cwd: String, name: String, keep: Vec<u32>, archive: bool) -> Result<Closed, String> {
-    tauri::async_runtime::spawn_blocking(move || close_blocking(&id, &session_id, &cwd, &name, &keep, archive))
+pub async fn chats_close(id: String, session_id: String, cwd: String, name: String) -> Result<Closed, String> {
+    tauri::async_runtime::spawn_blocking(move || close_blocking(&id, &session_id, &cwd, &name))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -271,7 +439,7 @@ fn job_id(session_id: &str) -> Result<String, String> {
         .unwrap_or_default())
 }
 
-fn close_blocking(id: &str, session_id: &str, cwd: &str, name: &str, keep: &[u32], archive: bool) -> Result<Closed, String> {
+fn close_blocking(id: &str, session_id: &str, cwd: &str, name: &str) -> Result<Closed, String> {
     check(id, session_id)?;
     let found;
     let id = if id.is_empty() {
@@ -284,16 +452,9 @@ fn close_blocking(id: &str, session_id: &str, cwd: &str, name: &str, keep: &[u32
     let live = chats::live_entry(session_id)?;
     let worker = live.as_ref().and_then(|a| a["pid"].as_u64()).map(|p| p as u32);
     let before = snapshot();
-    let mut targets: HashMap<u32, (u64, String)> = HashMap::new();
-    let mut add = |procs: &[P], picked: Vec<(u32, &'static str)>| {
-        for (pid, _) in picked {
-            if let Some(p) = procs.iter().find(|p| p.pid == pid) {
-                targets.entry(pid).or_insert((p.start, p.name.clone()));
-            }
-        }
-    };
     // Matched before the session ends: once its process is gone, "runs under it" can't be seen.
-    add(&before, pick(&before, session_id, worker, me));
+    let mut cands: Vec<(u32, &'static str)> = pick(&before, session_id, worker, me);
+    let starts: HashMap<u32, u64> = before.iter().map(|p| (p.pid, p.start)).collect();
 
     // 1. End the session.
     let mut ended = false;
@@ -324,10 +485,32 @@ fn close_blocking(id: &str, session_id: &str, cwd: &str, name: &str, keep: &[u32
         ended = true;
     }
 
-    // 2. Everything it started, including anything that appeared while it was stopping.
+    // 2. Everything it started, including anything that appeared while it was stopping, that
+    // only this session was using. Decided now, with the session gone, so its own connections
+    // don't count as "someone else uses this".
     let after = snapshot();
-    add(&after, pick(&after, session_id, None, me));
-    targets.retain(|pid, (_, name)| !keep.contains(pid) && monitor::refusal(name).is_none() && *pid != me);
+    let after_start: HashMap<u32, u64> = after.iter().map(|p| (p.pid, p.start)).collect();
+    // A pid from before only counts while it is still that same process.
+    cands.retain(|(pid, _)| after_start.get(pid).is_some() && after_start.get(pid) == starts.get(pid));
+    for c in pick(&after, session_id, None, me) {
+        if !cands.iter().any(|x| x.0 == c.0) {
+            cands.push(c);
+        }
+    }
+    let verdicts = judge(&after, &cands, &netstat(), &other_chats(session_id), &tool_ports());
+    let mut targets: HashMap<u32, (u64, String)> = HashMap::new();
+    let mut kept = Vec::new();
+    for (pid, _) in &cands {
+        let Some(p) = after.iter().find(|p| p.pid == *pid) else { continue };
+        match verdicts.get(pid) {
+            Some(v) if v.close && *pid != me => {
+                targets.insert(*pid, (p.start, p.name.clone()));
+            }
+            Some(v) => kept.push(format!("{} ({pid}): {}", p.name, v.why)),
+            None => {}
+        }
+    }
+    kept.sort();
     let killed = kill_exact(&targets);
     std::thread::sleep(Duration::from_millis(800));
     let still: HashMap<u32, u64> = snapshot().into_iter().map(|p| (p.pid, p.start)).collect();
@@ -338,12 +521,20 @@ fn close_blocking(id: &str, session_id: &str, cwd: &str, name: &str, keep: &[u32
         .collect();
     left.sort();
 
-    // 3. The conversation goes to the archive (moved, not deleted).
+    // 3. The conversation is archived, then wiped: a short note kept, the rest to the Recycle Bin.
     // Terminal / VS Code sessions have no job folder; their archive folder takes the session id's
     // first 8 characters, which is how Claude Code names job ids too.
     let label = if id.is_empty() { &session_id[..session_id.len().min(8)] } else { id };
-    let archived = if archive { chats::done_blocking(label, session_id, cwd, name)? } else { String::new() };
-    Ok(Closed { ended, killed, left, archived })
+    let archived = chats::done_blocking(label, session_id, cwd, name)?;
+    let (wiped, wipe_error) = if archived.is_empty() {
+        (None, String::new())
+    } else {
+        match crate::wipe::wipe_archived(&archived) {
+            Ok(w) => (Some(w), String::new()),
+            Err(e) => (None, e),
+        }
+    };
+    Ok(Closed { ended, killed, left, kept, archived, wiped, wipe_error })
 }
 
 #[cfg(test)]
@@ -373,6 +564,87 @@ mod tests {
         got.sort();
         // 11 (bash) launched Hangar, so it is spared too: ending it could take Hangar along.
         assert_eq!(got, vec![(12, "child"), (13, "child"), (20, "env")]);
+    }
+
+    #[test]
+    fn reads_listeners_and_local_connections() {
+        let text = "\
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    0.0.0.0:5173           0.0.0.0:0              LISTENING       12
+  TCP    127.0.0.1:50001        127.0.0.1:5173         ESTABLISHED     77
+  TCP    127.0.0.1:5173         127.0.0.1:50001        ESTABLISHED     12
+  TCP    172.16.0.5:50002      172.16.0.5:8188       ESTABLISHED     78
+  TCP    172.16.0.5:50003      140.82.112.3:443       ESTABLISHED     79
+  TCP    [::]:8188              [::]:0                 LISTENING       13
+  TCP    [::1]:50004            [::1]:8188             ESTABLISHED     80
+";
+        let net = parse_netstat(text);
+        assert_eq!(net.listen[&12], vec![5173]);
+        assert_eq!(net.listen[&13], vec![8188]);
+        // Internet connections don't count; the server's own side of a connection is harmless.
+        assert!(net.conns.contains(&(77, 5173)) && net.conns.contains(&(78, 8188)) && net.conns.contains(&(80, 8188)));
+        assert!(!net.conns.iter().any(|c| c.0 == 79));
+    }
+
+    /// Close decides on its own: what only this chat used closes; anything another chat, app,
+    /// Hangar tool or Windows still needs stays open, and so does whatever launched it.
+    #[test]
+    fn closes_only_what_no_one_else_uses() {
+        let procs = vec![
+            p(10, 1, "claude.exe", 100, None),           // this chat
+            p(11, 10, "bash.exe", 110, Some(SID)),       // its shell
+            p(12, 11, "node.exe", 120, Some(SID)),       // its dev server :5173, nobody else connected
+            p(13, 11, "cmd.exe", 121, Some(SID)),        // launcher of 14
+            p(14, 13, "python.exe", 122, Some(SID)),     // a server :8000 the other chat talks to
+            p(15, 11, "python.exe", 123, Some(SID)),     // :8188, a Hangar tool (Image tool)
+            p(16, 11, "Code.exe", 124, Some(SID)),       // VS Code it opened
+            p(17, 11, "svchost.exe", 125, Some(SID)),    // part of Windows
+            p(18, 11, "node.exe", 126, Some(SID)),       // its test runner, no port
+            p(20, 1, "claude.exe", 200, None),           // another chat
+            p(21, 20, "node.exe", 210, Some("other")),   // the other chat's client of :8000
+            p(22, 20, "esbuild.exe", 211, Some(SID)),    // carries this id, but runs under the other chat
+            p(30, 1, "chrome.exe", 50, None),            // a browser tab on :5174
+            p(19, 11, "vite.exe", 127, Some(SID)),       // :5174, open in the browser
+        ];
+        let mut cands = pick(&procs, SID, Some(10), 999);
+        cands.push((22, "env"));
+        let net = Net {
+            listen: HashMap::from([(12, vec![5173]), (14, vec![8000]), (15, vec![8188]), (19, vec![5174])]),
+            conns: vec![(21, 8000), (30, 5174), (11, 5173)], // 11 is this chat's own shell: doesn't count
+        };
+        let others = vec![OtherChat { name: "Other chat".into(), worker: 20 }];
+        let tools = HashMap::from([(8188u16, "Image tool".to_string())]);
+        let v = judge(&procs, &cands, &net, &others, &tools);
+        let closes = |pid: u32| v[&pid].close;
+        assert!(closes(12) && closes(18), "only this chat used them: {v:?}");
+        assert!(!closes(14) && v[&14].why.contains("Other chat"), "{:?}", v[&14]);
+        assert!(!closes(13) && v[&13].why.contains("python.exe"), "the launcher of a kept server stays: {:?}", v[&13]);
+        assert!(!closes(15) && v[&15].why.contains("Image tool"));
+        assert!(!closes(16) && v[&16].why.contains("your own apps"));
+        assert!(!closes(17));
+        assert!(!closes(19) && v[&19].why.contains("chrome.exe"), "{:?}", v[&19]);
+        assert!(!closes(22) && v[&22].why.contains("Other chat"));
+        // The shell launched kept servers, so it stays too.
+        assert!(!closes(11));
+    }
+
+    /// Read-only: what Close would close and keep for every chat running now. Kills nothing.
+    /// `cargo test --lib live_judge_all -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_judge_all() {
+        let procs = snapshot();
+        let net = netstat();
+        let tools = tool_ports();
+        for a in chats::agents_json(false).unwrap() {
+            let (Some(sid), Some(worker)) = (a["sessionId"].as_str(), a["pid"].as_u64()) else { continue };
+            let cands = pick(&procs, sid, Some(worker as u32), std::process::id());
+            let v = judge(&procs, &cands, &net, &other_chats(sid), &tools);
+            eprintln!("== {} ({})", a["name"].as_str().unwrap_or(""), &sid[..8]);
+            for r in rows(&procs, &cands, &net, &v) {
+                eprintln!("   {:6} {:<18} {:>6} {}", if r.close { "close" } else { "stay" }, r.name, r.pid, r.why);
+            }
+        }
     }
 
     #[test]
