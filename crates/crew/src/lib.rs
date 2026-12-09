@@ -14,6 +14,7 @@
 //! Connections are iroh QUIC: direct between the two machines when possible, otherwise through a
 //! public relay that only forwards encrypted bytes. Each machine is known by its public key.
 
+pub mod assist;
 pub mod code;
 mod dns;
 pub mod git;
@@ -31,6 +32,7 @@ pub use chat::{ShareView, SuggestionView};
 pub use host::{Change, ChatLine, ChatRef, Host};
 pub use repo::ProposalView;
 pub use usage::{clean_usage, FriendUsage};
+pub use assist::{AssistStatus, LogEntry as AssistLogEntry};
 pub use store::{Member, Rule, ShareKind};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -134,6 +136,8 @@ struct Inner {
     online: AtomicBool,
     /// One room file write at a time.
     talk: Mutex<()>,
+    /// Remote help sessions.
+    assist: assist::Hub,
 }
 
 fn load_key(dir: &Path) -> Result<SecretKey> {
@@ -186,6 +190,7 @@ impl Crew {
             Net::Internet => Endpoint::builder(presets::N0).dns_resolver(dns::resolver()),
             Net::Local => Endpoint::builder(presets::Minimal),
         };
+        let host_desk = host.desk();
         let ep = builder.secret_key(key).alpns(vec![ALPN.to_vec()]).bind().await.map_err(|e| anyhow!("couldn't open the network: {e}"))?;
         let crew = Crew {
             inner: Arc::new(Inner {
@@ -199,10 +204,20 @@ impl Crew {
                 conns: tokio::sync::Mutex::new(HashMap::new()),
                 online: AtomicBool::new(net == Net::Local),
                 talk: Mutex::new(()),
+                assist: assist::Hub::new(host_desk),
             }),
         };
         let c = crew.clone();
         tokio::spawn(async move { c.accept_loop().await });
+        // Remote help questions and sessions run out on time.
+        let weak = Arc::downgrade(&crew.inner);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                let Some(inner) = weak.upgrade() else { break };
+                Crew { inner }.assist_tick();
+            }
+        });
         if net == Net::Internet {
             let c = crew.clone();
             tokio::spawn(async move {
@@ -215,6 +230,7 @@ impl Crew {
 
     /// Closes connections politely.
     pub async fn shutdown(&self) {
+        self.assist_end_all("Crew was turned off");
         self.inner.ep.close().await;
     }
 
@@ -331,6 +347,7 @@ impl Crew {
             st.suggestions.retain(|s| !(s.peer == peer && s.state == store::SuggestionState::Waiting));
             Ok(())
         })?;
+        self.assist_forget(peer);
         if let Some(c) = self.inner.conns.lock().await.remove(peer) {
             c.close(0u32.into(), b"unpaired");
         }
@@ -437,6 +454,13 @@ impl Crew {
                     Ok((req, n)) => match c.admit(&remote, &req, n) {
                         // Only a confirmed peer's proposal gets its attachment read.
                         Ok(()) => match wire::read_blob(&mut recv, n).await {
+                            // The remote help screen stream answers with many frames.
+                            Ok(_) if matches!(req, Request::AssistWatch { .. }) => {
+                                if let Request::AssistWatch { id } = req {
+                                    c.serve_assist_watch(&remote, &id, send).await;
+                                }
+                                return;
+                            }
                             Ok(blob) => c.handle(&remote, &conn, req, blob).await.unwrap_or_else(fail),
                             Err(e) => fail(e),
                         },
@@ -502,6 +526,11 @@ impl Crew {
             Request::TalkRead { share, after } => self.serve_talk_read(remote, &share, after).map(|v| (v, Vec::new())),
             Request::TalkPost { share, text, picture } => self.serve_talk_post(remote, &share, &text, picture.as_deref(), blob).map(|v| (v, Vec::new())),
             Request::TalkPicture { share, file } => self.serve_talk_picture(remote, &share, &file),
+            Request::AssistAsk { id, kind, reason } => self.serve_assist_ask(remote, &id, kind, &reason).await.map(|v| (v, Vec::new())),
+            Request::AssistWatch { .. } => bail!("unexpected"),
+            Request::AssistInput { id, events } => self.serve_assist_input(remote, &id, &events).map(|v| (v, Vec::new())),
+            Request::AssistScreen { id, screen } => self.serve_assist_screen(remote, &id, screen).map(|v| (v, Vec::new())),
+            Request::AssistStop { id } => self.serve_assist_stop(remote, &id).map(|v| (v, Vec::new())),
         }
     }
 

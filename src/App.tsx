@@ -7,6 +7,7 @@ import { AssistantDock } from "./components/AssistantDock";
 import { ToolEditor } from "./components/ToolEditor";
 import { ConfirmDialog, Toasts } from "./components/Overlays";
 import { RoomAlerts } from "./components/RoomAlerts";
+import { AssistViewer } from "./components/AssistViewer";
 import { ContextMenu } from "./components/ContextMenu";
 import { CloseSession } from "./components/CloseSession";
 import { HomeView } from "./views/HomeView";
@@ -282,6 +283,7 @@ export default function App() {
       <ContextMenu />
       <Toasts />
       <RoomAlerts />
+      <AssistViewer />
     </div>
   );
 }

@@ -23,6 +23,9 @@ pub struct State {
     pub proposals: Vec<Proposal>,
     #[serde(default)]
     pub clones: Vec<RepoClone>,
+    /// "Let paired people ask to see my screen" (remote help). Off until switched on.
+    #[serde(default)]
+    pub assist_allowed: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

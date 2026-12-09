@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "assist",
+  "description": "Remote help: the question, the bar with Stop, and the border shown while sharing the screen",
+  "windows": ["assist-ask", "assist-bar", "assist-border"],
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
+}

@@ -61,6 +61,10 @@ impl crew::Host for HangarHost {
 
     fn changed(&self, what: Change) {
         let _ = self.app.emit("hangar://crew", what);
+        if what == Change::Assist {
+            let app = self.app.clone();
+            tauri::async_runtime::spawn(async move { assist_windows(&app).await });
+        }
     }
 
     fn usage(&self) -> Option<Value> {
@@ -139,6 +143,7 @@ pub async fn crew_enable(app: tauri::AppHandle, on: bool) -> Result<CrewStatus, 
         start(&app).await?;
     } else if let Some(c) = app.state::<CrewState>().crew.lock().await.take() {
         c.shutdown().await;
+        assist_windows(&app).await;
     }
     crew_status(app).await
 }
@@ -384,4 +389,221 @@ pub async fn crew_branches(path: String) -> Result<Vec<String>, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+// ---- remote help: one paired person sees (and, if allowed, controls) the other's screen ----
+// The rules live in the crate (`crew::assist`): off until switched on, every step a question the
+// sharer answers, local input wins, 15 minutes at most. Here: the commands, and the sharer's three
+// windows (the question, the bar with Stop, the colored border), which open and close with it.
+
+const ASK_WINDOW: &str = "assist-ask";
+const BAR_WINDOW: &str = "assist-bar";
+const BORDER_WINDOW: &str = "assist-border";
+
+/// One window change at a time.
+static WINDOWS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn assist_window(app: &tauri::AppHandle, label: &str, title: &str) -> Option<tauri::WebviewWindow> {
+    if let Some(w) = app.get_webview_window(label) {
+        return Some(w);
+    }
+    let border = label == BORDER_WINDOW;
+    let w = tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into()))
+        .title(title)
+        .inner_size(460.0, 300.0)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(label != ASK_WINDOW)
+        .resizable(false)
+        .focused(false)
+        .focusable(!border)
+        .visible(false)
+        .build()
+        .map_err(|e| eprintln!("remote help: {label} window: {e}"))
+        .ok()?;
+    if border {
+        let _ = w.set_ignore_cursor_events(true);
+        #[cfg(windows)]
+        if let Ok(h) = w.hwnd() {
+            crew::assist::window::click_through(h.0 as isize);
+        }
+    }
+    Some(w)
+}
+
+/// Puts a window at a physical rectangle and shows it on top, without taking focus.
+fn place(w: &tauri::WebviewWindow, x: i32, y: i32, width: u32, height: u32) {
+    let _ = w.set_size(tauri::PhysicalSize::new(width.max(1), height.max(1)));
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    #[cfg(windows)]
+    if let Ok(h) = w.hwnd() {
+        crew::assist::window::show_on_top(h.0 as isize);
+        return;
+    }
+    let _ = w.show();
+}
+
+fn close_window(app: &tauri::AppHandle, label: &str) {
+    if let Some(w) = app.get_webview_window(label) {
+        let _ = w.destroy();
+    }
+}
+
+/// Scale of the screen at a physical point (1.0 when unknown).
+fn scale_at(app: &tauri::AppHandle, x: i32, y: i32) -> f64 {
+    app.monitor_from_point(x as f64, y as f64).ok().flatten().map(|m| m.scale_factor()).unwrap_or(1.0)
+}
+
+/// Opens or closes the sharer's windows to match the session.
+async fn assist_windows(app: &tauri::AppHandle) {
+    let _one = WINDOWS.lock().await;
+    let c = app.state::<CrewState>().crew.lock().await.clone();
+    let st = c.map(|c| c.assist_status());
+    let incoming = st.as_ref().and_then(|s| s.incoming.clone());
+    let sharing = st.as_ref().and_then(|s| s.sharing.clone());
+
+    match &incoming {
+        Some(q) => {
+            let new = app.get_webview_window(ASK_WINDOW).is_none();
+            if let Some(w) = assist_window(app, ASK_WINDOW, "Remote help request") {
+                if new {
+                    // The middle of the main screen (or the shared one during a session).
+                    let r = sharing.as_ref().map(|s| s.rect).filter(|r| r.w > 0).or_else(|| {
+                        app.primary_monitor().ok().flatten().map(|m| crew::assist::input::Rect { x: m.position().x, y: m.position().y, w: m.size().width as i32, h: m.size().height as i32 })
+                    });
+                    let r = r.unwrap_or(crew::assist::input::Rect { x: 0, y: 0, w: 1280, h: 720 });
+                    let s = scale_at(app, r.x + r.w / 2, r.y + r.h / 2);
+                    let (ww, wh) = ((460.0 * s) as i32, (match q.kind {
+                        crew::assist::state::Kind::View => 270.0,
+                        crew::assist::state::Kind::Control => 245.0,
+                        crew::assist::state::Kind::More => 225.0,
+                    } * s) as i32);
+                    place(&w, r.x + (r.w - ww) / 2, r.y + (r.h - wh) / 3, ww as u32, wh as u32);
+                    let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+                }
+            }
+        }
+        None => close_window(app, ASK_WINDOW),
+    }
+
+    match &sharing {
+        Some(s) if s.rect.w > 0 => {
+            let r = s.rect;
+            let sc = scale_at(app, r.x + r.w / 2, r.y + r.h / 2);
+            if let Some(w) = assist_window(app, BORDER_WINDOW, "Remote help border") {
+                place(&w, r.x, r.y, r.w as u32, r.h as u32);
+            }
+            if let Some(w) = assist_window(app, BAR_WINDOW, "Remote help") {
+                let (bw, bh) = ((600.0 * sc) as i32, (64.0 * sc) as i32);
+                // Keep a bar the sharer dragged elsewhere where they put it, unless the screen changed.
+                let at = w.outer_position().ok();
+                let on_screen = at.is_some_and(|p| p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h) && w.is_visible().unwrap_or(false);
+                if on_screen {
+                    let p = at.unwrap();
+                    place(&w, p.x, p.y, bw as u32, bh as u32);
+                } else {
+                    place(&w, r.x + (r.w - bw) / 2, r.y + (8.0 * sc) as i32, bw as u32, bh as u32);
+                }
+            }
+        }
+        _ => {
+            close_window(app, BAR_WINDOW);
+            close_window(app, BORDER_WINDOW);
+        }
+    }
+}
+
+async fn crew_or_off(app: &tauri::AppHandle) -> Option<Crew> {
+    app.state::<CrewState>().crew.lock().await.clone()
+}
+
+/// Remote help as this PC sees it: a question waiting, a screen being shared, or helping someone.
+/// None while Crew is off.
+#[tauri::command]
+pub async fn crew_assist_status(app: tauri::AppHandle) -> Result<Option<crew::AssistStatus>, String> {
+    Ok(crew_or_off(&app).await.map(|c| c.assist_status()))
+}
+
+/// "Let paired people ask to see my screen".
+#[tauri::command]
+pub async fn crew_assist_allow(app: tauri::AppHandle, on: bool) -> Result<(), String> {
+    get(&app).await?.set_assist_allowed(on).map_err(e)
+}
+
+/// Asks a paired person to see their screen. Returns the session id; the answer shows in the status.
+#[tauri::command]
+pub async fn crew_assist_request(app: tauri::AppHandle, peer: String, reason: String) -> Result<String, String> {
+    get(&app).await?.assist_request(&peer, &reason).map_err(e)
+}
+
+/// My answer to the question on screen. Only this PC's own windows call it: there is no other way in.
+#[tauri::command]
+pub async fn crew_assist_answer(app: tauri::AppHandle, id: String, allow: bool) -> Result<(), String> {
+    get(&app).await?.assist_answer(&id, allow).map_err(e)
+}
+
+/// Asks the person I'm helping for control ("control") or more time ("more").
+#[tauri::command]
+pub async fn crew_assist_ask(app: tauri::AppHandle, kind: String) -> Result<(), String> {
+    let k = match kind.as_str() {
+        "control" => crew::assist::state::Kind::Control,
+        "more" => crew::assist::state::Kind::More,
+        _ => return Err("Ask for control or more time".into()),
+    };
+    get(&app).await?.assist_ask(k).map_err(e)
+}
+
+#[tauri::command]
+pub async fn crew_assist_view_only(app: tauri::AppHandle) -> Result<(), String> {
+    get(&app).await?.assist_view_only().map_err(e)
+}
+
+#[tauri::command]
+pub async fn crew_assist_stop(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    if let Some(c) = crew_or_off(&app).await {
+        c.assist_stop(&id);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn crew_assist_dismiss(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(c) = crew_or_off(&app).await {
+        c.assist_dismiss();
+    }
+    Ok(())
+}
+
+/// My mouse and keys for the screen I'm helping with. Returns true while they are paused because
+/// the other person is using their own mouse or keyboard.
+#[tauri::command]
+pub async fn crew_assist_input(app: tauri::AppHandle, events: Vec<crew::assist::input::InputEvent>) -> Result<bool, String> {
+    get(&app).await?.assist_input(events).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn crew_assist_screen(app: tauri::AppHandle, screen: usize) -> Result<(), String> {
+    get(&app).await?.assist_screen(screen).await.map_err(e)
+}
+
+/// The newest frame of the screen I'm helping with, after `after`, waiting up to 1.5 s.
+/// Bytes: `[u32 header length][JSON {seq, w, h}][JPEG]`; just 4 zero bytes when there's none.
+#[tauri::command]
+pub async fn crew_assist_frame(app: tauri::AppHandle, after: u64) -> Result<tauri::ipc::Response, String> {
+    let Some(c) = crew_or_off(&app).await else { return Ok(tauri::ipc::Response::new(vec![0; 4])) };
+    let Some(f) = c.assist_frame(after, 1500).await else { return Ok(tauri::ipc::Response::new(vec![0; 4])) };
+    let head = serde_json::to_vec(&serde_json::json!({"seq": f.seq, "w": f.w, "h": f.h})).unwrap_or_default();
+    let mut out = Vec::with_capacity(4 + head.len() + f.jpeg.len());
+    out.extend_from_slice(&(head.len() as u32).to_be_bytes());
+    out.extend_from_slice(&head);
+    out.extend_from_slice(&f.jpeg);
+    Ok(tauri::ipc::Response::new(out))
+}
+
+/// Past remote help sessions on this PC, newest first (no screen content is ever kept).
+#[tauri::command]
+pub async fn crew_assist_log(app: tauri::AppHandle) -> Result<Vec<crew::AssistLogEntry>, String> {
+    Ok(crew_or_off(&app).await.map(|c| c.assist_log()).unwrap_or_default())
 }

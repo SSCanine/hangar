@@ -28,6 +28,9 @@ import { copyText } from "../lib/clipboard";
 import { mdComponents } from "../lib/markdown";
 import { useStore } from "../lib/store";
 import type { ChatSession } from "../lib/types";
+import { assist, lasted, type AssistLogEntry, type AssistStatus } from "../lib/assist";
+import { AskScreenButton } from "../components/AssistRequest";
+import { useAssistStatus } from "../components/AssistViewer";
 import {
   ago,
   crew,
@@ -248,6 +251,7 @@ function People({ status, peers, reload }: { status: CrewStatus; peers: CrewPeer
             >
               <Gauge size={13} /> {p.share_usage ? "Sharing usage" : "Share usage"}
             </button>
+            <AskScreenButton people={[{ id: p.id, name: p.name }]} />
             <span className="text-faint text-[12.5px]" title={`Security code ${p.code}`}>
               seen {ago(p.last_seen)}
             </span>
@@ -271,6 +275,72 @@ function People({ status, peers, reload }: { status: CrewStatus; peers: CrewPeer
           </div>
         ))}
       </div>
+    </Section>
+  );
+}
+
+/* ---------------- remote help ---------------- */
+
+function RemoteHelp({ paired }: { paired: boolean }) {
+  const { busy, run } = useRun();
+  const st: AssistStatus | null = useAssistStatus(3000);
+  const [log, setLog] = useState<AssistLogEntry[]>([]);
+  useEffect(() => {
+    void assist.log().then((l) => setLog(l ?? []), () => {});
+  }, [st?.sharing?.id, st?.helping?.phase]);
+  if (!st) return null;
+  const on = st.allowed;
+  return (
+    <Section title="Remote help" hint="See a paired person's screen to help them with something, like signing in. Every step needs their Allow.">
+      <div className="rounded-xl border border-line bg-night p-4">
+        <div className="flex items-start gap-3">
+          <div className="flex-1">
+            <div className="text-[13.5px] font-medium">Let paired people ask to see my screen</div>
+            <p className="text-[12.5px] text-faint mt-0.5">
+              {st.supported
+                ? on
+                  ? "On: a paired person can ask, and you answer every request yourself. Requests from anyone else are ignored."
+                  : "Off: nobody can even ask. You can still help others without this."
+                : `${st.unsupported}. You can still help others from here.`}
+            </p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={on}
+            aria-label="Let paired people ask to see my screen"
+            disabled={!st.supported || !!busy}
+            onClick={() => void run("allow", () => assist.allow(!on), on ? "Remote help requests are off" : "Paired people can now ask to see your screen")}
+            className={clsx("relative w-11 h-6 rounded-full shrink-0 transition-colors disabled:opacity-40", on ? "bg-gold" : "bg-raise border border-line")}
+          >
+            <span className={clsx("absolute top-1 w-4 h-4 rounded-full transition-all", on ? "left-6 bg-night" : "left-1 bg-dim")} />
+          </button>
+        </div>
+        <ul className="mt-3 space-y-1.5 text-[12.5px] text-dim list-disc pl-5">
+          <li>Each request shows a prompt you answer. Nothing is approved ahead of time, and a prompt you ignore closes after a minute as a no.</li>
+          <li>While your screen is shared, a colored border and a bar with Stop stay on top. Ctrl+Alt+End stops it too, and it ends by itself after 15 minutes.</li>
+          <li>Control of your mouse and keyboard is a separate Allow. Your own mouse and keyboard always win: use them and remote input pauses.</li>
+          <li>Windows security prompts (like "Do you want to allow this app to make changes?") and Ctrl+Alt+Del can't be seen or clicked remotely: you click those yourself. Apps running as administrator can't be controlled either.</li>
+          <li>Nothing is recorded. Both sides keep a short log: who, when, how long, and whether control was used.</li>
+        </ul>
+        {paired && <p className="mt-3 text-[12.5px] text-faint">To help someone, use Ask to see screen next to their name above. They need this setting on.</p>}
+      </div>
+      {log.length > 0 && (
+        <div className="mt-3">
+          <div className="text-[12px] uppercase tracking-wider text-faint mb-1.5">Recent sessions</div>
+          <div className="grid gap-1">
+            {log.slice(0, 6).map((l, i) => (
+              <div key={i} className="flex items-center gap-2 text-[12.5px] text-dim px-1">
+                <span className="text-moon">{l.role === "shared" ? `${l.name} saw your screen` : `You saw ${l.name}'s screen`}</span>
+                <span>· {lasted(l.end - l.start)}</span>
+                {l.control && <span className="text-bad">· with control</span>}
+                <span className="text-faint truncate">· {l.how}</span>
+                <span className="flex-1" />
+                <span className="text-faint shrink-0">{ago(l.start)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </Section>
   );
 }
@@ -935,6 +1005,7 @@ function Off({ onOn, busy }: { onOn: () => void; busy: boolean }) {
         <li>Pair with friends who use Hangar (or another app built on Crew), at home or anywhere else. Each pairing is checked with a code you compare together.</li>
         <li>Share a Claude chat: they read it live and suggest messages. You approve each one, or let a person straight in.</li>
         <li>Share a git repo: everyone works on their own copy with their own Claude. Changes come back as proposals and go in once everyone approves.</li>
+        <li>Remote help: see a paired person's screen to help them sign in to something, and (if they allow it) use their mouse and keyboard. Every step needs their Allow.</li>
         <li>Nothing else on this computer is visible to them: no other chats, files or history.</li>
       </ul>
       <p className="mt-3 text-[12.5px] text-faint">
@@ -1053,6 +1124,8 @@ export function CrewView() {
             )}
 
             <People status={status} peers={peers} reload={() => void reload()} />
+
+            <RemoteHelp paired={peers.some((p) => p.confirmed)} />
 
             <Section
               title="You share"

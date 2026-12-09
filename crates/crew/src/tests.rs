@@ -11,6 +11,56 @@ struct FakeHost {
     sent: StdMutex<Vec<String>>,
     prompts_off: StdMutex<bool>,
     usage: StdMutex<Option<serde_json::Value>>,
+    desk: Arc<FakeDesk>,
+}
+
+/// A pretend desktop: two screens, a picture that changes when told, and input that is only
+/// recorded. Nothing real is captured or clicked.
+#[derive(Default)]
+struct FakeDesk {
+    picture: StdMutex<u8>,
+    sent: StdMutex<Vec<assist::input::OsInput>>,
+    last_local: StdMutex<i64>,
+    on_stop: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    guarded: StdMutex<bool>,
+    secure: StdMutex<bool>,
+}
+
+impl assist::Desk for FakeDesk {
+    fn screens(&self) -> Vec<assist::Screen> {
+        use assist::input::Rect;
+        vec![
+            assist::Screen { name: "Screen 1 (main)".into(), rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, primary: true },
+            assist::Screen { name: "Screen 2".into(), rect: Rect { x: 1920, y: 0, w: 1280, h: 1024 }, primary: false },
+        ]
+    }
+    fn desktop(&self) -> assist::input::Rect {
+        assist::input::Rect { x: 0, y: 0, w: 3200, h: 1080 }
+    }
+    fn grab(&self, area: assist::input::Rect, max_w: u32) -> Result<assist::Grab> {
+        let (w, h) = assist::out_size(area.w, area.h, max_w.min(64));
+        let v = *self.picture.lock().unwrap();
+        Ok(assist::Grab { w: w as u32, h: h as u32, bgra: vec![v; (w * h * 4) as usize] })
+    }
+    fn secure(&self) -> bool {
+        *self.secure.lock().unwrap()
+    }
+    fn send(&self, input: &[assist::input::OsInput]) -> Result<()> {
+        self.sent.lock().unwrap().extend_from_slice(input);
+        Ok(())
+    }
+    fn guard(&self, on_stop: Arc<dyn Fn() + Send + Sync>) -> bool {
+        *self.on_stop.lock().unwrap() = Some(on_stop);
+        *self.guarded.lock().unwrap() = true;
+        true
+    }
+    fn unguard(&self) {
+        *self.on_stop.lock().unwrap() = None;
+        *self.guarded.lock().unwrap() = false;
+    }
+    fn last_local(&self) -> i64 {
+        *self.last_local.lock().unwrap()
+    }
 }
 
 impl Host for FakeHost {
@@ -27,6 +77,9 @@ impl Host for FakeHost {
     }
     fn usage(&self) -> Option<serde_json::Value> {
         self.usage.lock().unwrap().clone()
+    }
+    fn desk(&self) -> Option<Arc<dyn assist::Desk>> {
+        Some(self.desk.clone())
     }
 }
 
@@ -330,4 +383,254 @@ async fn the_room_is_for_people_only() {
     assert!(b.crew.remote_talk_picture(&ida, &share, "../crew-key").await.is_err());
     a.crew.unshare(&share).unwrap();
     assert!(b.crew.remote_talk_read(&ida, &share, 0).await.is_err());
+}
+
+// ---------------------------------------------------------------- remote help
+
+use assist::input::{InputEvent, OsInput};
+use assist::state::{Kind, Mode, Times};
+use assist::HelpPhase;
+
+/// Waits up to 10 s for `f` to hold.
+async fn until(what: &str, f: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+fn quick() -> Times {
+    Times { ask_ms: 1500, session_ms: 60_000, pause_ms: 1000, retry_ms: 400, watch_ms: 5000, frame_ms: 40, beat_ms: 200 }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_help_is_off_until_switched_on_and_needs_a_pairing() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let (aid, _) = pair(&a, &b).await;
+    // Off by default: Ben's request is refused and Ana sees nothing.
+    assert!(!a.crew.assist_status().allowed);
+    b.crew.assist_request(&aid, "help").unwrap();
+    until("refused", || b.crew.assist_status().helping.is_some_and(|h| h.phase == HelpPhase::Ended)).await;
+    let h = b.crew.assist_status().helping.unwrap();
+    assert!(h.note.contains("hasn't turned on remote help"), "{}", h.note);
+    assert!(a.crew.assist_status().incoming.is_none());
+    b.crew.assist_dismiss();
+
+    // Switched on, then Ben unpaired: his request is refused before it reaches Ana.
+    a.crew.set_assist_allowed(true).unwrap();
+    a.crew.remove_peer(&b.crew.id()).await.unwrap();
+    b.crew.assist_request(&aid, "help").unwrap();
+    until("refused", || b.crew.assist_status().helping.is_some_and(|h| h.phase == HelpPhase::Ended)).await;
+    assert!(a.crew.assist_status().incoming.is_none());
+    assert!(a.crew.assist_status().sharing.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_help_view_then_control_with_local_input_winning() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let (aid, _) = pair(&a, &b).await;
+    a.crew.set_assist_times(quick());
+    a.crew.set_assist_allowed(true).unwrap();
+
+    // Ben asks; Ana sees the question with his reason.
+    let id = b.crew.assist_request(&aid, "Sign in to the bank\nsite").unwrap();
+    until("the question", || a.crew.assist_status().incoming.is_some()).await;
+    let q = a.crew.assist_status().incoming.unwrap();
+    assert_eq!((q.name.as_str(), q.kind, q.reason.as_str()), ("Ben", Kind::View, "Sign in to the bank site"));
+    assert_eq!(b.crew.assist_status().helping.unwrap().phase, HelpPhase::Waiting);
+    // Nothing is shared before Allow.
+    assert!(a.crew.assist_status().sharing.is_none());
+    assert!(!*a.host.desk.guarded.lock().unwrap());
+
+    a.crew.assist_answer(&id, true).unwrap();
+    assert!(*a.host.desk.guarded.lock().unwrap(), "the stop key is on while sharing");
+    until("live", || b.crew.assist_status().helping.is_some_and(|h| h.phase == HelpPhase::Live)).await;
+    // A frame arrives, as a JPEG, with Ana's two screens listed.
+    let f = b.crew.assist_frame(0, 5000).await.expect("a frame");
+    assert!(f.jpeg.starts_with(&[0xFF, 0xD8, 0xFF]));
+    until("screens", || b.crew.assist_status().helping.is_some_and(|h| h.screens.len() == 2)).await;
+    let s = a.crew.assist_status().sharing.unwrap();
+    assert_eq!((s.name.as_str(), s.mode, s.hotkey), ("Ben", Mode::View, true));
+    // An unchanged screen sends no new frame; a change does.
+    assert!(b.crew.assist_frame(f.seq, 400).await.is_none());
+    *a.host.desk.picture.lock().unwrap() = 9;
+    let f2 = b.crew.assist_frame(f.seq, 5000).await.expect("a new frame");
+    assert!(f2.seq > f.seq);
+
+    // Seeing isn't controlling.
+    assert!(b.crew.assist_input(vec![InputEvent::Move { x: 0.5, y: 0.5 }]).await.is_err());
+    assert!(a.host.desk.sent.lock().unwrap().is_empty());
+
+    // Control is a second question.
+    b.crew.assist_ask(Kind::Control).unwrap();
+    until("control question", || a.crew.assist_status().incoming.is_some_and(|q| q.kind == Kind::Control)).await;
+    a.crew.assist_answer(&id, true).unwrap();
+    until("control", || b.crew.assist_status().helping.is_some_and(|h| h.mode == Mode::Control && h.asking.is_none())).await;
+    let paused = b
+        .crew
+        .assist_input(vec![InputEvent::Down { x: 0.0, y: 0.0, b: 0 }, InputEvent::KeyDown { code: "KeyA".into() }])
+        .await
+        .unwrap();
+    assert!(!paused);
+    {
+        let sent = a.host.desk.sent.lock().unwrap();
+        assert_eq!(sent[0], OsInput::Move { x: 0, y: 0 });
+        assert_eq!(sent[1], OsInput::Button { b: assist::input::Button::Left, down: true });
+        assert_eq!(sent[2], OsInput::Key { scan: 0x1E, ext: false, down: true });
+    }
+
+    // Ana moves her own mouse: Ben's input is held back and his held button and key let go.
+    *a.host.desk.last_local.lock().unwrap() = crate::store::now_ms();
+    let paused = b.crew.assist_input(vec![InputEvent::Move { x: 0.9, y: 0.9 }]).await.unwrap();
+    assert!(paused);
+    {
+        let sent = a.host.desk.sent.lock().unwrap();
+        assert_eq!(sent.len(), 5);
+        assert!(sent[3..].iter().all(|i| matches!(i, OsInput::Button { down: false, .. } | OsInput::Key { down: false, .. })));
+    }
+    assert!(a.crew.assist_status().sharing.unwrap().paused);
+
+    // The second screen: positions land inside it on the whole desktop.
+    *a.host.desk.last_local.lock().unwrap() = 0;
+    b.crew.assist_screen(1).await.unwrap();
+    b.crew.assist_input(vec![InputEvent::Move { x: 0.0, y: 0.0 }]).await.unwrap();
+    let last = *a.host.desk.sent.lock().unwrap().last().unwrap();
+    let OsInput::Move { x, .. } = last else { panic!("{last:?}") };
+    assert_eq!(x, (1920.0f64 * 65535.0 / 3199.0).round() as i32);
+
+    // Ana drops back to view only: Ben's input stops working at once.
+    a.crew.assist_view_only().unwrap();
+    until("view only", || b.crew.assist_status().helping.is_some_and(|h| h.mode == Mode::View)).await;
+    assert!(b.crew.assist_input(vec![InputEvent::Move { x: 0.1, y: 0.1 }]).await.is_err());
+
+    // Ana stops: both sides end, and both keep a log line.
+    a.crew.assist_stop(&id);
+    assert!(a.crew.assist_status().sharing.is_none());
+    assert!(!*a.host.desk.guarded.lock().unwrap());
+    until("ended on Ben's side", || b.crew.assist_status().helping.is_some_and(|h| h.phase == HelpPhase::Ended)).await;
+    assert!(b.crew.assist_frame(0, 10).await.is_none(), "no frame is kept after the end");
+    let la = a.crew.assist_log();
+    assert_eq!((la[0].name.as_str(), la[0].role.as_str(), la[0].control), ("Ben", "shared", true));
+    let lb = b.crew.assist_log();
+    assert_eq!((lb[0].name.as_str(), lb[0].role.as_str(), lb[0].control), ("Ana", "helped", true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_help_no_no_answer_and_asking_again() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let (aid, _) = pair(&a, &b).await;
+    a.crew.set_assist_times(quick());
+    a.crew.set_assist_allowed(true).unwrap();
+
+    let id = b.crew.assist_request(&aid, "").unwrap();
+    until("question", || a.crew.assist_status().incoming.is_some()).await;
+    a.crew.assist_answer(&id, false).unwrap();
+    until("said no", || b.crew.assist_status().helping.is_some_and(|h| h.phase == HelpPhase::Ended)).await;
+    assert!(b.crew.assist_status().helping.unwrap().note.contains("said no"));
+    assert!(a.crew.assist_status().incoming.is_none() && a.crew.assist_status().sharing.is_none());
+
+    // Right away again: refused for a moment, so a "no" can't be worn down by repeats.
+    b.crew.assist_dismiss();
+    b.crew.assist_request(&aid, "").unwrap();
+    until("refused", || b.crew.assist_status().helping.is_some_and(|h| h.phase == HelpPhase::Ended)).await;
+    assert!(b.crew.assist_status().helping.unwrap().note.contains("Wait a little"));
+    assert!(a.crew.assist_status().incoming.is_none());
+
+    // Unanswered: it runs out and counts as no. Nothing starts by itself.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    b.crew.assist_dismiss();
+    b.crew.assist_request(&aid, "").unwrap();
+    until("question", || a.crew.assist_status().incoming.is_some()).await;
+    until("ran out", || b.crew.assist_status().helping.is_some_and(|h| h.phase == HelpPhase::Ended)).await;
+    assert!(b.crew.assist_status().helping.unwrap().note.contains("didn't answer"));
+    assert!(a.crew.assist_status().sharing.is_none());
+    assert!(!*a.host.desk.guarded.lock().unwrap());
+    assert!(a.crew.assist_log().is_empty(), "nothing was shared");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_help_stops_from_either_side_by_stop_key_and_on_time() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let (aid, _) = pair(&a, &b).await;
+    a.crew.set_assist_times(quick());
+    a.crew.set_assist_allowed(true).unwrap();
+
+    let start = |b: &Side| {
+        b.crew.assist_dismiss();
+        b.crew.assist_request(&aid, "").unwrap()
+    };
+    let live = |a: &Side, b: &Side, id: String| {
+        let a = a.crew.clone();
+        let b = b.crew.clone();
+        async move {
+            until("question", || a.assist_status().incoming.is_some()).await;
+            a.assist_answer(&id, true).unwrap();
+            until("live", || b.assist_status().helping.is_some_and(|h| h.phase == HelpPhase::Live)).await;
+            assert!(b.assist_frame(0, 5000).await.is_some());
+        }
+    };
+
+    // The helper stops.
+    let id = start(&b);
+    live(&a, &b, id.clone()).await;
+    b.crew.assist_stop(&id);
+    until("sharer ended", || a.crew.assist_status().sharing.is_none()).await;
+    assert!(a.crew.assist_log()[0].how.contains("Ben stopped it"), "{}", a.crew.assist_log()[0].how);
+
+    // The stop key.
+    let id = start(&b);
+    live(&a, &b, id.clone()).await;
+    let stop = a.host.desk.on_stop.lock().unwrap().clone().unwrap();
+    stop();
+    until("stop key", || a.crew.assist_status().sharing.is_none()).await;
+    until("helper ended", || b.crew.assist_status().helping.is_some_and(|h| h.phase == HelpPhase::Ended)).await;
+    assert!(b.crew.assist_status().helping.unwrap().note.contains("Ctrl+Alt+End"));
+
+    // Time is up.
+    a.crew.set_assist_times(Times { session_ms: 1200, ..quick() });
+    let id = start(&b);
+    live(&a, &b, id.clone()).await;
+    until("time up", || b.crew.assist_status().helping.is_some_and(|h| h.phase == HelpPhase::Ended)).await;
+    assert!(b.crew.assist_status().helping.unwrap().note.contains("Time was up"));
+    assert!(a.crew.assist_status().sharing.is_none());
+
+    // More time is its own Allow.
+    a.crew.set_assist_times(Times { session_ms: 3000, ..quick() });
+    let id = start(&b);
+    live(&a, &b, id.clone()).await;
+    b.crew.assist_ask(Kind::More).unwrap();
+    until("more question", || a.crew.assist_status().incoming.is_some_and(|q| q.kind == Kind::More)).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    a.crew.assist_answer(&id, true).unwrap();
+    assert!(a.crew.assist_status().sharing.unwrap().left_ms > 2500);
+    // Turning the setting off ends it.
+    a.crew.set_assist_allowed(false).unwrap();
+    until("ended", || b.crew.assist_status().helping.is_some_and(|h| h.phase == HelpPhase::Ended)).await;
+    assert!(a.crew.assist_status().sharing.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_help_on_a_secure_screen_sends_no_picture() {
+    let a = side("Ana").await;
+    let b = side("Ben").await;
+    let (aid, _) = pair(&a, &b).await;
+    a.crew.set_assist_times(quick());
+    a.crew.set_assist_allowed(true).unwrap();
+    *a.host.desk.secure.lock().unwrap() = true;
+    let id = b.crew.assist_request(&aid, "").unwrap();
+    until("question", || a.crew.assist_status().incoming.is_some()).await;
+    a.crew.assist_answer(&id, true).unwrap();
+    until("secure", || b.crew.assist_status().helping.is_some_and(|h| h.secure)).await;
+    assert!(b.crew.assist_frame(0, 300).await.is_none());
+    *a.host.desk.secure.lock().unwrap() = false;
+    assert!(b.crew.assist_frame(0, 5000).await.is_some());
+    until("not secure", || b.crew.assist_status().helping.is_some_and(|h| !h.secure)).await;
+    a.crew.assist_stop(&id);
 }
