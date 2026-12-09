@@ -24,6 +24,34 @@ parser.add_argument("--threads", type=int, default=6)
 args, _ = parser.parse_known_args()
 
 app = FastAPI(title="Hangar STT")
+
+
+def unthrottle():
+    """Opt out of Windows power throttling (EcoQoS).
+
+    Hangar starts this server with no window, so Windows can treat it as background work
+    and slow it down to save power, which makes the mic feel laggy. Ask for full speed.
+    Does nothing on other systems or older Windows.
+    """
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class PowerThrottlingState(ctypes.Structure):
+            _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+        EXECUTION_SPEED, IGNORE_TIMER_RESOLUTION = 0x1, 0x4
+        # Control both flags, set neither: "never throttle this process".
+        state = PowerThrottlingState(1, EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, 0)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k32.SetProcessInformation(k32.GetCurrentProcess(), 4, ctypes.byref(state), ctypes.sizeof(state))  # 4 = ProcessPowerThrottling
+    except Exception:
+        pass  # Never stop the server over this.
+
 _model = None
 _lock = threading.Lock()
 
@@ -64,6 +92,7 @@ def transcribe(file: UploadFile = File(...), language: str | None = Form(None), 
 
 
 if __name__ == "__main__":
+    unthrottle()
     # Load the model in the background so /health answers right away.
     threading.Thread(target=model, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")

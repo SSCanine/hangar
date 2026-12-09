@@ -252,7 +252,11 @@ export const api = {
   openRoles: (): Promise<void> => (inTauri ? invoke("roles_open") : Promise.resolve()),
   ollamaLoaded: (host: string): Promise<LoadedModel[]> => (inTauri ? invoke("ollama_loaded", { host }) : Promise.resolve([])),
   ollamaUnload: (host: string): Promise<LoadedModel[]> => (inTauri ? invoke("ollama_unload", { host }) : Promise.resolve([])),
-  ttsVoices: (): Promise<string[]> => (inTauri ? invoke("tts_voices") : Promise.resolve(["af_heart", "am_michael"])),
+  ttsVoices: (): Promise<string[]> =>
+    inTauri
+      ? invoke("tts_voices")
+      : // Browser mock; ?voiceMock=missing shows the "no voice server" state.
+        Promise.resolve(location.search.includes("voiceMock=missing") ? [] : ["af_heart", "am_michael"]),
   hookStatus: (): Promise<{ installed: boolean; events: string[]; settings?: string }> =>
     inTauri ? invoke("hook_status") : Promise.resolve({ installed: true, events: ["Stop", "Notification"] }),
   inboxRead: (knownSig: string | null): Promise<{ sig: string; items: InboxItem[] | null }> =>

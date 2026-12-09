@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { Bell, CheckCircle2, FolderOpen, MessagesSquare, Play, Volume2, X, XCircle } from "lucide-react";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, errText, type ChatMode } from "../lib/api";
 import { ensureRunning } from "../lib/actions";
 import { AppearanceCard } from "../components/AppearanceCard";
@@ -70,16 +70,27 @@ export function SettingsView() {
   const s = useStore();
   const { set } = s;
   const [voices, setVoices] = useState<string[]>([]);
+  // "missing" = no voice server answered and Hangar couldn't start one, so read-aloud can't work yet.
+  const [voiceState, setVoiceState] = useState<"checking" | "ready" | "missing">("checking");
   const [hook, setHook] = useState<{ installed: boolean; events: string[]; settings?: string } | null>(null);
 
   useEffect(() => {
     api.hookStatus().then(setHook).catch(() => setHook(null));
-    api.ttsVoices().then(async (v) => {
-      if (v.length) return setVoices(v);
-      // Kokoro is off: it is a light CPU server, so start it to list the voices.
-      if (await ensureRunning("kokoro", 45_000)) setVoices(await api.ttsVoices());
-    });
   }, []);
+
+  const findVoices = useCallback(async () => {
+    setVoiceState("checking");
+    try {
+      let v = await api.ttsVoices();
+      // Kokoro is off: it is a light CPU server, so start it to list the voices.
+      if (!v.length && (await ensureRunning("kokoro", 45_000))) v = await api.ttsVoices();
+      setVoices(v);
+      setVoiceState(v.length ? "ready" : "missing");
+    } catch {
+      setVoiceState("missing");
+    }
+  }, []);
+  useEffect(() => void findVoices(), [findVoices]);
 
   // The hook reads these from notify.json.
   useEffect(() => {
@@ -228,13 +239,31 @@ export function SettingsView() {
           <p className="text-[13px] text-dim mb-3">
             Kokoro reads replies aloud: a small open-source voice that runs on the CPU, so it never touches the GPU.
           </p>
+          {voiceState === "missing" && (
+            <div className="mb-3 rounded-lg border border-line bg-night/60 px-3 py-2.5 text-[13px]">
+              <p className="font-medium">No voice server on this PC, so read-aloud is off.</p>
+              <p className="text-dim mt-1">
+                To add one, run Kokoro-FastAPI on port 8880, for example{" "}
+                <code className="text-[12px]">docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest</code>, or set{" "}
+                <code className="text-[12px]">HANGAR_TTS_URL</code> to another Kokoro-compatible server. Then press Check again.
+              </p>
+              <button
+                onClick={() => void findVoices()}
+                className="mt-2 h-8 px-3 rounded-lg border border-line hover:border-gold text-[13px]"
+              >
+                Check again
+              </button>
+            </div>
+          )}
+          {voiceState === "checking" && <p className="text-[13px] text-dim mb-3">Looking for the voice server…</p>}
           <div className="grid grid-cols-[1fr_auto] gap-3 items-end">
             <label className="block">
               <span className="text-[13px] text-dim">Voice</span>
               <select
                 value={current}
+                disabled={voiceState !== "ready"}
                 onChange={(e) => set({ ttsProvider: "kokoro", ttsVoice: { ...s.ttsVoice, kokoro: e.target.value } })}
-                className="mt-1 w-full h-9 px-2 rounded-lg bg-night border border-line focus:outline-none focus:border-gold"
+                className="mt-1 w-full h-9 px-2 rounded-lg bg-night border border-line focus:outline-none focus:border-gold disabled:opacity-50"
               >
                 {Object.entries(GROUPS).map(([prefix, label]) => {
                   const group = list.filter((v) => v.startsWith(prefix));
@@ -251,11 +280,13 @@ export function SettingsView() {
               </select>
             </label>
             <button
+              disabled={voiceState !== "ready"}
+              title={voiceState === "ready" ? undefined : "Needs a voice server (see above)"}
               onClick={() => {
                 set({ ttsProvider: "kokoro" });
                 void speak("settings:preview", "Hi. This is how I'll read your replies. Claude finished the job, and everything checked out.");
               }}
-              className="h-9 px-4 rounded-lg bg-gold text-night font-medium text-[13px] flex items-center gap-1.5"
+              className="h-9 px-4 rounded-lg bg-gold text-night font-medium text-[13px] flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Play size={13} /> Preview
             </button>

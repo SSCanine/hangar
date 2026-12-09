@@ -42,7 +42,7 @@ npm run tauri build -- --no-bundle
 .\src-tauri\target\release\hangar.exe
 ```
 
-On first run Hangar copies `registry/tools.example.json` to `registry/tools.json` (and `model-roles.example.json` to `model-roles.json`). Edit `tools.json`, or use **Add a tool** in the app, to list your own tools.
+On first run Hangar copies `registry/tools.example.json` to `registry/tools.json` (and `model-roles.example.json` to `model-roles.json`). Edit `tools.json`, or use **Add a tool** in the app, to list your own tools. Updates never overwrite these files: when an update brings new built-in themes, tools or model jobs, Hangar adds just those to the end of your lists, once. Anything you changed stays as you left it, and anything you removed is not put back (`registry/defaults-seen.json` remembers what was offered).
 
 Run the exe where it was built. Hangar finds its folder by walking up from the exe, so moving or renaming the whole clone is fine. An exe copied somewhere else on its own keeps its lists in `%APPDATA%\app.hangar.desktop\registry` instead.
 

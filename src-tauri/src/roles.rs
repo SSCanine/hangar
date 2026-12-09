@@ -17,6 +17,7 @@ pub fn roles_path() -> PathBuf {
 fn load() -> Result<Value, String> {
     let path = roles_path();
     crate::registry::ensure_from_example(&path, "model-roles.example.json");
+    crate::registry::add_new_defaults(&path, "model-roles.example.json", &["roles"]);
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("Couldn't read the model jobs at {}: {e}", path.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("The model jobs file has a JSON error: {e}"))
