@@ -103,13 +103,73 @@ pub fn track_tasks() -> bool {
     chat_settings()["track_tasks"].as_bool().unwrap_or(true)
 }
 
-/// The note that asks a chat Hangar starts in `dir` to keep the task list, when that is on.
-fn task_flags(dir: &str) -> Vec<String> {
+/// The notes a chat Hangar starts in `dir` gets: keep the task list, and offer Duet hand-offs,
+/// each when it is on. Claude Code takes one --append-system-prompt, so they are joined.
+fn note_flags(dir: &str) -> Vec<String> {
+    let mut notes = Vec::new();
     if track_tasks() {
-        vec!["--append-system-prompt".into(), crate::tasks::chat_instruction(&crate::tasks::exe_path(), dir)]
-    } else {
-        vec![]
+        notes.push(crate::tasks::chat_instruction(&crate::tasks::exe_path(), dir));
     }
+    if let Some(n) = duet_note(&chat_settings()["duet"]) {
+        notes.push(n);
+    }
+    if notes.is_empty() {
+        vec![]
+    } else {
+        vec!["--append-system-prompt".into(), notes.join("\n\n")]
+    }
+}
+
+/// Settings > Claude Duet as saved: {enabled, accounts: [{label, email}], default}. The page cleans it.
+#[tauri::command]
+pub fn chat_duet_get() -> Value {
+    let v = chat_settings()["duet"].clone();
+    if v.is_object() {
+        v
+    } else {
+        json!({})
+    }
+}
+
+#[tauri::command]
+pub fn chat_duet_set(settings: Value) -> Result<Value, String> {
+    if !settings.is_object() {
+        return Err("Duet settings must be an object".into());
+    }
+    chat_settings_put("duet", settings.clone())?;
+    Ok(settings)
+}
+
+/// Tells a chat how to offer a task to Claude Duet as a ```duet card, when Duet hand-offs are on.
+fn duet_note(duet: &Value) -> Option<String> {
+    if duet["enabled"].as_bool() != Some(true) {
+        return None;
+    }
+    let accounts: Vec<String> = duet["accounts"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|a| {
+                    let email = a["email"].as_str()?.trim();
+                    let label = a["label"].as_str().unwrap_or("").trim();
+                    (!email.is_empty()).then(|| if label.is_empty() || label == email { email.to_string() } else { format!("{label} ({email})") })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut note = String::from(
+        "Claude Duet hand-offs (Hangar): the user has Claude Duet, Anthropic's cloud agent that works through their claude.ai connectors (Gmail, Calendar, Google Drive) with its own browser. \
+When a task or sub-task is mainly web research, comparing options, reading public documents, drafting emails, calendar or Drive work, or waiting on replies, and needs nothing on this computer, you may offer it as a hand-off: one fenced block with the language `duet`, starting with `title: <short title>` and `why: <one line>` lines, then a blank line and a self-contained prompt (Duet knows nothing of this chat). \
+Hangar shows it as a card: the user copies it to Duet and later presses Pull result, which asks you to fetch the result from Google Drive or Gmail drafts by the card's tag. \
+Never offer one for work that needs this computer, its files or code, for private material the user hasn't put in the task, or for anything that spends money. Duet never sends email or messages for the user: ask it to write them out instead. Never try to send a hand-off yourself.",
+    );
+    if accounts.len() > 1 {
+        note.push_str(&format!(
+            " The user's Google accounts connected to Claude: {}. When a task clearly belongs to one of them, add an `account: <name>` line after `why:`; otherwise leave it out and the card uses their default.",
+            accounts.join(", ")
+        ));
+    }
+    Some(note)
 }
 
 #[tauri::command]
@@ -435,7 +495,7 @@ pub async fn chats_new(cwd: String, name: String, prompt: String) -> Result<Stri
     tauri::async_runtime::spawn_blocking(move || {
         let dir = if std::path::Path::new(&cwd).is_dir() { cwd } else { start_dir() };
         let mut c = claude_cmd();
-        c.current_dir(&dir).arg("--bg").args(mode_flags()).args(task_flags(&dir));
+        c.current_dir(&dir).arg("--bg").args(mode_flags()).args(note_flags(&dir));
         if !name.trim().is_empty() {
             c.args(["-n", name.trim()]);
         }
@@ -581,7 +641,7 @@ pub fn send_blocking(id: &str, session_id: &str, cwd: &str, name: &str, text: &s
     // Claude Code keeps a conversation's first system prompt on resume, so this only matters
     // for a chat that never had it; a job's own flags may already carry it.
     if !flags.iter().any(|f| f == "--append-system-prompt") {
-        c.args(task_flags(&dir));
+        c.args(note_flags(&dir));
     }
     if !name.trim().is_empty() {
         c.args(["-n", name.trim()]);
@@ -852,6 +912,22 @@ pub fn chats_open_external(id: String, title: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duet_note_only_when_on_and_lists_accounts_when_several() {
+        assert!(duet_note(&json!({})).is_none());
+        assert!(duet_note(&json!({"enabled": false})).is_none());
+        let one = duet_note(&json!({"enabled": true, "accounts": [{"label": "Work", "email": "w@example.com"}]})).unwrap();
+        assert!(one.contains("```") || one.contains("`duet`"));
+        assert!(!one.contains("w@example.com"));
+        let two = duet_note(&json!({"enabled": true, "accounts": [
+            {"label": "Work", "email": "w@example.com"}, {"label": "", "email": "h@example.com"}, {"email": " "}
+        ]}))
+        .unwrap();
+        assert!(two.contains("Work (w@example.com), h@example.com."));
+        assert!(two.contains("`account: <name>`"));
+        assert!(!two.contains("\\"));
+    }
     #[test]
     fn new_chat_model_follows_claude_codes_order() {
         let f = |p: &str, t: &str| (p.to_string(), Some(t.to_string()));

@@ -24,6 +24,7 @@ import { CHAT_COLORS, colorOf, withColor, type ChatColor } from "../lib/chatColo
 import { ChatBoard, ChatThumb, ProjectChip, STAGES, SectionHead, ago, folderName, needsYou, stageOf, type StageId } from "../components/ChatCards";
 import { groupColor, menuSections, projectKeyOf, projectOf, type ChatProject, type ChatProjects, type ProjectRef } from "../lib/chatProjects";
 import { PixelFlame } from "../components/PixelFlame";
+import { DuetSendContext } from "../components/DuetCard";
 import { CHAT_DRAG, LayoutButton, PaneGrip, SidePane, SplitGrid, sharedWithMe, useSplit, type Item, type Shared } from "../components/ChatSplit";
 import { CrewChatBody, ShareChatDialog } from "./CrewView";
 import { CrewRoom } from "../components/CrewRoom";
@@ -405,9 +406,15 @@ function ChatPane({ c, termOpen, onMoved, onTerminal, inject }: { c: ChatSession
     if (!text || readOnly || att.busy) return;
     setDraft("");
     att.clear();
+    queue(text);
+  }
+
+  function queue(text: string) {
     setOut(c.id, (xs) => [...xs, { key: ++outSeq, text, state: "waiting", seen: youSaid(text) }]);
     void drain(c, termOpen, onMoved);
   }
+  // A Duet card's Pull result types into this chat (not in read-only terminals).
+  const duetSend = readOnly ? null : queue;
 
   function retry(key: number) {
     // Everything that was held back behind the failed message goes again, in order.
@@ -437,9 +444,11 @@ function ChatPane({ c, termOpen, onMoved, onTerminal, inject }: { c: ChatSession
           {msgs === null && !err && <p className="text-dim text-[13.5px]">Loading the conversation…</p>}
           {err && <p className="text-dim text-[13.5px]">{err}</p>}
           {msgs?.length === 0 && pending.length === 0 && <p className="text-dim text-[13.5px]">No messages yet.</p>}
-          {blocks(msgs ?? []).map((b, i) =>
-            b.kind === "tools" ? <Steps key={i} lines={b.lines} /> : <Bubble key={i} m={b.m} speakId={`chat:${c.id}:${i}`} />,
-          )}
+          <DuetSendContext.Provider value={duetSend}>
+            {blocks(msgs ?? []).map((b, i) =>
+              b.kind === "tools" ? <Steps key={i} lines={b.lines} /> : <Bubble key={i} m={b.m} speakId={`chat:${c.id}:${i}`} />,
+            )}
+          </DuetSendContext.Provider>
           {pending.map((p) => (
             <div key={p.key} className={clsx(p.state === "failed" && "opacity-90")}>
               <Bubble m={{ role: "user", text: p.text, at: "" }} note={OUT_NOTE[p.state]} />

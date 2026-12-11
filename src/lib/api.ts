@@ -227,6 +227,10 @@ export const api = {
   /** Settings > Claude chats > Keep a task list. */
   chatTasksGet: (): Promise<boolean> => (inTauri ? invoke("chat_tasks_get") : Promise.resolve(true)),
   chatTasksSet: (on: boolean): Promise<boolean> => (inTauri ? invoke("chat_tasks_set", { on }) : Promise.resolve(on)),
+  /** Settings > Claude Duet (raw; clean it with cleanSettings). In a plain browser it lives in localStorage. */
+  chatDuetGet: (): Promise<unknown> => (inTauri ? invoke("chat_duet_get") : Promise.resolve(JSON.parse(localStorage.getItem("hangar.duetMock") ?? "{}"))),
+  chatDuetSet: (settings: unknown): Promise<unknown> =>
+    inTauri ? invoke("chat_duet_set", { settings }) : (localStorage.setItem("hangar.duetMock", JSON.stringify(settings)), Promise.resolve(settings)),
   remoteAway: (on: boolean): Promise<RemoteStatus> => invoke("remote_away", { on }),
   remoteAwayReset: (): Promise<RemoteStatus> => invoke("remote_away_reset"),
   remoteRevoke: (id: string): Promise<RemoteStatus> => invoke("remote_revoke", { id }),

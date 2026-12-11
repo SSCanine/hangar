@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Bell, CheckCircle2, FolderOpen, MessagesSquare, Play, Volume2, X, XCircle } from "lucide-react";
+import { Bell, CheckCircle2, FolderOpen, MessagesSquare, Play, Plus, Send, Trash2, Volume2, X, XCircle } from "lucide-react";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useState } from "react";
 import { api, errText, type ChatMode } from "../lib/api";
@@ -9,6 +9,8 @@ import { RemoteCard } from "../components/RemoteCard";
 import { UpdatesCard } from "../components/UpdatesCard";
 import { playChime, speak } from "../lib/speech";
 import { useStore } from "../lib/store";
+import { useDuet } from "../lib/duet";
+import { DUET_URL, needsDefault, type DuetAccount, type DuetSettings } from "../lib/duetCore";
 import { KOKORO_VOICES } from "../lib/voice";
 
 const STYLES = [
@@ -63,6 +65,106 @@ function Card({ icon, title, children }: { icon: React.ReactNode; title: string;
       </h2>
       {children}
     </section>
+  );
+}
+
+/** Settings > Claude Duet: turn hand-off cards on, list the Google accounts connected to Claude, and
+ *  pick which one Duet works in. With two or more accounts and none picked, it asks you to pick. */
+function DuetSettingsCard() {
+  const { settings, loaded, load, save } = useDuet();
+  const toast = useStore((s) => s.toast);
+  useEffect(() => void load(), [load]);
+  // Account rows being typed; saved when a box loses focus.
+  const [rows, setRows] = useState<DuetAccount[]>([]);
+  useEffect(() => setRows(settings.accounts.length ? settings.accounts : settings.enabled ? [{ label: "", email: "" }] : []), [settings]);
+
+  const put = (next: DuetSettings) => void save(next).catch((e) => toast(errText(e), "bad"));
+  const saveRows = (list: DuetAccount[]) => {
+    const typed = list.filter((a) => a.email.trim());
+    const bad = typed.find((a) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a.email.trim()));
+    if (bad) return toast(`"${bad.email}" doesn't look like an email address`, "bad");
+    const next = typed.map((a) => ({ label: a.label.trim() || a.email.trim(), email: a.email.trim() }));
+    if (JSON.stringify(next) === JSON.stringify(settings.accounts)) return;
+    put({ ...settings, accounts: next });
+  };
+  const edit = (i: number, field: keyof DuetAccount, value: string) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, [field]: value } : r)));
+  const remove = (i: number) => {
+    const next = rows.filter((_, j) => j !== i);
+    setRows(next);
+    saveRows(next);
+  };
+  const several = settings.accounts.length > 1;
+  const ask = settings.enabled && needsDefault(settings);
+  const input = "h-9 px-2.5 rounded-lg bg-night border border-line focus:border-gold focus:outline-none text-[13.5px] min-w-0";
+
+  return (
+    <Card icon={<Send size={18} className="text-gold" />} title="Claude Duet">
+      <p className="text-[13px] text-dim mb-2">
+        Claude Duet is Anthropic's cloud agent (
+        <button onClick={() => void api.openUrl(DUET_URL)} className="text-gold underline underline-offset-2">
+          claude.ai/duet
+        </button>
+        ), included on paid Claude plans. It works through the connectors on your Claude account, such as Gmail and Google Drive. Duet never sends email or messages for you: it writes them out for you to send.
+      </p>
+      {loaded && (
+        <Toggle
+          on={settings.enabled}
+          onChange={(v) => put({ ...settings, enabled: v })}
+          label="Offer Duet hand-offs in chats"
+          hint="Chats Hangar starts can suggest web research, email drafting and similar cloud tasks as a card: Send to Duet copies the prompt and opens Duet for you to paste, and Pull result brings the answer back into the chat. Applies to chats started after you change it."
+        />
+      )}
+      {settings.enabled && (
+        <div className="mt-3">
+          <div className="text-[13px] text-dim mb-1">Google accounts connected to Claude</div>
+          <p className="text-[12px] text-faint mb-2">
+            Add each Google account you've connected to Claude (on claude.ai: Settings, then Connectors, and Duet's own settings). If you use more than one, Hangar asks which one Duet should use, and every card shows the account it goes to, so your accounts don't get mixed up.
+          </p>
+          {ask && (
+            <div className="mb-3 rounded-xl border border-gold bg-gold/10 p-3">
+              <div className="text-[13.5px] font-medium mb-1.5">You have {settings.accounts.length} accounts. Which one should Duet use for these tools?</div>
+              <div className="flex flex-col gap-1">
+                {settings.accounts.map((a) => (
+                  <button key={a.email} onClick={() => put({ ...settings, default: a.email })} className="text-left h-8 px-2.5 rounded-lg hover:bg-raise text-[13px]">
+                    <span className="text-moon">{a.label}</span> {a.label !== a.email && <span className="text-dim">· {a.email}</span>}
+                  </button>
+                ))}
+              </div>
+              <div className="text-[12px] text-dim mt-1">You can still switch accounts on any card before sending it.</div>
+            </div>
+          )}
+          <div className="flex flex-col gap-1.5">
+            {rows.map((r, i) => {
+              const isDefault = several && !!r.email.trim() && settings.default.toLowerCase() === r.email.trim().toLowerCase();
+              return (
+                <div key={i} className="flex items-center gap-1.5">
+                  <input value={r.label} onChange={(e) => edit(i, "label", e.target.value)} onBlur={() => saveRows(rows)} placeholder="Name (Work, School...)" className={clsx(input, "w-[150px]")} />
+                  <input value={r.email} onChange={(e) => edit(i, "email", e.target.value)} onBlur={() => saveRows(rows)} placeholder="you@example.com" spellCheck={false} className={clsx(input, "flex-1")} />
+                  {several && r.email.trim() && (
+                    <button
+                      onClick={() => put({ ...settings, default: r.email.trim() })}
+                      title="Duet works in this account unless a card says otherwise"
+                      className={clsx("h-9 px-2.5 rounded-lg text-[12.5px] shrink-0", isDefault ? "bg-gold/15 text-gold" : "text-dim hover:text-moon hover:bg-raise")}
+                    >
+                      {isDefault ? "Default" : "Make default"}
+                    </button>
+                  )}
+                  <button title="Remove" onClick={() => remove(i)} className="w-9 h-9 grid place-items-center rounded-lg text-dim hover:text-bad hover:bg-raise shrink-0">
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          <button onClick={() => setRows((rs) => [...rs, { label: "", email: "" }])} className="mt-2 h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-[13px] text-dim hover:text-moon hover:bg-raise">
+            <Plus size={14} /> Add an account
+          </button>
+          <p className="text-[12px] text-faint mt-2">
+            Duet saves each result in a Google Drive folder called "Duet Inbox" in the account the card names. Pull result reads it through your Claude chats' own Google Drive connector, so if that connector is signed in to a different account, share that folder with it, or paste Duet's reply into the chat yourself.
+          </p>
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -194,6 +296,8 @@ export function SettingsView() {
             />
           </div>
         </Card>
+
+        <DuetSettingsCard />
 
         <Card icon={<Bell size={18} className="text-gold" />} title="Chimes">
           <Toggle on={s.chime} onChange={(v) => set({ chime: v })} label="Chime when Claude finishes" hint="Every Claude Code session (VS Code and background jobs) and Hangar's assistant." />

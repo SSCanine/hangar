@@ -15,6 +15,7 @@ Hangar has no account and no server of its own. What leaves your PC is listed un
 - **Bell and notifications.** A chime and a Windows notification when Claude finishes or needs you, with "Open conversation" and "Read aloud" buttons.
 - **Appearance.** Settings > Appearance: six color palettes (including a light one and high contrast), five fonts, five text sizes, a Simple layout that hides the meters and extras, and Calm motion.
 - **Tasks.** What is left open after a piece of work, split into *Your turn* (waiting on you) and *Claude's queue* (a later session can do it). Claude chats that Hangar starts add tasks as they finish; *Work through tasks* hands Claude a whole list in one chat. See [Tasks](#tasks).
+- **Claude Duet hand-offs.** If you use Claude Duet (Anthropic's cloud agent), chats can suggest web research, email drafting and similar cloud work as a card: *Send to Duet* copies the prompt and opens Duet for you to paste, *Pull result* brings the answer back into the chat. Off until you switch it on. See [Claude Duet hand-offs](#claude-duet-hand-offs).
 - **Notes.** A notepad of sticky notes for ideas that aren't worth a task: each saves itself as you type, with ten colors, a priority (high sorts first and gets a red edge), a card size (small, medium, large, or wide), pin, project tag, search and filters. Deleting only moves a note to *Deleted notes*, where it can be restored. The phone page has the same notes.
 - **Phone remote.** A phone page for your chats, tools and meters, served by Hangar on your home Wi-Fi. With **Away from home** on, the same page works from anywhere, on Android or iPhone, with nothing to install: scan one QR code. Each phone pairs once. Off until you switch it on.
 - **Crew.** Work with friends who also run Hangar, anywhere: pair once with a security code you compare together, then share chosen Claude chats (they suggest messages, you approve them) and git repos (they propose changes, they go in once approved), or help each other with **remote help** (see their screen, and with a second Allow, use their mouse and keyboard). Off until you switch it on. See [Crew](#crew).
@@ -134,6 +135,17 @@ hangar.exe task list [-p project] [-w me|claude] [--all] [--json]
 ```
 
 Adding an open task with the same title and project as one already on the list adds a note to that task instead of a copy. `list -p <folder>` also shows tasks of a folder above it. In Command Prompt or PowerShell the output of the release build can show up after the next prompt; piping it (`hangar.exe task list | more`) waits for it.
+
+## Claude Duet hand-offs
+
+[Claude Duet](https://claude.ai/duet) is Anthropic's cloud agent on paid Claude plans. It has its own browser and works through the connectors on your Claude account (Gmail, Google Calendar, Google Drive and more), so it suits work that needs nothing on your PC: web research, comparing options, reading public documents, drafting emails, calendar and Drive work, and waiting on replies.
+
+Turn it on in **Settings > Claude Duet > Offer Duet hand-offs in chats**. Chats Hangar starts after that get a short added instruction: when a task suits Duet, Claude writes it as a ```` ```duet ```` block, which Hangar shows as a card.
+
+- **Send to Duet** copies the prompt and opens claude.ai/duet; paste it there (Ctrl+V, Enter). Duet has no API and claude.ai must not be scripted, so this one paste is yours. Every card adds a standing rule: Duet never sends email or messages for you, it writes them out for you to send. It also tells Duet to save the result as a Google Doc titled `[Duet <id>] <title>` in a Drive folder called *Duet Inbox* (or as an unsent Gmail draft).
+- **Pull result** types a message into the same chat asking Claude to fetch that doc through your Google Drive (or Gmail) connector and carry on.
+
+**More than one Google account?** Add each account connected to Claude under *Google accounts connected to Claude*. With two or more, Hangar asks which one Duet should use by default, and every card shows the account it goes to, with a menu to switch before you send. Claude may also name an account on a card when a task clearly belongs to one. The card tells Duet to read, draft and save only in that account. Pull result reads the result through your chats' own Google connectors: if those are signed in to a different account than Duet saved to, share that account's *Duet Inbox* folder with them, or paste Duet's reply into the chat. Your accounts are kept in `%APPDATA%\app.hangar.desktop\chat-settings.json` and never leave your PC except in the prompts you paste into Duet.
 
 ## Optional setup
 

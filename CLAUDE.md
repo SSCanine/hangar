@@ -47,6 +47,7 @@ Work through these in order. Ask before installing software or editing anything 
 | `src/lib/appearance.ts`, `src/components/AppearanceCard.tsx` | Palettes, fonts, text size, Simple layout (`data-advanced` marks what it hides) and Calm motion |
 | `src-tauri/src/notes.rs`, `src/views/NotesView.tsx` | Notes (the notepad): `notes.json` in the app data folder, shared with the phone page's Notes tab |
 | `src-tauri/src/tasks.rs`, `src/views/TasksView.tsx`, `src/lib/tasks.ts` | Tasks: `tasks.json` in the app data folder, the `hangar.exe task ...` command line (handled in `main.rs` before Tauri starts), and the prompts for chats that work on tasks |
+| `src/lib/duetCore.ts`, `src/components/DuetCard.tsx`, `src/lib/duet.ts` | Claude Duet hand-off cards (```` ```duet ```` blocks), their accounts (Settings > Claude Duet, `duet` in chat-settings.json) and the chat note in `chats.rs` (`duet_note`). Never script claude.ai, and keep the never-send rule |
 | `src/components/ChatSplit.tsx`, `src/lib/chatSplit.ts` | Split view in Chats: side panes for another chat, Notes (`NotesView embedded`) or a Crew friend's shared chat (`CrewChatBody`) |
 | `src-tauri/src/remote.rs`, `toolproxy.rs`, `remote/index.html` | Phone remote server and page |
 | `crates/crew/src/phone.rs`, `crates/phone-link/`, `docs/phone/` | Phone link (Away from home): PC side, the browser side compiled to WebAssembly (`build.ps1`), and the page GitHub Pages serves |

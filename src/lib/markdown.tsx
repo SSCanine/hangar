@@ -1,7 +1,8 @@
 // Shared react-markdown options for Hangar's own window: links open in the default browser
 // (see links.ts) instead of navigating Hangar away.
-import type { AnchorHTMLAttributes } from "react";
+import type { AnchorHTMLAttributes, HTMLAttributes } from "react";
 import type { Components } from "react-markdown";
+import { DuetCard } from "../components/DuetCard";
 import { api, errText } from "./api";
 import { externalHref } from "./links";
 import { useStore } from "./store";
@@ -25,4 +26,16 @@ function ExternalLink({ href, children, ...rest }: AnchorHTMLAttributes<HTMLAnch
   );
 }
 
-export const mdComponents: Components = { a: ExternalLink };
+type HastNode = { type?: string; tagName?: string; value?: string; properties?: { className?: unknown }; children?: HastNode[] };
+const hastText = (n: HastNode): string => (n.type === "text" ? n.value ?? "" : (n.children ?? []).map(hastText).join(""));
+
+/** A ```duet block is a task Claude suggests handing to Claude Duet: shown as a card (see DuetCard). */
+function MdPre({ children, ...rest }: HTMLAttributes<HTMLPreElement> & { node?: unknown }) {
+  const { node, ...attrs } = rest;
+  const code = (node as HastNode | undefined)?.children?.find((c) => c.tagName === "code");
+  const cls = code?.properties?.className;
+  if (code && Array.isArray(cls) && cls.includes("language-duet")) return <DuetCard body={hastText(code)} />;
+  return <pre {...attrs}>{children}</pre>;
+}
+
+export const mdComponents: Components = { a: ExternalLink, pre: MdPre };

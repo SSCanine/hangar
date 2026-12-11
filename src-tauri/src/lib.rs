@@ -239,6 +239,8 @@ pub fn run() {
             tasks::tasks_cli,
             chats::chat_tasks_get,
             chats::chat_tasks_set,
+            chats::chat_duet_get,
+            chats::chat_duet_set,
             crew_app::crew_status,
             crew_app::crew_enable,
             crew_app::crew_set_name,
