@@ -16,6 +16,7 @@ import { openMenu, type MenuEntry } from "../components/ContextMenu";
 import type { ChatSession, ClaudeChatRef, ClaudeMessage, OutItem, PhoneStatus } from "../lib/types";
 import { countSaid, stripPasted } from "../lib/pasted";
 import { attachBlock, baseName, isImage, splitAttached, useAttachments } from "../lib/attach";
+import { clearDraft, firstHandover, moveDraft, useDraft } from "../lib/drafts";
 import { ChatAttachments } from "../components/ChatAttachments";
 import { PastChats, gb } from "../components/PastChats";
 import { SpeakButton } from "../components/InboxPanel";
@@ -310,6 +311,7 @@ async function drain(c: ChatSession, termOpen: (id: string) => boolean, onMoved:
           // The chat continued as a new session: carry the rest of its outbox over.
           const rest = outOf(c.id);
           setOut(c.id, () => []);
+          moveDraft(c.id, r.id);
           setOut(r.id, (xs) => [...xs, ...rest]);
           onMoved(r);
           draining.delete(c.id);
@@ -337,12 +339,14 @@ const OUT_NOTE: Record<OutItem["state"], string> = {
 function ChatPane({ c, termOpen, onMoved, onTerminal, inject }: { c: ChatSession; termOpen: (id: string) => boolean; onMoved: (r: SentResult) => void; onTerminal: () => void; inject?: { text: string; n: number } }) {
   const [msgs, setMsgs] = useState<ClaudeMessage[] | null>(null);
   const [err, setErr] = useState("");
-  const [draft, setDraft] = useState("");
+  // What you had started to type stays with this chat when you switch chats or pages (lib/drafts.ts).
+  const [draft, setDraft] = useDraft(c.id);
   // A message handed over from the Crew room ("Give to Claude") lands in the box, still editable.
   useEffect(() => {
-    if (inject) setDraft((d) => (d.trim() ? `${d}\n\n${inject.text}` : inject.text));
+    if (inject && firstHandover(inject.n)) setDraft((d) => (d.trim() ? `${d}\n\n${inject.text}` : inject.text));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inject]);
-  const att = useAttachments();
+  const att = useAttachments(c.id);
   const pending = useStore((s) => s.outbox[c.id]) ?? [];
   const stamp = useRef("");
   const end = useRef<HTMLDivElement>(null);
@@ -517,10 +521,10 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
   const { toast } = useStore();
   const [cwd, setCwd] = useState("");
   useEffect(() => void api.homeDir().then((h) => setCwd((c) => c || h)), []);
-  const [name, setName] = useState("");
-  const [prompt, setPrompt] = useState("");
+  const [name, setName] = useDraft("new-chat:name");
+  const [prompt, setPrompt] = useDraft("new-chat");
   const [busy, setBusy] = useState(false);
-  const att = useAttachments();
+  const att = useAttachments("new-chat");
   // The model this chat will run on: Claude Code's setting for this folder (it can differ per folder).
   const [model, setModel] = useState<{ model: string; source: string } | null>(null);
   useEffect(() => {
@@ -537,7 +541,10 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
     setBusy(true);
     try {
       const auto = (prompt.trim() || baseName(att.files[0] ?? "")).split("\n")[0].slice(0, 48).trim();
-      onDone(await api.chatsNew(cwd, name.trim() || auto, text));
+      const id = await api.chatsNew(cwd, name.trim() || auto, text);
+      clearDraft("new-chat");
+      clearDraft("new-chat:name");
+      onDone(id);
     } catch (e) {
       toast(errText(e), "bad");
     } finally {

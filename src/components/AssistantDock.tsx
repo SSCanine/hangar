@@ -7,6 +7,7 @@ import { mdComponents } from "../lib/markdown";
 import { api, errText, inTauri } from "../lib/api";
 import { ensureRunning, openById, requestStart } from "../lib/actions";
 import { OLLAMA_HOST, freeGpu, refreshRoles, resolveRole, roleExtra, saveRoles } from "../lib/roles";
+import { useDraft } from "../lib/drafts";
 import { ENDPOINTS, useStore, toolById } from "../lib/store";
 import { STT_URL, STT_TOOL, KOKORO_VOICES } from "../lib/voice";
 import { onSpeech, playChime, speak as speakAloud, stop as stopAloud } from "../lib/speech";
@@ -105,7 +106,8 @@ export function AssistantDock() {
   const ep = epTool?.url ? { ...epDefault, base: epTool.url.replace(/\/+$/, "") + "/v1" } : epDefault;
   const [available, setAvailable] = useState<string[] | null>(null);
   const [offline, setOffline] = useState(false);
-  const [draft, setDraft] = useState("");
+  // Kept as you type (lib/drafts.ts): closing the dock or changing pages doesn't wipe it.
+  const [draft, setDraft] = useDraft("dock");
   const [streaming, setStreaming] = useState<{ req: string; conv: Conversation; text: string; think: string } | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [showJobs, setShowJobs] = useState(false);

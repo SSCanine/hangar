@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { open as pickFile } from "@tauri-apps/plugin-dialog";
 import { errText } from "../lib/api";
 import { crew, type TalkLine } from "../lib/crew";
+import { useDraft } from "../lib/drafts";
 import { useStore } from "../lib/store";
 import { roomShown } from "../lib/roomWatch";
 import { ChatAttachments } from "./ChatAttachments";
@@ -28,9 +29,6 @@ function RoomPicture({ share, peer, file }: { share: string; peer: string | null
   return <ChatAttachments files={[path]} />;
 }
 
-// Unsent text per room, so closing the room window (or switching chats) doesn't lose it.
-const drafts = new Map<string, string>();
-
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 /** `peer` = the friend who shares the chat (null when it is your own chat). `owner` names whose chat it is. */
@@ -40,8 +38,9 @@ export function CrewRoom({ share, peer, owner, title, autoFocus, onToClaude, onC
   const [lines, setLines] = useState<TalkLine[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [err, setErr] = useState("");
-  const [text, setTextRaw] = useState(() => drafts.get(key) ?? "");
-  const setText = (t: string) => (setTextRaw(t), t ? drafts.set(key, t) : drafts.delete(key));
+  // Unsent text per room (lib/drafts.ts), so closing the room window, switching chats or
+  // restarting doesn't lose it.
+  const [text, setText] = useDraft(`crew-room:${key}`);
   // While this room is on screen its messages count as seen: no toast or badge for them.
   useEffect(() => roomShown(key), [key]);
   const [picture, setPicture] = useState<string | null>(null);

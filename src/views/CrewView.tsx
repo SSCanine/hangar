@@ -27,6 +27,7 @@ import { api, errText, inTauri } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { mdComponents } from "../lib/markdown";
 import { useStore } from "../lib/store";
+import { firstHandover, useDraft } from "../lib/drafts";
 import type { ChatSession } from "../lib/types";
 import { assist, lasted, type AssistLogEntry, type AssistStatus } from "../lib/assist";
 import { Bot as BotIcon } from "lucide-react";
@@ -765,13 +766,15 @@ export function CrewChatBody({ peer, share, owner, inject }: { peer: string; sha
   const [chat, setChat] = useState<RemoteChat | null>(null);
   const [lines, setLines] = useState<RemoteChat["lines"]>([]);
   const [err, setErr] = useState("");
-  const [text, setText] = useState("");
+  // Unsent text is kept per shared chat (lib/drafts.ts), like your own chats.
+  const [text, setText] = useDraft(`crew-chat:${peer}/${share.id}`);
   const [sending, setSending] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const count = useRef(0);
   // A message handed over from the room ("Give to Claude") lands in the box, still editable.
   useEffect(() => {
-    if (inject) setText((t) => (t.trim() ? `${t}\n\n${inject.text}` : inject.text));
+    if (inject && firstHandover(inject.n)) setText((t) => (t.trim() ? `${t}\n\n${inject.text}` : inject.text));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inject]);
 
   const tick = useCallback(async () => {

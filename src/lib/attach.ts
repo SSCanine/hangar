@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errText, inTauri } from "./api";
 import { useStore } from "./store";
+import { draftOf, putDraft } from "./drafts";
 
 export { attachBlock, baseName, isImage, shownName, splitAttached } from "./attachText";
 
@@ -59,10 +60,14 @@ export async function droppedPaths(files: File[]): Promise<{ paths: string[]; er
 
 const hasFiles = (e: React.DragEvent | DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
 
-/** Attachments for one message box: drop target props, paste and Alt+V handlers, the list. */
-export function useAttachments() {
+/** Attachments for one message box: drop target props, paste and Alt+V handlers, the list.
+ * With `draftKey`, the list is saved with that box's draft (lib/drafts.ts) and comes back with it. */
+export function useAttachments(draftKey?: string) {
   const { toast } = useStore();
-  const [files, setFiles] = useState<string[]>([]);
+  const [files, setFiles] = useState<string[]>(() => (draftKey ? (draftOf(draftKey)?.files ?? []) : []));
+  useEffect(() => {
+    if (draftKey) putDraft(draftKey, { files });
+  }, [draftKey, files]);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const depth = useRef(0);
