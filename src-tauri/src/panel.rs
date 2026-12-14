@@ -61,9 +61,9 @@ pub fn clean_hotkey(text: &str) -> Result<String, String> {
     if key.is_empty() {
         return Ok(key);
     }
-    let sc = key.parse::<Shortcut>().map_err(|e| format!("Hangar can't use \"{key}\" as a key: {e}"))?;
+    key.parse::<Shortcut>().map_err(|e| format!("Hangar can't use \"{key}\" as a key: {e}"))?;
     // A bare letter or digit would be taken away from every other app.
-    if sc.mods.is_empty() && !is_function_key(&key) {
+    if !key.contains('+') && !is_function_key(&key) {
         return Err(format!("\"{key}\" needs Ctrl, Alt or Shift with it (or use a function key)"));
     }
     Ok(key)
@@ -85,15 +85,21 @@ pub fn panel_settings_get(app: AppHandle) -> PanelStatus {
     with(&app, |i| PanelStatus { settings: i.settings.clone(), error: i.error.clone() })
 }
 
+/// Async on purpose: it may make the panel's window, which must not happen inside a plain
+/// (main-thread) command on Windows.
 #[tauri::command]
-pub fn panel_settings_set(app: AppHandle, settings: PanelSettings) -> Result<PanelStatus, String> {
+pub async fn panel_settings_set(app: AppHandle, settings: PanelSettings) -> Result<PanelStatus, String> {
     let s = PanelSettings { hotkey: clean_hotkey(&settings.hotkey)? };
     let path = settings_path(&app);
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
     std::fs::write(&path, serde_json::to_string_pretty(&s).unwrap_or_default()).map_err(|e| e.to_string())?;
+    let on = !s.hotkey.is_empty();
     with(&app, |i| i.settings = s);
+    if on {
+        ensure_window(&app);
+    }
     apply_hotkey(&app);
     Ok(panel_settings_get(app))
 }
@@ -129,11 +135,17 @@ fn apply_hotkey(app: &AppHandle) {
     });
 }
 
-/// Called from lib.rs setup: the settings and, when a key is set, the hidden window and the key.
+/// Called from lib.rs setup: loads the settings and, only when a key is set, makes the hidden
+/// window and takes the key. (`PanelState` itself is managed on the builder, so a command that
+/// arrives before setup has finished still finds it.)
 pub fn init(app: &AppHandle) {
     let settings = std::fs::read_to_string(settings_path(app)).map(|t| parse_settings(&t)).unwrap_or_default();
-    app.manage(PanelState(Mutex::new(Inner { settings, ..Default::default() })));
-    apply_hotkey(app);
+    let on = !settings.hotkey.is_empty();
+    with(app, |i| i.settings = settings);
+    if on {
+        ensure_window(app);
+        apply_hotkey(app);
+    }
 }
 
 /// The shortcut plugin's handler. Returns true when the key was the panel's.
@@ -147,8 +159,10 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) -
 
 // ------------------------------------------------------------------ the window
 
-/// The panel's window, made the first time it is needed (so nothing extra runs while it is off).
-fn window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+/// Makes the panel's hidden window if it isn't there yet. Only called once a key is set, so
+/// nothing extra runs while the panel is off. Call it from setup or an async command, never
+/// from the key's handler: making a window inside a main-thread handler can hang on Windows.
+fn ensure_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(w) = app.get_webview_window(PANEL) {
         return Some(w);
     }
@@ -191,7 +205,7 @@ pub fn toggle(app: &AppHandle) {
 }
 
 fn open(app: &AppHandle) {
-    let Some(w) = window(app) else { return };
+    let Some(w) = app.get_webview_window(PANEL) else { return };
     #[cfg(windows)]
     {
         let prev = win::foreground();

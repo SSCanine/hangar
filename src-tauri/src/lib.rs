@@ -138,6 +138,7 @@ pub fn run() {
             Ok(())
         })
         .manage(assistant::Streams::default())
+        .manage(panel::PanelState::default())
         .invoke_handler(tauri::generate_handler![
             registry::registry_get,
             registry::registry_upsert,
