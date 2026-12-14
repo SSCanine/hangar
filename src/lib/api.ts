@@ -10,6 +10,9 @@ import type { ChatThumbs } from "./chatThumbs";
 import type { ChatProjects, ProjectRef } from "./chatProjects";
 import type { Task, TaskFields } from "./tasks";
 import { mockPanelSessions, type PanelSession, type PanelSettings, type PanelStatus } from "./sessionsPanel";
+import { VOICE_DEFAULTS, type VoiceSettings, type VoiceStatus } from "./voiceHotkey";
+
+let mockVoice: VoiceSettings = { ...VOICE_DEFAULTS };
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -279,6 +282,18 @@ export const api = {
   panelSessions: (): Promise<PanelSession[]> => (inTauri ? invoke("panel_sessions") : Promise.resolve(mockPanelSessions(Date.now()))),
   panelSend: (session: PanelSession, text: string): Promise<string> => (inTauri ? invoke("panel_send", { session, text }) : Promise.resolve("Sent")),
   panelClose: (): Promise<void> => (inTauri ? invoke("panel_close") : Promise.resolve()),
+  // Voice hotkey (src-tauri/src/voice.rs). In a plain browser the settings live in memory.
+  voiceGet: (): Promise<VoiceStatus> => (inTauri ? invoke("voice_settings_get") : Promise.resolve({ settings: { ...mockVoice }, error: null })),
+  voiceSet: (settings: VoiceSettings): Promise<VoiceStatus> => {
+    if (inTauri) return invoke("voice_settings_set", { settings });
+    mockVoice = { ...settings };
+    return Promise.resolve({ settings: { ...mockVoice }, error: null });
+  },
+  /** Mic names the speech server can open (starts Hangar's speech server if needed). */
+  voiceMics: (): Promise<string[]> => (inTauri ? invoke("voice_mics") : Promise.resolve(["Microphone (USB Audio)", "Headset Microphone"])),
+  /** Waits (up to 10 s) for the next key or mouse button; null = Esc or nothing pressed. */
+  voiceCaptureButton: (): Promise<{ name: string; warning: string | null } | null> =>
+    inTauri ? invoke("voice_capture_button") : Promise.resolve({ name: "Mouse4", warning: null }),
   notifySettings: (settings: Record<string, unknown>): Promise<void> =>
     inTauri ? invoke("notify_settings_set", { settings }) : Promise.resolve(),
   stt: (endpoint: string, audioB64: string, mime: string): Promise<string> =>

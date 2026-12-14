@@ -16,7 +16,7 @@ Work through these in order. Ask before installing software or editing anything 
    - Remove the example entries the user doesn't have. Keep the ids `ollama`, `lmstudio`, `koboldcpp`, `kokoro` and `hangar-stt` for those tools: the assistant and voice features look them up by id.
    - Model jobs live in `registry/model-roles.json` (copied from the example). The defaults suit about 24 GB of VRAM; on a smaller GPU, put smaller installed models first.
 4. **Optional extras.** Offer each one; do it only when the user says yes.
-   - *Speech-to-text for the assistant's mic:* `pip install faster-whisper fastapi uvicorn python-multipart`. The `hangar-stt` tool starts it on demand.
+   - *Speech-to-text for the assistant's mic:* `pip install faster-whisper fastapi uvicorn python-multipart`. The `hangar-stt` tool starts it on demand. The voice hotkey also needs `pip install numpy sounddevice`.
    - *Chimes, the bell and Windows notifications:* back up `%USERPROFILE%\.claude\settings.json`, then add the `Stop` and `Notification` hooks shown in README.md (use the full path of `pythonw.exe` if it isn't on PATH), and run `powershell -ExecutionPolicy Bypass -File hooks\register.ps1` once.
    - *Claude usage meter:* set the status line to `node <hangar>\tools\claude-usage-statusline.mjs` with `"refreshInterval": 60`. If the user already has a status line, ask before replacing it.
    - *Read-aloud voices:* Kokoro-FastAPI on port 8880 (`docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest`), or set `HANGAR_TTS_URL`.
@@ -50,6 +50,7 @@ Work through these in order. Ask before installing software or editing anything 
 | `src/lib/duetCore.ts`, `src/components/DuetCard.tsx`, `src/lib/duet.ts` | Claude Duet hand-off cards (```` ```duet ```` blocks), their accounts (Settings > Claude Duet, `duet` in chat-settings.json) and the chat note in `chats.rs` (`duet_note`). Never script claude.ai, and keep the never-send rule |
 | `src/components/ChatSplit.tsx`, `src/lib/chatSplit.ts` | Split view in Chats: side panes for another chat, Notes (`NotesView embedded`) or a Crew friend's shared chat (`CrewChatBody`) |
 | `src-tauri/src/panel.rs`, `recent.rs`, `src/components/SessionsPanel.tsx`, `src/lib/sessionsPanel.ts` | Sessions panel: a global key (off until picked in Settings) opens a small window listing recent chats, most recently active first, to reply to one or hear its last answer |
+| `src-tauri/src/voice.rs`, `ptt.rs`, `stt/stt_server.py` (`/listen/*`), `src/components/VoiceHotkeyCard.tsx` | Voice hotkey: off until turned on; hold or tap a global key (or one push-to-talk button, via low-level hooks that run only while a button is set), the speech server records the mic, and the words go to the chat you were last in after a countdown |
 | `src-tauri/src/remote.rs`, `toolproxy.rs`, `remote/index.html` | Phone remote server and page |
 | `crates/crew/src/phone.rs`, `crates/phone-link/`, `docs/phone/` | Phone link (Away from home): PC side, the browser side compiled to WebAssembly (`build.ps1`), and the page GitHub Pages serves |
 | `crates/crew/`, `src-tauri/src/crew_app.rs`, `src/views/CrewView.tsx` | Crew: pairing over iroh, shared chats and repos. The crate is app-neutral; keep Hangar specifics in `crew_app.rs` |

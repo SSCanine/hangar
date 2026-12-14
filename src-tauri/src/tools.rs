@@ -98,7 +98,7 @@ pub async fn status_all() -> Result<Vec<ToolStatus>, String> {
     Ok(futures_util::future::join_all(checks).await)
 }
 
-fn log_dir(app: &tauri::AppHandle) -> PathBuf {
+pub(crate) fn log_dir(app: &tauri::AppHandle) -> PathBuf {
     let dir = app
         .path()
         .app_data_dir()

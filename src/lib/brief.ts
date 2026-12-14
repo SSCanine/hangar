@@ -147,10 +147,11 @@ export async function getBrief(item: InboxItem): Promise<Brief> {
   return p;
 }
 
-/** Reads a Claude Code reply aloud: the full text or its brief, per Settings > Read aloud. */
-export async function readInbox(item: InboxItem): Promise<void> {
+/** Reads a Claude Code reply aloud: the full text or its brief, per Settings > Read aloud
+    (or `mode`, which overrides it). */
+export async function readInbox(item: InboxItem, mode?: "full" | "brief"): Promise<void> {
   const key = `inbox:${item.id}`;
-  if (useStore.getState().readAloud !== "brief") return speak(key, item.text);
+  if ((mode ?? useStore.getState().readAloud) !== "brief") return speak(key, item.text);
   const b = await getBrief(item);
   return speak(key, b.t);
 }

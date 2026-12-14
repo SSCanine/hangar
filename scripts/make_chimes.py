@@ -5,6 +5,9 @@ kinds:  done     a reply or task finished (rising, bright)
 styles: bell     soft glass-bell partials (the default)
         marimba  short wooden mallet tones
         glass    high, pure and very quiet
+
+Also the voice hotkey's short cues, public/sounds/voice-<cue>.wav:
+        start (listening), stop (got it), sent, cancel
 """
 import os
 import wave
@@ -62,3 +65,20 @@ def save(name: str, sig: np.ndarray) -> None:
 for style in NOTES:
     for kind in ("done", "waiting"):
         save(f"{style}-{kind}.wav", render(style, kind))
+
+
+# Voice hotkey cues: short and quiet, so they don't cover what you are listening to.
+VOICE = {
+    "start": [(0.0, 660.0, 0.18, 1.0), (0.07, 880.0, 0.22, 0.9)],
+    "stop": [(0.0, 880.0, 0.18, 1.0), (0.07, 660.0, 0.22, 0.9)],
+    "sent": [(0.0, 784.0, 0.3, 1.0), (0.09, 1046.5, 0.35, 0.9), (0.18, 1318.5, 0.45, 0.8)],
+    "cancel": [(0.0, 392.0, 0.25, 1.0), (0.12, 311.1, 0.35, 0.9)],
+}
+for cue, notes in VOICE.items():
+    total = max(s + d for s, _, d, _ in notes) + 0.05
+    out = np.zeros(int(SR * total))
+    for start, freq, dur, amp in notes:
+        sig = tone("marimba", freq, dur, amp)
+        i = int(SR * start)
+        out[i:i + len(sig)] += sig[: len(out) - i]
+    save(f"voice-{cue}.wav", out / (np.max(np.abs(out)) or 1.0) * 0.3)

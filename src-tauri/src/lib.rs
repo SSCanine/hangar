@@ -17,9 +17,11 @@ mod monitor;
 mod notes;
 mod overview;
 mod panel;
+mod ptt;
 mod phone;
 mod procs;
 mod recent;
+mod voice;
 mod registry;
 mod remote;
 mod roles;
@@ -113,11 +115,14 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        // Global keys (the Sessions panel's). Nothing is registered until the user picks a key.
+        // Global keys (the Sessions panel's and the voice hotkey's). Nothing is registered until
+        // the user picks a key or turns the voice hotkey on.
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    panel::on_shortcut(app, shortcut, event.state);
+                    if !panel::on_shortcut(app, shortcut, event.state) {
+                        voice::on_shortcut(app, shortcut, event.state);
+                    }
                 })
                 .build(),
         )
@@ -135,10 +140,12 @@ pub fn run() {
             crew_app::autostart(app.handle());
             wipe::start_sweeper();
             panel::init(app.handle());
+            voice::init(app.handle());
             Ok(())
         })
         .manage(assistant::Streams::default())
         .manage(panel::PanelState::default())
+        .manage(voice::VoiceState::default())
         .invoke_handler(tauri::generate_handler![
             registry::registry_get,
             registry::registry_upsert,
@@ -258,6 +265,10 @@ pub fn run() {
             panel::panel_sessions,
             panel::panel_close,
             panel::panel_send,
+            voice::voice_settings_get,
+            voice::voice_settings_set,
+            voice::voice_mics,
+            voice::voice_capture_button,
             crew_app::crew_status,
             crew_app::crew_enable,
             crew_app::crew_set_name,
