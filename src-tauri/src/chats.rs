@@ -606,6 +606,12 @@ pub struct Sent {
     queued: bool,
 }
 
+impl Sent {
+    pub(crate) fn queued(&self) -> bool {
+        self.queued
+    }
+}
+
 /// Sends `text` as your next message in a background session, live or finished.
 #[tauri::command]
 pub async fn chats_send(id: String, session_id: String, cwd: String, name: String, text: String) -> Result<Sent, String> {

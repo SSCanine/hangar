@@ -16,8 +16,10 @@ mod inbox;
 mod monitor;
 mod notes;
 mod overview;
+mod panel;
 mod phone;
 mod procs;
+mod recent;
 mod registry;
 mod remote;
 mod roles;
@@ -111,6 +113,14 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        // Global keys (the Sessions panel's). Nothing is registered until the user picks a key.
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    panel::on_shortcut(app, shortcut, event.state);
+                })
+                .build(),
+        )
         .manage(sessions::PendingUrl(std::sync::Mutex::new(sessions::url_from_args(&std::env::args().collect::<Vec<_>>()))))
         .setup(|app| {
             std::thread::spawn(sessions::register_protocol);
@@ -124,6 +134,7 @@ pub fn run() {
             remote::autostart(app.handle());
             crew_app::autostart(app.handle());
             wipe::start_sweeper();
+            panel::init(app.handle());
             Ok(())
         })
         .manage(assistant::Streams::default())
@@ -241,6 +252,11 @@ pub fn run() {
             chats::chat_tasks_set,
             chats::chat_duet_get,
             chats::chat_duet_set,
+            panel::panel_settings_get,
+            panel::panel_settings_set,
+            panel::panel_sessions,
+            panel::panel_close,
+            panel::panel_send,
             crew_app::crew_status,
             crew_app::crew_enable,
             crew_app::crew_set_name,

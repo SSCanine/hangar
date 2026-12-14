@@ -37,7 +37,7 @@ fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(d)
 }
 
-fn inbox_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn inbox_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(data_dir(app)?.join("inbox.jsonl"))
 }
 

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "sessions-panel",
+  "description": "The Sessions panel: a small window that lists recent chats and takes a reply",
+  "windows": ["sessions-panel"],
+  "permissions": ["core:default"]
+}

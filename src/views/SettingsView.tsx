@@ -6,6 +6,7 @@ import { api, errText, type ChatMode } from "../lib/api";
 import { ensureRunning } from "../lib/actions";
 import { AppearanceCard } from "../components/AppearanceCard";
 import { RemoteCard } from "../components/RemoteCard";
+import { SessionsPanelCard } from "../components/SessionsPanelCard";
 import { UpdatesCard } from "../components/UpdatesCard";
 import { playChime, speak } from "../lib/speech";
 import { useStore } from "../lib/store";
@@ -298,6 +299,7 @@ export function SettingsView() {
         </Card>
 
         <DuetSettingsCard />
+        <SessionsPanelCard />
 
         <Card icon={<Bell size={18} className="text-gold" />} title="Chimes">
           <Toggle on={s.chime} onChange={(v) => set({ chime: v })} label="Chime when Claude finishes" hint="Every Claude Code session (VS Code and background jobs) and Hangar's assistant." />

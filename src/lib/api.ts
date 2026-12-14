@@ -9,6 +9,7 @@ import { mockChats, mockConversation, mockInbox, mockProjectList, mockProjects, 
 import type { ChatThumbs } from "./chatThumbs";
 import type { ChatProjects, ProjectRef } from "./chatProjects";
 import type { Task, TaskFields } from "./tasks";
+import { mockPanelSessions, type PanelSession, type PanelSettings, type PanelStatus } from "./sessionsPanel";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -46,6 +47,8 @@ const mockTasks: Task[] = [
   { id: 2, title: "Add tests for the settings file", project: "D:/Projects/notes-app", who: "claude", status: "open", priority: "normal", next: "Cover a missing and a damaged file", notes: "Follow the pattern in the store tests.", log: [{ at: "2026-12-06T19:00:00.000Z", text: "Handed to Claude" }], created: "2026-12-06T18:30:00.000Z", updated: "2026-12-06T19:00:00.000Z", done_note: "", chat: "" },
   { id: 3, title: "Update the README screenshots", project: "Hangar", who: "claude", status: "done", priority: "low", next: "", notes: "", log: [], created: "2026-12-05T10:00:00.000Z", updated: "2026-12-05T12:00:00.000Z", done_note: "Replaced all four images.", chat: "" },
 ];
+
+const mockPanel: PanelSettings = { hotkey: "" };
 
 const mock = {
   running: new Set<string>(),
@@ -266,6 +269,16 @@ export const api = {
   inboxRead: (knownSig: string | null): Promise<{ sig: string; items: InboxItem[] | null }> =>
     inTauri ? invoke("inbox_read", { knownSig }) : Promise.resolve({ sig: "x", items: knownSig === "x" ? null : mockInbox() }),
   inboxClear: (): Promise<void> => (inTauri ? invoke("inbox_clear") : Promise.resolve()),
+  // Sessions panel (src-tauri/src/panel.rs). In a plain browser, ?panel shows it with made-up rows.
+  panelGet: (): Promise<PanelStatus> => (inTauri ? invoke("panel_settings_get") : Promise.resolve({ settings: { ...mockPanel }, error: null })),
+  panelSet: (settings: PanelSettings): Promise<PanelStatus> => {
+    if (inTauri) return invoke("panel_settings_set", { settings });
+    mockPanel.hotkey = settings.hotkey;
+    return Promise.resolve({ settings: { ...mockPanel }, error: null });
+  },
+  panelSessions: (): Promise<PanelSession[]> => (inTauri ? invoke("panel_sessions") : Promise.resolve(mockPanelSessions(Date.now()))),
+  panelSend: (session: PanelSession, text: string): Promise<string> => (inTauri ? invoke("panel_send", { session, text }) : Promise.resolve("Sent")),
+  panelClose: (): Promise<void> => (inTauri ? invoke("panel_close") : Promise.resolve()),
   notifySettings: (settings: Record<string, unknown>): Promise<void> =>
     inTauri ? invoke("notify_settings_set", { settings }) : Promise.resolve(),
   stt: (endpoint: string, audioB64: string, mime: string): Promise<string> =>
