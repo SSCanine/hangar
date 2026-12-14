@@ -1,0 +1,67 @@
+# Builds Hangar the way a user does (web build, then a release build of the app)
+# on every pull request to main, so a change that only compiles under tests is
+# caught before it is merged.
+name: Release build
+
+on:
+  pull_request:
+    branches: [main]
+  # Also runs on main after a merge. A pull request can only read build caches
+  # saved on main, so this run is what keeps the next pull request fast.
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-build:
+    name: Release build (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version --verbose
+          cargo --version
+
+      - name: Restore the Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install npm packages
+        run: npm ci
+
+      - name: Build the web app
+        run: npm run build
+
+      # The same build `npm run tauri build -- --no-bundle` runs: release mode
+      # with the web app built in (the custom-protocol feature), so code that
+      # is only present in tests or in dev mode cannot hide a broken build.
+      - name: Build the app (release)
+        working-directory: src-tauri
+        run: cargo build --release --locked --features tauri/custom-protocol
