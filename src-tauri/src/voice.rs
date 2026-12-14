@@ -9,7 +9,8 @@
 //!   same /listen endpoints can be set in Settings.
 //! - Where it goes: the chat you were last in (recent.rs). "Never mind" cancels.
 //! - After a short countdown it is sent. Pressing the key again during the countdown cancels.
-//!   Every step is sent as a `voice://hud` event, for the voice HUD window.
+//! - A small always-on-top HUD ("voice-hud" window: never takes focus, clicks pass through)
+//!   shows the live words, then where they are going, with the countdown.
 
 use crate::recent::{self, Candidate};
 use crate::{chats, tools};
@@ -264,6 +265,9 @@ pub async fn voice_settings_set(app: AppHandle, settings: VoiceSettings) -> Resu
     std::fs::write(&path, serde_json::to_string_pretty(&s).unwrap_or_default()).map_err(|e| e.to_string())?;
     let on = s.enabled;
     with(&app, |i| i.settings = s);
+    if on {
+        ensure_hud(&app);
+    }
     apply_hotkey(&app);
     if on {
         tauri::async_runtime::spawn(warm(app.clone()));
@@ -333,6 +337,7 @@ pub fn init(app: &AppHandle) {
     let on = settings.enabled;
     with(app, |i| i.settings = settings);
     if on {
+        ensure_hud(app);
         apply_hotkey(app);
         tauri::async_runtime::spawn(warm(app.clone()));
     }
@@ -456,6 +461,7 @@ async fn fail(app: &AppHandle, gen: u64, e: String) {
 }
 
 async fn listen(app: AppHandle, gen: u64) {
+    show_hud(&app);
     sound(&app, "start");
     hud(&app, json!({"phase": "listening", "gen": gen, "text": "", "hands_free": false}));
     let s = with(&app, |i| i.settings.clone());
@@ -715,16 +721,157 @@ pub fn hotwords(vocab: &[String], cands: &[Candidate]) -> String {
 
 // ------------------------------------------------------------------ HUD and sounds
 
+const HUD_W: f64 = 600.0;
+const HUD_H: f64 = 200.0;
+
 fn hud(app: &AppHandle, mut payload: Value) {
     // The HUD says "press <key> to cancel": name the one the user actually uses.
     payload["hotkey"] = json!(with(app, |i| if i.settings.ptt_button.is_empty() { i.settings.hotkey.clone() } else { i.settings.ptt_button.clone() }));
+    let phase = payload["phase"].as_str().unwrap_or("").to_string();
     let _ = app.emit_to(HUD, "voice://hud", payload);
+    // A step that ends a round: leave it up a moment, then get out of the way.
+    let linger = linger_ms(&phase);
+    if linger > 0 {
+        let gen = with(app, |i| i.m.gen);
+        tauri::async_runtime::spawn(hide_later(app.clone(), gen, linger));
+    }
+}
+
+/// How long the HUD stays up after a step that ends a round (ms); 0 = the round goes on.
+pub fn linger_ms(phase: &str) -> u64 {
+    match phase {
+        "sent" => 2500,
+        "cancelled" => 1200,
+        "nothing" => 1800,
+        "error" => 5000,
+        _ => 0,
+    }
+}
+
+async fn hide_later(app: AppHandle, gen: u64, ms: u64) {
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+    if with(&app, |i| i.m.gen == gen && i.m.phase == Phase::Idle) {
+        hide_hud(&app);
+    }
+}
+
+/// Makes the HUD's hidden window if it isn't there yet. Only once the hotkey is on, and only
+/// from setup or an async command, never from the key's handler.
+fn ensure_hud(app: &AppHandle) {
+    if app.get_webview_window(HUD).is_some() {
+        return;
+    }
+    let built = tauri::WebviewWindowBuilder::new(app, HUD, tauri::WebviewUrl::App("index.html".into()))
+        .title("Hangar voice")
+        .inner_size(HUD_W, HUD_H)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .focusable(false)
+        .visible(false)
+        .build();
+    match built {
+        Ok(w) => {
+            let _ = w.set_ignore_cursor_events(true);
+            #[cfg(windows)]
+            if let Ok(h) = w.hwnd() {
+                win::no_activate(h.0 as _);
+            }
+        }
+        Err(e) => eprintln!("voice: HUD window: {e}"),
+    }
+}
+
+/// Top middle of the screen the focused app is on, without taking focus.
+fn show_hud(app: &AppHandle) {
+    let Some(w) = app.get_webview_window(HUD) else { return };
+    #[cfg(windows)]
+    {
+        if let Some((x, y)) = win::foreground_center() {
+            if let Ok(Some(m)) = app.monitor_from_point(x, y) {
+                let s = m.scale_factor();
+                let (mw, mh) = (m.size().width as f64, m.size().height as f64);
+                let (ww, wh) = (HUD_W * s, HUD_H * s);
+                let px = m.position().x as f64 + (mw - ww) / 2.0;
+                let py = m.position().y as f64 + mh * 0.05;
+                let _ = w.set_size(tauri::PhysicalSize::new(ww as u32, wh as u32));
+                let _ = w.set_position(tauri::PhysicalPosition::new(px as i32, py as i32));
+            }
+        }
+        if let Ok(h) = w.hwnd() {
+            win::show_no_activate(h.0 as _);
+            return;
+        }
+    }
+    let _ = w.show();
+}
+
+fn hide_hud(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(HUD) {
+        // Shown with a raw ShowWindow (so it never takes focus), which Tauri doesn't track:
+        // its hide() would think the window is already hidden and do nothing. Hide it the
+        // same way it was shown.
+        #[cfg(windows)]
+        if let Ok(h) = w.hwnd() {
+            win::hide(h.0 as _);
+            return;
+        }
+        let _ = w.hide();
+    }
 }
 
 /// Sound cues play in the main window (public/sounds/voice-<name>.wav).
 fn sound(app: &AppHandle, name: &str) {
     if with(app, |i| i.settings.sounds) {
         let _ = app.emit_to("main", "hangar://voice-sound", name);
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+
+    pub fn no_activate(h: HWND) {
+        // SAFETY: `h` is the HUD's own live window handle.
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT) as isize);
+        }
+    }
+
+    pub fn hide(h: HWND) {
+        // SAFETY: as above; a stale handle just makes the call fail.
+        unsafe {
+            ShowWindow(h, SW_HIDE);
+        }
+    }
+
+    pub fn show_no_activate(h: HWND) {
+        // SAFETY: as above.
+        unsafe {
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
+    pub fn foreground_center() -> Option<(f64, f64)> {
+        // SAFETY: `r` is a valid RECT to write to; a null or stale handle makes the call fail.
+        unsafe {
+            let h = GetForegroundWindow();
+            if h.is_null() {
+                return None;
+            }
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            (GetWindowRect(h, &mut r) != 0).then(|| (((r.left + r.right) / 2) as f64, ((r.top + r.bottom) / 2) as f64))
+        }
     }
 }
 
@@ -833,6 +980,16 @@ mod tests {
         // The built-in "Claude" isn't added twice.
         assert_eq!(names.iter().filter(|n| n.eq_ignore_ascii_case("claude")).count(), 1);
         assert!(names.contains(&"Hangar".to_string()));
+    }
+
+    #[test]
+    fn the_hud_lingers_only_after_a_round_ends() {
+        for p in ["sent", "cancelled", "nothing", "error"] {
+            assert!(linger_ms(p) > 0, "{p}");
+        }
+        for p in ["starting", "listening", "transcribing", "countdown", "sending"] {
+            assert_eq!(linger_ms(p), 0, "{p}");
+        }
     }
 
     #[test]
