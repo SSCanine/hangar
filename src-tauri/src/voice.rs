@@ -373,7 +373,7 @@ pub fn on_hotkey(app: &AppHandle, state: ShortcutState) {
             tauri::async_runtime::spawn(finish(app, g));
         }
         Do::HandsFree(g) => hud(&app, json!({"phase": "listening", "hands_free": true, "gen": g})),
-        Do::Cancel(g) => {
+        Do::Cancel(_) => {
             sound(&app, "cancel");
             tauri::async_runtime::spawn(async move {
                 // Close the mic too, in case it was still open (cancelled while finishing).
