@@ -9,13 +9,13 @@ import { RoomBell } from "./RoomAlerts";
 const gb = (mb: number, digits = 1) => (mb / 1024).toFixed(digits);
 
 /** One title-bar meter: label, fill bar, value. The bar turns amber then red as it fills. */
-function Meter({ label, pct, value, title, valueWidth, onClick, active }: { label: string; pct: number; value: React.ReactNode; title: string; valueWidth: string; onClick: () => void; active: boolean }) {
+function Meter({ label, pct, value, title, valueWidth, onClick, active, dim }: { label: string; pct: number; value: React.ReactNode; title: string; valueWidth: string; onClick: () => void; active: boolean; dim?: boolean }) {
   const p = Math.max(0, Math.min(100, pct));
   const tone = p > 85 ? "var(--color-bad)" : p > 60 ? "var(--color-warn)" : "var(--color-live)";
   return (
     <button
       onClick={onClick}
-      className={clsx("flex items-center gap-2 h-7 px-2 -mx-2 rounded-lg text-[12px] text-dim num transition-colors", active ? "bg-raise" : "hover:bg-raise/60")}
+      className={clsx("flex items-center gap-2 h-7 px-2 -mx-2 rounded-lg text-[12px] text-dim num transition-colors", active ? "bg-raise" : "hover:bg-raise/60", dim && "opacity-50")}
       title={`${title}
 Click to see what's using it`}
     >
@@ -32,10 +32,16 @@ Click to see what's using it`}
 
 function SystemMeters() {
   const gpu = useStore((s) => s.gpu);
+  const gpuErr = useStore((s) => s.gpuErr);
   const sys = useStore((s) => s.sys);
   const panel = useStore((s) => s.procPanel);
   const set = useStore((s) => s.set);
   const toggle = (m: "cpu" | "ram" | "gpu") => () => set({ procPanel: panel === m ? null : m });
+  // No nvidia-smi at all (no NVIDIA card): no GPU meter. nvidia-smi there but its reading unusable:
+  // the meter stays, dimmed, with "--" or the last numbers and the reason on hover.
+  const noTool = !!gpuErr && gpuErr.startsWith("nvidia-smi not available");
+  const showGpu = !!gpu || (!!gpuErr && !noTool);
+  const gpuNote = gpuErr ? `No GPU reading: ${gpuErr}` : "";
   return (
     <div data-advanced className="flex items-center gap-5">
       {sys && (
@@ -60,19 +66,28 @@ function SystemMeters() {
           title={`RAM ${gb(sys.mem_used)} of ${gb(sys.mem_total)} GB in use\nCommit ${gb(sys.commit_used)} of ${gb(sys.commit_total)} GB (RAM + pagefile)`}
         />
       )}
-      {gpu && (
+      {showGpu && (
         <Meter
           label="GPU"
           onClick={toggle("gpu")}
           active={panel === "gpu"}
-          pct={(gpu.mem_used / gpu.mem_total) * 100}
+          dim={!!gpuErr}
+          pct={gpu && gpu.mem_total > 0 ? (gpu.mem_used / gpu.mem_total) * 100 : 0}
           value={
-            <>
-              {gb(gpu.mem_used)}/{gb(gpu.mem_total, 0)} GB <span className="text-faint ml-1">{gpu.util}%</span>
-            </>
+            gpu ? (
+              <>
+                {gb(gpu.mem_used)}/{gb(gpu.mem_total, 0)} GB <span className="text-faint ml-1">{gpu.util}%</span>
+              </>
+            ) : (
+              "--"
+            )
           }
           valueWidth="104px"
-          title={`${gpu.name}\nVRAM ${gpu.mem_used} / ${gpu.mem_total} MB\nLoad ${gpu.util}%  ${gpu.temp}°C  ${gpu.power.toFixed(0)} W`}
+          title={
+            gpu
+              ? `${gpuNote ? `${gpuNote}\nLast reading:\n` : ""}${gpu.name}\nVRAM ${gpu.mem_used} / ${gpu.mem_total} MB\nLoad ${gpu.util}%  ${gpu.temp}°C  ${gpu.power.toFixed(0)} W`
+              : gpuNote
+          }
         />
       )}
     </div>

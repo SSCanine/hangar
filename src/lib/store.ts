@@ -97,6 +97,8 @@ interface Live {
   status: Record<string, ToolStatus>;
   starting: Record<string, number>;
   gpu: GpuStats | null;
+  /** Why the last GPU reading failed (nvidia-smi missing or unreadable); null after a good one. */
+  gpuErr: string | null;
   sys: SysStats | null;
   paletteOpen: boolean;
   procPanel: "cpu" | "ram" | "gpu" | null;
@@ -180,6 +182,7 @@ export const useStore = create<State>()(
       status: {},
       starting: {},
       gpu: null,
+      gpuErr: null,
       sys: null,
       paletteOpen: false,
       procPanel: null,

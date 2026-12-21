@@ -19,18 +19,25 @@ pub struct GpuStats {
     pub power: f32,
 }
 
+/// One nvidia-smi CSV line: name, load %, VRAM used MB, VRAM total MB, temperature C, power W.
+/// Every number is read as a decimal and rounded: newer drivers print the temperature as "49.93",
+/// and a whole-number parse threw the line away, which hid the GPU meter.
+/// Only the VRAM figures are required; a missing load, temperature or power ("[N/A]") reads 0.
 fn parse_gpu(line: &str) -> Option<GpuStats> {
     let f: Vec<&str> = line.split(',').map(str::trim).collect();
     if f.len() < 6 {
         return None;
     }
+    let num = |i: usize| f[i].parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    let whole = |i: usize| num(i).map(|v| v.round() as u32);
+    let mem_total = whole(3).filter(|&t| t > 0)?;
     Some(GpuStats {
         name: f[0].to_string(),
-        util: f[1].parse().ok()?,
-        mem_used: f[2].parse().ok()?,
-        mem_total: f[3].parse().ok()?,
-        temp: f[4].parse().ok()?,
-        power: f[5].parse().unwrap_or(0.0),
+        util: whole(1).unwrap_or(0),
+        mem_used: whole(2)?,
+        mem_total,
+        temp: whole(4).unwrap_or(0),
+        power: num(5).unwrap_or(0.0),
     })
 }
 
@@ -128,6 +135,22 @@ mod tests {
     fn parses_nvidia_smi_line() {
         let g = super::parse_gpu("NVIDIA GeForce RTX 4070, 12, 4310, 12282, 51, 78.40").unwrap();
         assert_eq!((g.util, g.mem_used, g.mem_total, g.temp), (12, 4310, 12282, 51));
+    }
+
+    #[test]
+    fn parses_decimal_temperature() {
+        // Newer drivers print the temperature with decimals.
+        let g = super::parse_gpu("NVIDIA GeForce RTX 4070, 43, 4289, 12282, 49.93, 65.59").unwrap();
+        assert_eq!((g.util, g.mem_used, g.mem_total, g.temp), (43, 4289, 12282, 50));
+        assert!((g.power - 65.59).abs() < 0.01);
+    }
+
+    #[test]
+    fn missing_extras_still_give_vram() {
+        let g = super::parse_gpu("NVIDIA GeForce RTX 4070, [N/A], 1024, 12282, [N/A], [N/A]").unwrap();
+        assert_eq!((g.util, g.mem_used, g.mem_total, g.temp), (0, 1024, 12282, 0));
+        assert!(super::parse_gpu("NVIDIA GeForce RTX 4070, 5, [N/A], 12282, 40, 50").is_none());
+        assert!(super::parse_gpu("NVIDIA GeForce RTX 4070, 5, 100, 0, 40, 50").is_none());
     }
 }
 

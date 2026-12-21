@@ -28,7 +28,7 @@ import { listen } from "@tauri-apps/api/event";
 import { inTauri } from "./lib/api";
 import { getBrief, readInbox } from "./lib/brief";
 import { ToolHost } from "./views/ToolHost";
-import { api } from "./lib/api";
+import { api, errText } from "./lib/api";
 import { refreshRegistry, refreshStatus, refreshTasks } from "./lib/actions";
 import { useStore } from "./lib/store";
 import { pushMachine } from "./lib/sysHistory";
@@ -45,7 +45,11 @@ function usePolling() {
   }, [starting]);
   useEffect(() => {
     const tick = () => {
-      api.gpu().then((gpu) => useStore.getState().set({ gpu })).catch(() => {});
+      // A failed reading keeps the last numbers (shown dimmed) and the reason, for the title bar.
+      api
+        .gpu()
+        .then((gpu) => useStore.getState().set({ gpu, gpuErr: null }))
+        .catch((e) => useStore.getState().set({ gpuErr: errText(e) || "no reading" }));
       api
         .sys()
         .then((sys) => {
