@@ -11,9 +11,11 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { api, errText, inTauri, type SentResult } from "../lib/api";
 import { useStore } from "../lib/store";
+import { useShallow } from "zustand/react/shallow";
 import { copyText } from "../lib/clipboard";
 import { openMenu, type MenuEntry } from "../components/ContextMenu";
 import type { ChatSession, ClaudeChatRef, ClaudeMessage, OutItem, PhoneStatus } from "../lib/types";
+import { UNCONFIRMED_NOTE, isUnconfirmed, nextToSend, releases, resumes, retryOne, settleOutbox } from "../lib/outbox";
 import { countSaid, stripPasted } from "../lib/pasted";
 import { attachBlock, baseName, isImage, splitAttached, useAttachments } from "../lib/attach";
 import { clearDraft, firstHandover, moveDraft, useDraft } from "../lib/drafts";
@@ -239,7 +241,6 @@ function Bubble({ m, note, speakId }: { m: ClaudeMessage; note?: string; speakId
   );
 }
 
-const PASTE = (t: string) => `\x1b[200~${t}\x1b[201~`;
 
 /** Files waiting to go with the next message, each removable. */
 function AttachBar({ files, busy, onRemove }: { files: string[]; busy: boolean; onRemove: (p: string) => void }) {
@@ -289,23 +290,17 @@ function setOut(id: string, f: (items: OutItem[]) => OutItem[]) {
 const patch = (id: string, key: number, p: Partial<OutItem>) => setOut(id, (xs) => xs.map((x) => (x.key === key ? { ...x, ...p } : x)));
 
 /** Sends a chat's waiting messages in order. Stops at a failure so nothing jumps the line. */
-async function drain(c: ChatSession, termOpen: (id: string) => boolean, onMoved: (r: SentResult) => void) {
+async function drain(c: ChatSession, onMoved: (r: SentResult) => void) {
   if (draining.has(c.id)) return;
   draining.add(c.id);
   try {
     for (;;) {
-      const next = outOf(c.id).find((x) => x.state === "waiting");
+      const next = nextToSend(outOf(c.id));
       if (!next) return;
       patch(c.id, next.key, { state: "sending", error: undefined });
       try {
-        if (termOpen(c.id)) {
-          // The Terminal tab already holds this session: type into it instead of taking it over.
-          await api.ptyWrite(c.id, PASTE(next.text));
-          await new Promise((r) => setTimeout(r, 400));
-          await api.ptyWrite(c.id, "\r");
-          patch(c.id, next.key, { state: "sent" });
-          continue;
-        }
+        // With the Terminal tab open this types into that terminal (send_through_terminal), once the
+        // session is ready and no question is open, and checks that Claude took it.
         const r = await api.chatsSend(c.id, c.session_id, c.cwd, c.name, next.text);
         patch(c.id, next.key, { state: r.queued ? "queued" : "sent" });
         if (r.id !== c.id) {
@@ -316,10 +311,11 @@ async function drain(c: ChatSession, termOpen: (id: string) => boolean, onMoved:
           setOut(r.id, (xs) => [...xs, ...rest]);
           onMoved(r);
           draining.delete(c.id);
-          return void drain({ ...c, id: r.id, session_id: r.session_id }, termOpen, onMoved);
+          return void drain({ ...c, id: r.id, session_id: r.session_id }, onMoved);
         }
       } catch (e) {
-        patch(c.id, next.key, { state: "failed", error: errText(e) });
+        const error = errText(e);
+        patch(c.id, next.key, { state: isUnconfirmed(error) ? "unconfirmed" : "failed", error });
         return;
       }
     }
@@ -334,10 +330,11 @@ const OUT_NOTE: Record<OutItem["state"], string> = {
   queued: "Queued: Claude reads it after its current step",
   sent: "Sent",
   failed: "Not sent",
+  unconfirmed: "",
 };
 
 /** The chat view of a session: its transcript as bubbles (live while it runs) and a box to reply. */
-function ChatPane({ c, termOpen, onMoved, onTerminal, inject }: { c: ChatSession; termOpen: (id: string) => boolean; onMoved: (r: SentResult) => void; onTerminal: () => void; inject?: { text: string; n: number } }) {
+function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved: (r: SentResult) => void; onTerminal: () => void; inject?: { text: string; n: number } }) {
   const [msgs, setMsgs] = useState<ClaudeMessage[] | null>(null);
   const [err, setErr] = useState("");
   // What you had started to type stays with this chat when you switch chats or pages (lib/drafts.ts).
@@ -386,7 +383,10 @@ function ChatPane({ c, termOpen, onMoved, onTerminal, inject }: { c: ChatSession
   const youSaid = (text: string) => countSaid(msgs ?? [], text);
   useEffect(() => {
     if (!msgs) return;
-    setOut(c.id, (xs) => xs.filter((x) => x.state === "failed" || youSaid(x.text) <= x.seen));
+    const before = outOf(c.id);
+    if (before.length) setOut(c.id, (xs) => settleOutbox(xs, youSaid));
+    // One nobody had confirmed turned up: whatever waited for it can go now.
+    if (releases(before, outOf(c.id))) void drain(c, onMoved);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [msgs, c.id]);
 
@@ -398,7 +398,7 @@ function ChatPane({ c, termOpen, onMoved, onTerminal, inject }: { c: ChatSession
   // Only an open dialog (status "waiting") needs the terminal. state "blocked" just means the
   // last reply asked you something, and the box below is how you answer it.
   const blocked = c.running && c.status === "waiting";
-  const lastIsYou = pending.some((p) => p.state !== "failed") || msgs?.[msgs.length - 1]?.role === "user";
+  const lastIsYou = pending.some((p) => p.state !== "failed" && p.state !== "unconfirmed") || msgs?.[msgs.length - 1]?.role === "user";
   const working = (c.running && c.status === "busy") || (lastIsYou && c.running);
 
   function send() {
@@ -411,15 +411,22 @@ function ChatPane({ c, termOpen, onMoved, onTerminal, inject }: { c: ChatSession
 
   function queue(text: string) {
     setOut(c.id, (xs) => [...xs, { key: ++outSeq, text, state: "waiting", seen: youSaid(text) }]);
-    void drain(c, termOpen, onMoved);
+    void drain(c, onMoved);
   }
   // A Duet card's Pull result types into this chat (not in read-only terminals).
   const duetSend = readOnly ? null : queue;
 
   function retry(key: number) {
-    // Everything that was held back behind the failed message goes again, in order.
-    setOut(c.id, (xs) => xs.map((x) => (x.key === key || x.state === "failed" ? { ...x, state: "waiting", error: undefined } : x)));
-    void drain(c, termOpen, onMoved);
+    // Whatever was held back behind it is still waiting, and follows in order.
+    setOut(c.id, (xs) => retryOne(xs, key));
+    void drain(c, onMoved);
+  }
+
+  /** Takes an unconfirmed message off the screen, and lets go of any that waited for it. */
+  function dismiss(key: number) {
+    const before = outOf(c.id);
+    setOut(c.id, (xs) => xs.filter((x) => x.key !== key));
+    if (releases(before, outOf(c.id))) void drain(c, onMoved);
   }
 
   function edit(key: number) {
@@ -431,7 +438,7 @@ function ChatPane({ c, termOpen, onMoved, onTerminal, inject }: { c: ChatSession
 
   // Messages left waiting when Hangar or the view restarted pick up again here.
   useEffect(() => {
-    if (pending.some((x) => x.state === "waiting")) void drain(c, termOpen, onMoved);
+    if (resumes(outOf(c.id))) void drain(c, onMoved);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [c.id]);
 
@@ -452,6 +459,19 @@ function ChatPane({ c, termOpen, onMoved, onTerminal, inject }: { c: ChatSession
           {pending.map((p) => (
             <div key={p.key} className={clsx(p.state === "failed" && "opacity-90")}>
               <Bubble m={{ role: "user", text: p.text, at: "" }} note={OUT_NOTE[p.state]} />
+              {p.state === "unconfirmed" && (
+                <div className="flex flex-col items-end gap-1.5 mt-1">
+                  <span className="text-[12px] text-gold font-medium max-w-[85%] text-right">{UNCONFIRMED_NOTE}</span>
+                  <span className="text-[12px] text-dim max-w-[85%] text-right">
+                    {p.error}
+                    {resumes(pending) && " The messages below wait until this one shows up in the chat or you dismiss it."}
+                  </span>
+                  <div className="flex gap-1.5 text-[12px]">
+                    <button onClick={() => copyText(p.text, "Message copied")} className="h-7 px-2.5 rounded-md bg-raise text-moon hover:text-gold">Copy text</button>
+                    <button title="Take this note away. It doesn't unsend the message." onClick={() => dismiss(p.key)} className="h-7 px-2.5 rounded-md text-dim hover:text-moon">Dismiss</button>
+                  </div>
+                </div>
+              )}
               {p.state === "failed" && (
                 <div className="flex flex-col items-end gap-1.5 mt-1">
                   <span className="text-[12px] text-bad max-w-[85%] text-right">{p.error}</span>
@@ -527,7 +547,7 @@ export function modelLabel(model: string): string {
 }
 
 function NewChat({ onDone }: { onDone: (id: string) => void }) {
-  const { toast } = useStore();
+  const toast = useStore((s) => s.toast);
   const [cwd, setCwd] = useState("");
   useEffect(() => void api.homeDir().then((h) => setCwd((c) => c || h)), []);
   const [name, setName] = useDraft("new-chat:name");
@@ -617,7 +637,8 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
 /** Phone access: one switch for a hidden `claude remote-control` server, so the Claude phone
  * app and claude.ai/code can start and drive sessions in one folder on this PC. */
 function PhoneAccess() {
-  const { toast, set } = useStore();
+  const toast = useStore((s) => s.toast);
+  const set = useStore((s) => s.set);
   const [st, setSt] = useState<PhoneStatus | null>(null);
   const [openBox, setOpenBox] = useState(false);
   const [cwd, setCwd] = useState("");
@@ -793,7 +814,10 @@ function SharedRow({ s, active, onClick }: { s: Shared; active: boolean; onClick
 }
 
 export function ChatsView() {
-  const { toast, set, conversations, claudeChats, chatColors, chatNames, rememberChats, moveChat, forgetChat, deleteConv } = useStore();
+  // Only what this page shows: the whole store changes every few seconds (CPU, GPU, status polls).
+  const { toast, set, conversations, claudeChats, chatColors, chatNames, rememberChats, moveChat, forgetChat, deleteConv } = useStore(
+    useShallow((s) => ({ toast: s.toast, set: s.set, conversations: s.conversations, claudeChats: s.claudeChats, chatColors: s.chatColors, chatNames: s.chatNames, rememberChats: s.rememberChats, moveChat: s.moveChat, forgetChat: s.forgetChat, deleteConv: s.deleteConv })),
+  );
   const [list, setList] = useState<ChatSession[] | null>(null);
   const [sel, setSel] = useState<string | null>(null);
   // Chats Crew friends share with you: listed above your own, looked up every 20 s while Crew is on.
@@ -905,8 +929,6 @@ export function ChatsView() {
   // Opened terminals, most recent last.
   const [live, setLive] = useState<string[]>([]);
   // The outbox sends after this view may have moved on, so it asks for the current list.
-  const liveRef = useRef(live);
-  liveRef.current = live;
 
   // Opened from elsewhere (an embedded tool's "Open chat", a hangar://chat link): remember it, then show it.
   const chatFocus = useStore((s) => s.chatFocus);
@@ -1517,7 +1539,7 @@ export function ChatsView() {
             onPick={(s) => split.setPane(i, s)}
             onFocus={(c) => (select(c.id), showMode(c.id, "chat"))}
             renderChat={(c) => (
-              <ChatPane key={c.id} c={c} termOpen={(id) => liveRef.current.includes(id)} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
+              <ChatPane key={c.id} c={c} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
             )}
             renderNotes={() => <NotesView embedded />}
             className="flex-1"
@@ -1631,7 +1653,7 @@ export function ChatsView() {
           })}
           {newOpen && <NewChat onDone={(id) => void refresh().then(() => select(id))} />}
           {!newOpen && cur && curMode === "chat" && (
-            <ChatPane key={cur.id} c={cur} termOpen={(id) => liveRef.current.includes(id)} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} />
+            <ChatPane key={cur.id} c={cur} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} />
           )}
           {!newOpen && cur && curNote && <p className="p-6 text-dim text-[13.5px] max-w-lg">{curNote}</p>}
           {!newOpen && !cur && crewSel && (

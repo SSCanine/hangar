@@ -244,11 +244,14 @@ pub fn delivery(session_id: &str, cwd: &str, text: &str, after: usize) -> Option
 
 fn delivery_in(all: &str, text: &str, after: usize) -> Option<Delivery> {
     let want: String = squash(text).chars().take(80).collect();
+    // Claude Code saves a slash command as tags: <command-name>/compact</command-name>.
+    let command = text.trim_start().starts_with('/').then(|| format!("<command-name>{}</command-name>", text.split_whitespace().next().unwrap_or_default()));
+    let is_it = |t: &str| t.contains(&want) || command.as_ref().is_some_and(|c| t.contains(c.as_str()));
     let mut queued = false;
     for line in all.lines().skip(after) {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         match v["type"].as_str() {
-            Some("user") if text_blocks(&v["message"]["content"]).iter().any(|t| squash(t).contains(&want)) => {
+            Some("user") if text_blocks(&v["message"]["content"]).iter().any(|t| is_it(&squash(t))) => {
                 return Some(Delivery::Sent)
             }
             Some("queue-operation")
@@ -433,6 +436,9 @@ Second line"));
         assert_eq!(delivery_in(&t, "Extract the models\nplease", after), Some(Delivery::Queued));
         t.push_str("{\"type\":\"user\",\"message\":{\"content\":\"Extract the models\\nplease\"}}\n");
         assert_eq!(delivery_in(&t, "Extract the models please", after), Some(Delivery::Sent));
+        t.push_str("{\"type\":\"user\",\"message\":{\"content\":\"<command-name>/compact</command-name>\\n<command-args>keep the plan</command-args>\"}}\n");
+        assert_eq!(delivery_in(&t, "/compact keep the plan", after), Some(Delivery::Sent));
+        assert_eq!(delivery_in(&t, "/clear", after), None);
     }
 
     #[test]

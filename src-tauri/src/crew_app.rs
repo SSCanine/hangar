@@ -16,11 +16,13 @@ use tauri::{Emitter, Manager};
 pub struct CrewState {
     dir: PathBuf,
     crew: tokio::sync::Mutex<Option<Crew>>,
+    /// Why Crew is on but could not start.
+    failed: std::sync::Mutex<String>,
 }
 
 impl CrewState {
     pub fn new(app_dir: PathBuf) -> CrewState {
-        CrewState { dir: app_dir.join("crew"), crew: tokio::sync::Mutex::new(None) }
+        CrewState { dir: app_dir.join("crew"), crew: tokio::sync::Mutex::new(None), failed: Default::default() }
     }
 }
 
@@ -51,7 +53,13 @@ impl crew::Host for HangarHost {
     }
 
     fn chat_send(&self, chat: &ChatRef, text: &str) -> anyhow::Result<ChatRef> {
-        let sent = crate::chats::send_blocking(&chat.id, &chat.session_id, &chat.cwd, &chat.name, text).map_err(|e| anyhow::anyhow!(e))?;
+        let sent = crate::chats::send_blocking(&chat.id, &chat.session_id, &chat.cwd, &chat.name, text).map_err(|e| {
+            if crate::chats::unconfirmed(&e) {
+                anyhow::Error::new(crew::Unconfirmed(e))
+            } else {
+                anyhow::anyhow!(e)
+            }
+        })?;
         Ok(ChatRef { id: sent.id, session_id: sent.session_id, cwd: chat.cwd.clone(), name: chat.name.clone() })
     }
 
@@ -80,6 +88,29 @@ impl crew::Host for HangarHost {
     }
 }
 
+static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+/// A chat was continued as a new session (chats.rs): what Crew shares follows it, also when Crew is
+/// off right now. In the background, since Crew itself may be waiting for that send.
+#[cfg_attr(test, allow(dead_code))]
+pub fn chat_moved(old_id: &str, old_session: &str, id: &str, session_id: &str, cwd: &str, name: &str) {
+    let Some(app) = APP.get().cloned() else { return };
+    let chat = |id: &str, session_id: &str| ChatRef { id: id.into(), session_id: session_id.into(), cwd: cwd.into(), name: name.into() };
+    let (old, new) = (chat(old_id, old_session), chat(id, session_id));
+    tauri::async_runtime::spawn(async move {
+        let st = app.state::<CrewState>();
+        // Held to the end: Crew must not start and read the old file in between.
+        let slot = st.crew.lock().await;
+        let r = match slot.as_ref() {
+            Some(c) => c.chat_moved(&old, &new),
+            None => crew::store::load(&st.dir).and_then(|mut s| if crew::store::chat_moved(&mut s, &old, &new) { crew::store::save(&st.dir, &s) } else { Ok(()) }).map_err(Into::into),
+        };
+        if let Err(e) = r {
+            eprintln!("crew: couldn't follow a chat that went on as {}: {e}", new.id);
+        }
+    });
+}
+
 /// Crew's folder for the command line (`hangar.exe crew ...`), which runs without Tauri:
 /// the app's data folder (%APPDATA%\<app id>) plus `crew`, as Tauri itself names it.
 pub fn cli_dir(app_id: &str) -> PathBuf {
@@ -94,13 +125,15 @@ async fn start(app: &tauri::AppHandle) -> Result<(), String> {
     }
     let version = app.package_info().version.to_string();
     let host = Arc::new(HangarHost { app: app.clone() });
-    let c = Crew::start(&st.dir, &format!("Hangar {version}"), host, Net::Internet).await.map_err(|e| e.to_string())?;
-    *slot = Some(c);
+    let r = Crew::start(&st.dir, &format!("Hangar {version}"), host, Net::Internet).await.map_err(|e| format!("{e:#}"));
+    *st.failed.lock().unwrap_or_else(|e| e.into_inner()) = r.as_ref().err().cloned().unwrap_or_default();
+    *slot = Some(r?);
     Ok(())
 }
 
 /// Starts Crew at launch when it was left on.
 pub fn autostart(app: &tauri::AppHandle) {
+    let _ = APP.set(app.clone());
     let dir = app.state::<CrewState>().dir.clone();
     if !load_settings(&dir).enabled {
         return;
@@ -136,6 +169,8 @@ fn e(err: anyhow::Error) -> String {
 pub struct CrewStatus {
     enabled: bool,
     running: bool,
+    /// Why it is on but not running; "" otherwise.
+    error: String,
     #[serde(flatten)]
     status: Option<crew::Status>,
 }
@@ -144,7 +179,9 @@ pub struct CrewStatus {
 pub async fn crew_status(app: tauri::AppHandle) -> Result<CrewStatus, String> {
     let dir = app.state::<CrewState>().dir.clone();
     let c = app.state::<CrewState>().crew.lock().await.clone();
-    Ok(CrewStatus { enabled: load_settings(&dir).enabled, running: c.is_some(), status: c.map(|c| c.status()) })
+    let enabled = load_settings(&dir).enabled;
+    let error = if enabled && c.is_none() { app.state::<CrewState>().failed.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { String::new() };
+    Ok(CrewStatus { enabled, running: c.is_some(), error, status: c.map(|c| c.status()) })
 }
 
 /// Switches Crew on or off. Off closes every connection; pairings and shares are kept for next time.
@@ -152,7 +189,7 @@ pub async fn crew_status(app: tauri::AppHandle) -> Result<CrewStatus, String> {
 pub async fn crew_enable(app: tauri::AppHandle, on: bool) -> Result<CrewStatus, String> {
     let dir = app.state::<CrewState>().dir.clone();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::write(settings_file(&dir), serde_json::to_string(&Settings { enabled: on }).unwrap_or_default()).map_err(|e| e.to_string())?;
+    crate::fsx::write_atomic(&settings_file(&dir), serde_json::to_string(&Settings { enabled: on }).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
     if on {
         start(&app).await?;
     } else {

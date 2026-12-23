@@ -197,11 +197,12 @@ export interface ClaudeConversation {
 /** A background chat Hangar has seen, kept so it can be reopened after `claude agents` forgets it. */
 /** A message on its way into a Claude chat. waiting: behind an earlier one; sending: being typed in;
  * queued: in Claude Code's queue (Claude was busy); sent: taken as the next message; failed: not
- * delivered, kept so it can be retried or edited. Dropped once it shows up in the transcript. */
+ * delivered, kept so it can be retried or edited; unconfirmed: handed over, but nothing says it
+ * arrived, so it is never offered for a retry. Dropped once it shows up in the transcript. */
 export interface OutItem {
   key: number;
   text: string;
-  state: "waiting" | "sending" | "queued" | "sent" | "failed";
+  state: "waiting" | "sending" | "queued" | "sent" | "failed" | "unconfirmed";
   error?: string;
   /** How many identical messages the transcript already had, so an old one doesn't count. */
   seen: number;

@@ -7,6 +7,8 @@ import type { CrewFolders, FolderCopy, FolderItem } from "./crewFolders";
 export interface CrewStatus {
   enabled: boolean;
   running: boolean;
+  /** Why it is on but not running. */
+  error?: string;
   id?: string;
   name?: string;
   app?: string;
@@ -108,6 +110,8 @@ export interface CrewSuggestion {
   note: string;
   /** Written by the guest's Claude through a linked-Claude link. */
   claude?: boolean;
+  /** Failed, but it may have arrived: typed, and nobody saw Claude take it. */
+  unsure?: boolean;
 }
 
 export type ProposalState = "open" | "approved" | "merged" | "rejected" | "conflict" | "closed";
@@ -197,6 +201,8 @@ export interface PartnerLine {
   /** The guest's Claude's messages: the owner's approval; the owner's Claude's: "delivered". */
   state: SuggestionState | "delivered" | null;
   note: string;
+  /** Typed into the other chat, and nobody saw Claude take it. */
+  unsure?: boolean;
 }
 
 export interface PartnerPage {
@@ -216,7 +222,7 @@ export interface RemoteChat {
   total: number;
   start: number;
   lines: { role: string; text: string; at: string }[];
-  mine: { id: string; text: string; at: number; state: SuggestionState; note: string }[];
+  mine: { id: string; text: string; at: number; state: SuggestionState; note: string; unsure?: boolean }[];
   /** My messages go straight to Claude. */
   auto: boolean;
 }
@@ -447,7 +453,7 @@ export const crew = {
 
   remoteShares: (peer: string) => call<{ owner: string; shares: RemoteShare[]; folders?: RemoteFolder[]; partner?: boolean }>("crew_remote_shares", { peer }),
   remoteChat: (peer: string, share: string, after: number) => call<RemoteChat>("crew_remote_chat", { peer, share, after }),
-  remoteSuggest: (peer: string, share: string, text: string) => call<{ id: string; state: SuggestionState; note?: string }>("crew_remote_suggest", { peer, share, text }),
+  remoteSuggest: (peer: string, share: string, text: string) => call<{ id: string; state: SuggestionState; note?: string; unsure?: boolean }>("crew_remote_suggest", { peer, share, text }),
 
   // The room beside a shared chat (people only). `peer` = the friend who shares it; null = my own chat.
   talkRead: (share: string, peer: string | null, after: number) => call<TalkPage>("crew_talk_read", { share, peer, after }),
