@@ -72,11 +72,32 @@ pub enum Request {
     PartnerControl { link: String, action: PartnerAction },
     /// Shared folders: the files in a folder you share with me. Older apps answer with an error.
     FolderList { share: String },
-    /// Shared folders: one file (sent back as the attachment), in the version with this `hash`.
-    FolderGet { share: String, path: String, hash: String },
+    /// Shared folders: one file (sent back as the attachment), in the version with this `hash`:
+    /// `len` bytes from `from`, or without `len` (older apps) all of it. An app whose folder list
+    /// says `pieces` knows these two and the ones in `FolderPut`.
+    FolderGet {
+        share: String,
+        path: String,
+        hash: String,
+        #[serde(default)]
+        from: u64,
+        #[serde(default)]
+        len: Option<u64>,
+    },
     /// Shared folders: my change to one file, replacing the version `base` (none = a new file).
     /// The attachment is the file with this `hash`; without `hash` the file is to be deleted.
-    FolderPut { share: String, path: String, base: Option<String>, hash: Option<String> },
+    /// With `size` (of the whole file) the attachment is the piece at `from`; the reply says how
+    /// much the owner has (`have`), or that the file is in place (`done`).
+    FolderPut {
+        share: String,
+        path: String,
+        base: Option<String>,
+        hash: Option<String>,
+        #[serde(default)]
+        from: u64,
+        #[serde(default)]
+        size: Option<u64>,
+    },
 }
 
 /// The partner Claude messages' version. Bump it for a change an older app cannot follow.

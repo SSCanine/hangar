@@ -52,6 +52,12 @@ export interface FolderCopy {
   total: number;
   /** [done, of] while files are moving. */
   moving: [number, number] | null;
+  /** The same in bytes. */
+  bytes: [number, number];
+  /** Files over the size limit, mine or theirs: left out. */
+  over: number;
+  /** Big files that aren't ready on their side yet. */
+  busy: number;
   old: string;
 }
 
@@ -67,6 +73,8 @@ export interface FolderLog {
 
 export interface CrewFolders {
   home: string;
+  /** Largest file sent or taken on this PC, in bytes. */
+  max_file: number;
   mine: SharedFolder[];
   copies: FolderCopy[];
   log: FolderLog[];
@@ -101,7 +109,10 @@ export function counts(c: Pick<FolderCopy, "items" | "can_send">): Counts {
 
 /** One line on how a copy stands. */
 export function summary(c: FolderCopy): { text: string; tone: "ok" | "busy" | "warn" | "bad" } {
-  if (c.moving) return { text: `Updating ${c.moving[0]} of ${c.moving[1]}…`, tone: "busy" };
+  if (c.moving) {
+    const [done, all] = c.bytes;
+    return { text: `Updating ${c.moving[0]} of ${c.moving[1]}…${all >= 20 * 1024 * 1024 ? ` ${size(done)} of ${size(all)}` : ""}`, tone: "busy" };
+  }
   if (c.error) return { text: c.error, tone: "bad" };
   if (!c.checked) return { text: "Comparing…", tone: "busy" };
   const k = counts(c);
@@ -110,6 +121,7 @@ export function summary(c: FolderCopy): { text: string; tone: "ok" | "busy" | "w
   if (k.get) parts.push(n(k.get, "update"));
   if (k.send) parts.push(`${n(k.send, "change")} to send`);
   if (k.mine) parts.push(`${n(k.mine, "change")} only here`);
+  if (c.busy) parts.push(`${n(c.busy, "big file")} being prepared on ${c.owner}'s PC`);
   if (!parts.length) return { text: "Up to date", tone: "ok" };
   return { text: parts.join(" · "), tone: k.clash ? "warn" : "busy" };
 }
@@ -137,6 +149,9 @@ export function logText(l: FolderLog): string {
   return l.kind === "got" ? `Got ${list} from ${l.who}` : l.kind === "sent" ? `Sent ${list} to ${l.who}` : `${l.who} changed ${list}`;
 }
 
+/** What *Largest file* offers. */
+export const LIMITS = [256, 1024, 2048, 5120, 10240].map((mb) => mb * 1024 * 1024);
+
 export function size(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const u = ["KB", "MB", "GB"];
@@ -146,5 +161,5 @@ export function size(bytes: number): string {
     v /= 1024;
     i++;
   }
-  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${u[i]}`;
+  return `${v < 10 && !Number.isInteger(v) ? v.toFixed(1) : Math.round(v)} ${u[i]}`;
 }

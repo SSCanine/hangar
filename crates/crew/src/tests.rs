@@ -867,7 +867,7 @@ async fn a_folder_copies_updates_and_keeps_old_versions() {
     b.crew.folder_sync(&aid, &id, folder::Do::Send, &[]).await.unwrap();
     assert_eq!(text(ours.join("Bag.lua")), "version 2");
     let h = folder::files::hash(b"x");
-    let req = Request::FolderPut { share: id.clone(), path: "x.lua".into(), base: None, hash: Some(h) };
+    let req = Request::FolderPut { share: id.clone(), path: "x.lua".into(), base: None, hash: Some(h), from: 0, size: None };
     assert!(b.crew.call(&aid, &req, b"x").await.unwrap_err().to_string().contains("hasn't let you"));
 
     // Both changed: neither is touched until Ben picks.
@@ -875,7 +875,9 @@ async fn a_folder_copies_updates_and_keeps_old_versions() {
     b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap();
     assert_eq!(text(theirs.join("Bag.lua")), "ben's");
     assert_eq!(b.crew.folders().copies[0].items[0].what, folder::files::What::Clash);
-    b.crew.folder_pick(&aid, &id, "Bag.lua", true).await.unwrap();
+    let shown = b.crew.folders().copies[0].items[0].hash.clone();
+    assert!(b.crew.folder_pick(&aid, &id, "Bag.lua", true, "another").await.is_err(), "only the version on screen");
+    b.crew.folder_pick(&aid, &id, "Bag.lua", true, &shown).await.unwrap();
     assert_eq!(text(theirs.join("Bag.lua")), "version 3");
     assert!(b.crew.folders().copies[0].items.is_empty());
 
@@ -912,12 +914,12 @@ async fn a_friend_allowed_to_can_send_changes_back() {
 
     // Refused by Ana's app, whatever Ben's app sends: odd paths, programs, stale versions.
     for p in ["../out.lua", "C:/out.lua", ".git/hooks/x", "GIT~1/hooks/x", "a.lua:b", "x.exe", "CLAUDE.md"] {
-        let req = Request::FolderPut { share: id.clone(), path: p.into(), base: None, hash: Some(folder::files::hash(b"x")) };
+        let req = Request::FolderPut { share: id.clone(), path: p.into(), base: None, hash: Some(folder::files::hash(b"x")), from: 0, size: None };
         assert!(b.crew.call(&aid, &req, b"x").await.is_err(), "{p}");
-        let req = Request::FolderGet { share: id.clone(), path: p.into(), hash: String::new() };
+        let req = Request::FolderGet { share: id.clone(), path: p.into(), hash: String::new(), from: 0, len: None };
         assert!(b.crew.call(&aid, &req, &[]).await.is_err(), "{p}");
     }
-    let req = Request::FolderPut { share: id.clone(), path: "Bag.lua".into(), base: Some(folder::files::hash(b"v1")), hash: Some(folder::files::hash(b"x")) };
+    let req = Request::FolderPut { share: id.clone(), path: "Bag.lua".into(), base: Some(folder::files::hash(b"v1")), hash: Some(folder::files::hash(b"x")), from: 0, size: None };
     assert!(b.crew.call(&aid, &req, b"x").await.unwrap_err().to_string().contains("changed in the meantime"));
 
     // Keeping my version of a clash makes it my change, which can then be sent.
@@ -925,7 +927,7 @@ async fn a_friend_allowed_to_can_send_changes_back() {
     std::fs::write(theirs.join("Bag.lua"), "ben again").unwrap();
     b.crew.folder_sync(&aid, &id, folder::Do::Send, &[]).await.unwrap();
     assert_eq!(text(ours.join("Bag.lua")), "ana's");
-    b.crew.folder_pick(&aid, &id, "Bag.lua", false).await.unwrap();
+    b.crew.folder_pick(&aid, &id, "Bag.lua", false, "").await.unwrap();
     b.crew.folder_sync(&aid, &id, folder::Do::Send, &[]).await.unwrap();
     assert_eq!(text(ours.join("Bag.lua")), "ben again");
 }
@@ -1028,4 +1030,149 @@ async fn busy_files_do_not_hold_up_the_others() {
     assert_eq!(text(theirs.join("f0.lua")), "22");
     let left: Vec<_> = std::fs::read_dir(&theirs).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| n.starts_with(".crew-")).collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// Bytes that differ everywhere, so a piece in the wrong place shows.
+fn film(n: usize, seed: u32) -> Vec<u8> {
+    (0..n as u32 / 4).flat_map(|i| i.wrapping_mul(2_654_435_761).wrapping_add(seed).to_le_bytes()).collect()
+}
+
+/// Until the owner's app has read its big files once.
+async fn ready(b: &Side, aid: &str, id: &str) {
+    for _ in 0..100 {
+        b.crew.folder_sync(aid, id, folder::Do::Check, &[]).await.unwrap();
+        if b.crew.folders().copies[0].busy == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("never ready");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn big_files_go_in_pieces_and_continue_after_a_stop() {
+    let (a, b, aid, id, ours, theirs, _d) = shared_folder(true).await;
+    let (one, two) = (film(5 << 20, 1), film(6 << 20, 2));
+    std::fs::write(ours.join("set.mp4"), &one).unwrap();
+    // The owner's app reads it once first, without keeping Ben waiting.
+    b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap();
+    ready(&b, &aid, &id).await;
+    // Part of it is here from an earlier try.
+    let part = folder::files::part_path(&theirs, &folder::files::hash(&one), "");
+    std::fs::write(&part, &one[..3 << 20]).unwrap();
+    assert_eq!(b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap(), 1);
+    assert!(std::fs::read(theirs.join("set.mp4")).unwrap() == one && !part.exists());
+
+    // A damaged part is noticed, dropped, and not tried again without a click.
+    std::fs::write(ours.join("set.mp4"), &two).unwrap();
+    b.crew.folder_sync(&aid, &id, folder::Do::Check, &[]).await.unwrap();
+    ready(&b, &aid, &id).await;
+    let part = folder::files::part_path(&theirs, &folder::files::hash(&two), "");
+    std::fs::write(&part, vec![7; 1 << 20]).unwrap();
+    let e = b.crew.folder_sync(&aid, &id, folder::Do::Auto, &[]).await.unwrap_err();
+    assert!(format!("{e:#}").contains("arrived damaged") && !part.exists(), "{e:#}");
+    assert!(std::fs::read(theirs.join("set.mp4")).unwrap() == one);
+    assert_eq!(b.crew.folder_sync(&aid, &id, folder::Do::Auto, &[]).await.unwrap(), 0);
+    assert_eq!(b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap(), 1);
+    assert!(std::fs::read(theirs.join("set.mp4")).unwrap() == two);
+
+    // The other way, with a part on Ana's side.
+    let three = film(4 << 20, 3);
+    std::fs::write(theirs.join("set.mp4"), &three).unwrap();
+    let h = folder::files::hash(&three);
+    let part = folder::files::part_path(&ours, &h, &b.crew.id());
+    std::fs::write(&part, &three[..2 << 20]).unwrap();
+    assert_eq!(b.crew.folder_sync(&aid, &id, folder::Do::Send, &[]).await.unwrap(), 1);
+    assert!(std::fs::read(ours.join("set.mp4")).unwrap() == three && !part.exists());
+    b.crew.folder_sync(&aid, &id, folder::Do::Check, &[]).await.unwrap();
+    let v = b.crew.folders().copies.remove(0);
+    assert!(v.items.is_empty() && v.busy == 0 && v.moving.is_none(), "{v:?}");
+
+    // Ana's limit: left out, never deleted, and refused whatever Ben's app sends.
+    a.crew.set_folder_max(1 << 20).unwrap();
+    b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap();
+    let v = b.crew.folders().copies.remove(0);
+    assert!(v.over == 1 && v.items.is_empty() && theirs.join("set.mp4").exists());
+    let put = |size, hash: &str| Request::FolderPut { share: id.clone(), path: "x.mp4".into(), base: None, hash: Some(hash.into()), from: 0, size };
+    for (req, blob) in [
+        (put(Some(2 << 20), &h), 0),
+        (put(Some(900), "../../x"), 1),
+        (put(Some(9), &h), 10),
+        (put(Some(1 << 20), &h), folder::files::PIECE as usize + 1),
+        (put(None, &h), (1 << 20) + 1),
+    ] {
+        assert!(b.crew.call(&aid, &req, &vec![0; blob]).await.is_err(), "{req:?}");
+    }
+    assert!(!ours.join("x.mp4").exists());
+
+    // Partial files go when Ben may not send any more, and when he stops following.
+    let left = |d: &std::path::Path| std::fs::read_dir(d).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".crew-")).count();
+    let v = b.crew.call(&aid, &put(Some(1 << 20), &h), b"start").await.unwrap().0;
+    assert!(v["have"] == 5 && left(&ours) == 1);
+    a.crew.unshare_folder(&id).unwrap();
+    std::fs::write(folder::files::part_path(&theirs, &h, ""), "x").unwrap();
+    b.crew.folder_unfollow(&aid, &id).unwrap();
+    assert_eq!((left(&ours), left(&theirs)), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_can_be_paused_and_goes_on_later() {
+    let (_a, b, aid, id, ours, theirs, _d) = shared_folder(false).await;
+    let film = film(40 << 20, 1);
+    std::fs::write(ours.join("set.mp4"), &film).unwrap();
+    ready(&b, &aid, &id).await;
+    b.crew.folder_auto(&aid, &id, true).unwrap();
+    let c = b.crew.clone();
+    until("bytes moving", || c.folders().copies[0].bytes.0 > 1 << 20).await;
+    b.crew.folder_pause(&aid, &id).unwrap();
+    until("paused", || c.folders().copies[0].moving.is_none()).await;
+    let part = folder::files::part_path(&theirs, &folder::files::hash(&film), "");
+    let (had, v) = (folder::files::part_len(&part), b.crew.folders().copies.remove(0));
+    assert!(had > 0 && had < film.len() as u64 && !v.auto && v.error.is_empty() && !theirs.join("set.mp4").exists(), "{had} {v:?}");
+    b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap();
+    assert!(std::fs::read(theirs.join("set.mp4")).unwrap() == film);
+}
+
+/// Apps from before pieces ask for, and send, whole files.
+#[tokio::test(flavor = "multi_thread")]
+async fn older_apps_still_swap_whole_files() {
+    let (_a, b, aid, id, ours, _theirs, _d) = shared_folder(true).await;
+    let old = |j: &str| serde_json::from_str::<Request>(&j.replace("ID", &id)).unwrap();
+    let h = folder::files::hash(b"v1");
+    let get = old(&format!(r#"{{"op":"folder_get","share":"ID","path":"Bag.lua","hash":"{h}"}}"#));
+    assert_eq!(b.crew.call(&aid, &get, &[]).await.unwrap().1, b"v1");
+    let big = film(2 << 20, 4);
+    let put = old(&format!(r#"{{"op":"folder_put","share":"ID","path":"b.bin","base":null,"hash":"{}"}}"#, folder::files::hash(&big)));
+    assert!(b.crew.call(&aid, &put, &big).await.is_ok());
+    assert!(std::fs::read(ours.join("b.bin")).unwrap() == big);
+    let del = old(&format!(r#"{{"op":"folder_put","share":"ID","path":"Bag.lua","base":"{h}","hash":null}}"#));
+    assert!(b.crew.call(&aid, &del, &[]).await.is_ok() && !ours.join("Bag.lua").exists());
+}
+
+/// A real big file, both ways: `CREW_BIG_GB=5 cargo test --release -- --ignored a_really_big_file --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_really_big_file() {
+    let gb: u64 = std::env::var("CREW_BIG_GB").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let (_a, b, aid, id, ours, theirs, _d) = shared_folder(true).await;
+    let mut f = std::io::BufWriter::new(std::fs::File::create(ours.join("set.mp4")).unwrap());
+    let block = film(1 << 20, 9);
+    for i in 0..gb << 10 {
+        std::io::Write::write_all(&mut f, &i.to_le_bytes()).unwrap();
+        std::io::Write::write_all(&mut f, &block[8..]).unwrap();
+    }
+    drop(f);
+    let t = std::time::Instant::now();
+    while b.crew.folders().copies[0].busy > 0 || b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap() == 0 {
+        b.crew.folder_sync(&aid, &id, folder::Do::Check, &[]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("got {gb} GB in {:?}", t.elapsed());
+    assert_eq!(std::fs::metadata(theirs.join("set.mp4")).unwrap().len(), gb << 30);
+    // Ben changes the end of it and sends it back: Ana's version is kept.
+    std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(theirs.join("set.mp4")).unwrap(), b"end").unwrap();
+    let t = std::time::Instant::now();
+    assert_eq!(b.crew.folder_sync(&aid, &id, folder::Do::Send, &[]).await.unwrap(), 1);
+    println!("sent it back in {:?}", t.elapsed());
+    assert_eq!(std::fs::metadata(ours.join("set.mp4")).unwrap().len(), (gb << 30) + 3);
 }

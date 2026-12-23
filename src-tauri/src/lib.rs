@@ -317,6 +317,8 @@ pub fn run() {
             crew_app::crew_folder_follow,
             crew_app::crew_folder_auto,
             crew_app::crew_folder_auto_send,
+            crew_app::crew_folder_pause,
+            crew_app::crew_folder_max,
             crew_app::crew_folder_unfollow,
             crew_app::crew_folder_sync,
             crew_app::crew_folder_pick,

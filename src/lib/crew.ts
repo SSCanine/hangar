@@ -356,13 +356,15 @@ mock.crew_partner_intro = () => "[Crew: link started] Crew link: this Claude cha
 (mock.crew_remote_shares as { partner?: boolean }).partner = mockPartner.allowed;
 // Shared folders in a plain browser: one I share, one copy with a bit of everything, one on offer.
 const mockCopy = (o: Partial<FolderCopy>): FolderCopy => ({
-  peer: "a1", owner: "Riley", share: "f1", title: "Bag addon", path: "C:\\Games\\AddOns\\BagAddon", auto: true, auto_send: false, can_send: true, checked: Date.now(), error: "", note: "", items: [], more: 0, files: 42, total: 3_400_000, moving: null, old: "C:\\old", ...o,
+  peer: "a1", owner: "Riley", share: "f1", title: "Bag addon", path: "C:\\Games\\AddOns\\BagAddon", auto: true, auto_send: false, can_send: true, checked: Date.now(), error: "", note: "", items: [], more: 0, files: 42, total: 3_400_000, moving: null, bytes: [0, 0], over: 0, busy: 0, old: "C:\\old", ...o,
 });
 const mockFolders: CrewFolders = {
   home: "C:\\Users\\you\\Crew",
+  max_file: 10 * 1024 ** 3,
   mine: [{ id: "m1", title: "Jam assets", path: "C:\\Users\\you\\Crew\\Jam assets", there: true, members: [{ peer: "a1", name: "Riley", can_send: true }], old: "" }],
   copies: [
     mockCopy({}),
+    mockCopy({ share: "f4", title: "Set recordings", path: "D:\\Sets", can_send: false, files: 6, total: 38 * 1024 ** 3, moving: [0, 1], bytes: [3.4 * 1024 ** 3, 9.1 * 1024 ** 3], over: 1, old: "" }),
     mockCopy({
       share: "f2", title: "Map tools", auto: false,
       items: [
@@ -382,6 +384,15 @@ mock.crew_folders = () => structuredClone(mockFolders);
 mock.crew_folder_auto = (a?: Record<string, unknown>) => {
   const c = mockFolders.copies.find((x) => x.share === a?.share);
   if (c) c.auto = !!a?.on;
+  return null;
+};
+mock.crew_folder_pause = (a?: Record<string, unknown>) => {
+  const c = mockFolders.copies.find((x) => x.share === a?.share);
+  if (c) Object.assign(c, { auto: false, moving: null, items: [{ path: "2026-12-20.mp4", what: "get", size: 9.1 * 1024 ** 3, hash: "", needs_ok: false }] });
+  return null;
+};
+mock.crew_folder_max = (a?: Record<string, unknown>) => {
+  mockFolders.max_file = Number(a?.bytes);
   return null;
 };
 mock.crew_folder_auto_send = (a?: Record<string, unknown>) => {
@@ -463,12 +474,17 @@ export const crew = {
   folderFollow: (peer: string, share: string, dest: string, auto: boolean) => call<string>("crew_folder_follow", { peer, share, dest, auto }),
   folderAuto: (peer: string, share: string, on: boolean) => call<void>("crew_folder_auto", { peer, share, on }),
   folderUnfollow: (peer: string, share: string) => call<void>("crew_folder_unfollow", { peer, share }),
+  /** Stops what is moving, and automatic updates with it. The next update goes on from there. */
+  folderPause: (peer: string, share: string) => call<void>("crew_folder_pause", { peer, share }),
+  /** The largest file sent or taken on this PC. */
+  folderMax: (bytes: number) => call<void>("crew_folder_max", { bytes }),
   /** Sends my changes by themselves too. */
   folderAutoSend: (peer: string, share: string, on: boolean) => call<void>("crew_folder_auto_send", { peer, share, on }),
   /** `approved`: the programs and scripts on screen, so a click never brings one that wasn't. */
   folderSync: (peer: string, share: string, what: "check" | "get" | "send", approved: FolderItem[]) =>
     call<number>("crew_folder_sync", { peer, share, what, approved: approved.map((i) => ({ path: i.path, hash: i.hash })) }),
-  folderPick: (peer: string, share: string, path: string, theirs: boolean) => call<void>("crew_folder_pick", { peer, share, path, theirs }),
+  /** `item` as shown: a version that came since isn't taken. */
+  folderPick: (peer: string, share: string, item: FolderItem, theirs: boolean) => call<void>("crew_folder_pick", { peer, share, path: item.path, theirs, hash: item.hash }),
   /** Copies files into a folder; `peer` null = one I share. */
   folderAdd: (peer: string | null, share: string, files: string[]) => call<number>("crew_folder_add", { peer, share, files }),
 

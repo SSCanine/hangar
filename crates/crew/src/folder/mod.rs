@@ -21,22 +21,30 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// How often a copy is compared with the owner's folder (ms).
 const EVERY_AUTO: i64 = 15_000;
 const EVERY_MANUAL: i64 = 60_000;
+const EVERY_TIDY: i64 = 600_000;
 /// After a failure, e.g. the owner's app is closed.
 const EVERY_FAILED: i64 = 120_000;
 /// Old copies kept per folder; beyond this the oldest go to the Recycle Bin.
-const KEEP_OLD: u64 = 2 << 30;
+const KEEP_OLD: u64 = 20 << 30;
 /// Differences listed for the page.
 const SHOW: usize = 300;
 const LOG_LINES: usize = 200;
 
+const HASHES: &str = "hashes.json";
+
 #[derive(Default)]
 pub(crate) struct Hub {
     cache: Mutex<files::Cache>,
+    /// Big files in folders I share are being read for the first time.
+    reading: AtomicBool,
+    /// When partial files were last tidied.
+    tidied: AtomicI64,
     /// One change to a folder this machine owns at a time.
     write: Mutex<()>,
     log: Mutex<()>,
@@ -48,8 +56,12 @@ pub(crate) struct Hub {
 }
 
 impl Hub {
-    /// One friend gets two folder requests answered at a time: each may hold a whole file in
-    /// memory until they have read the reply.
+    pub(crate) fn load(dir: &Path) -> Hub {
+        Hub { cache: Mutex::new(files::Cache::load(&dir.join("folders").join(HASHES))), ..Default::default() }
+    }
+
+    /// One friend gets two folder requests answered at a time: each may hold a piece of a file
+    /// (for older apps, all of it) in memory until they have read the reply.
     pub(crate) async fn slot(&self, peer: &str) -> Option<tokio::sync::OwnedSemaphorePermit> {
         let s = self.slots.lock().unwrap_or_else(|e| e.into_inner()).entry(peer.to_string()).or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(2))).clone();
         s.acquire_owned().await.ok()
@@ -67,8 +79,34 @@ struct Live {
     items: Vec<Item>,
     files: usize,
     total: u64,
-    /// (done, of) while files are moving.
+    /// (done, of) while files are moving, and the same in bytes.
     moving: Option<(usize, usize)>,
+    bytes: (u64, u64),
+    /// Bytes that really came or went, without those there from an earlier try.
+    fresh: u64,
+    /// When the page last heard about the bytes.
+    told: i64,
+    /// The person pressed Pause.
+    stop: bool,
+    /// Files over the size limit, here or there.
+    over: usize,
+    /// Big files their app is still reading or that are still being written there.
+    busy: usize,
+    /// Versions that arrived damaged: not tried again without a click.
+    bad: BTreeSet<String>,
+}
+
+const PAUSED: &str = "Paused. It picks up where it stopped.";
+
+/// The other side's folder.
+struct Theirs {
+    files: Files,
+    held: BTreeSet<String>,
+    over: BTreeSet<String>,
+    busy: usize,
+    can_send: bool,
+    /// Their app moves files in pieces.
+    pieces: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -111,6 +149,12 @@ pub struct FollowView {
     pub files: usize,
     pub total: u64,
     pub moving: Option<(usize, usize)>,
+    /// The same in bytes.
+    pub bytes: (u64, u64),
+    /// Files over the size limit (mine or theirs), which are left out.
+    pub over: usize,
+    /// Big files that aren't ready on their side yet.
+    pub busy: usize,
     pub old: String,
 }
 
@@ -118,6 +162,8 @@ pub struct FollowView {
 pub struct Folders {
     /// Where new shared folders and copies go unless another place is picked.
     pub home: String,
+    /// Largest file sent or taken here, in bytes.
+    pub max_file: u64,
     pub mine: Vec<FolderView>,
     pub copies: Vec<FollowView>,
     pub log: Vec<LogLine>,
@@ -158,6 +204,14 @@ pub struct Approved {
     pub hash: String,
 }
 
+/// The version an update would bring here or send there.
+fn moving_hash(i: &Item, mine: &Files) -> String {
+    match i.what {
+        What::Send => mine.get(&key(&i.path)).map(|e| e.hash.clone()).unwrap_or_default(),
+        _ => i.hash.clone(),
+    }
+}
+
 fn follow_key(peer: &str, share: &str) -> String {
     format!("{peer}-{share}")
 }
@@ -184,9 +238,10 @@ fn overlaps(a: &str, b: &str) -> bool {
     a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
 }
 
-fn list_of(v: &Value) -> Result<(Files, BTreeSet<String>, bool)> {
+fn list_of(v: &Value, max: u64) -> Result<Theirs> {
     let list: Vec<Entry> = serde_json::from_value(v["files"].clone()).context("The other app sent an unreadable list")?;
-    let mut held: BTreeSet<String> = v["held"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(key).collect()).unwrap_or_default();
+    let keys = |x: &Value| -> BTreeSet<String> { x.as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(key).collect()).unwrap_or_default() };
+    let (mut held, mut over) = (keys(&v["held"]), keys(&v["over"]));
     let mut out = Files::new();
     let mut total = 0u64;
     for e in list {
@@ -195,13 +250,17 @@ fn list_of(v: &Value) -> Result<(Files, BTreeSet<String>, bool)> {
             bail!("That folder is too big");
         }
         let hash_ok = e.hash.len() == 64 && e.hash.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
-        if !files::allowed(&e.path) || !hash_ok || e.size > files::MAX_FILE {
+        if e.size > max {
+            over.insert(key(&e.path));
+        }
+        if !files::allowed(&e.path) || !hash_ok || e.size > max {
             held.insert(key(&e.path));
             continue;
         }
         out.insert(key(&e.path), e);
     }
-    Ok((out, held, v["can_send"].as_bool().unwrap_or(false)))
+    let on = |k: &str| v[k].as_bool().unwrap_or(false);
+    Ok(Theirs { files: out, held, over, busy: v["busy"].as_u64().unwrap_or(0) as usize, can_send: on("can_send"), pieces: on("pieces") })
 }
 
 impl Crew {
@@ -253,6 +312,63 @@ impl Crew {
         })?;
         self.inner.host.changed(Change::Folders);
         Ok(())
+    }
+
+    fn max_file(st: &State) -> u64 {
+        if st.folder_max == 0 { files::MAX_FILE } else { st.folder_max.min(files::MAX_FILE) }
+    }
+
+    /// The largest file shared folders send or take on this machine.
+    pub fn set_folder_max(&self, bytes: u64) -> Result<()> {
+        self.update(|st| {
+            st.folder_max = bytes.clamp(1 << 20, files::MAX_FILE);
+            Ok(())
+        })?;
+        let mut live = self.fhub().live.lock().unwrap_or_else(|e| e.into_inner());
+        live.values_mut().for_each(|l| l.next = 0);
+        drop(live);
+        self.inner.host.changed(Change::Folders);
+        Ok(())
+    }
+
+    /// Saves the hashes of big files when there are new ones. Losing them only costs time.
+    fn save_hashes(&self) {
+        let Some(b) = self.fhub().cache.lock().unwrap_or_else(|e| e.into_inner()).to_save() else { return };
+        let f = self.folders_dir().join(HASHES);
+        let tmp = self.folders_dir().join(format!("{HASHES}.{}.tmp", code::random_hex(4)));
+        let _ = std::fs::create_dir_all(self.folders_dir());
+        if std::fs::write(&tmp, b).and_then(|_| std::fs::rename(&tmp, f)).is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+    }
+
+    /// Drops partial files left by friends who may no longer send, and those nobody continued.
+    fn tidy_folders(&self) {
+        let st = self.lock().clone();
+        tokio::task::spawn_blocking(move || {
+            for s in &st.folders {
+                let may: Vec<String> = s.members.iter().filter(|m| m.auto).map(|m| files::part_tail(&m.peer)).collect();
+                files::part_tidy(Path::new(&s.path), "", 0, |name| !may.iter().any(|t| name.ends_with(t.as_str())));
+            }
+            for f in &st.follows {
+                files::part_tidy(Path::new(&f.path), "", 3, |_| false);
+            }
+        });
+    }
+
+    /// Reads big files in the background, so that a friend's app doesn't wait for it.
+    fn read_ahead(&self, slow: Vec<PathBuf>) {
+        if slow.is_empty() || self.fhub().reading.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let c = self.clone();
+        tokio::task::spawn_blocking(move || {
+            for p in slow {
+                let _ = files::hash_cached(&p, &c.fhub().cache);
+            }
+            c.fhub().reading.store(false, Ordering::SeqCst);
+            c.save_hashes();
+        });
     }
 
     /// A folder that may be shared or hold a copy: not a whole drive, nothing holding Crew's own
@@ -307,6 +423,7 @@ impl Crew {
         let old = |share: &str| Some(self.old_dir(share)).filter(|d| d.is_dir()).map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
         Folders {
             home,
+            max_file: Crew::max_file(&st),
             mine: st
                 .folders
                 .iter()
@@ -341,6 +458,9 @@ impl Crew {
                         files: l.files,
                         total: l.total,
                         moving: l.moving,
+                        bytes: l.bytes,
+                        over: l.over,
+                        busy: l.busy,
                         old: old(&f.share),
                     }
                 })
@@ -409,10 +529,14 @@ impl Crew {
 
     /// Stops sharing. The folder and everyone's copies stay as they are.
     pub fn unshare_folder(&self, share: &str) -> Result<()> {
+        let path = self.lock().folders.iter().find(|s| s.id == share).map(|s| s.path.clone());
         self.update(|st| {
             st.folders.retain(|s| s.id != share);
             Ok(())
         })?;
+        if let Some(p) = path {
+            files::part_tidy(Path::new(&p), "", 0, |_| true);
+        }
         self.inner.host.changed(Change::Folders);
         Ok(())
     }
@@ -428,11 +552,16 @@ impl Crew {
         Ok(s.clone())
     }
 
-    /// May `peer` send this file? Checked before any of the file is read.
-    pub(crate) fn admit_folder_put(&self, peer: &str, share: &str, path: &str, size: u64) -> Result<()> {
-        Crew::folder_for(&self.lock(), share, peer, true)?;
-        if size > files::MAX_FILE {
-            bail!("That file is too big");
+    /// May `peer` send this file (`size`), or this piece of it? Checked before any of it is read.
+    pub(crate) fn admit_folder_put(&self, peer: &str, share: &str, path: &str, attached: u64, size: Option<u64>) -> Result<()> {
+        let st = self.lock();
+        Crew::folder_for(&st, share, peer, true)?;
+        let max = Crew::max_file(&st);
+        if size.unwrap_or(attached) > max {
+            bail!("{path} is over the largest file they take ({})", files::human(max));
+        }
+        if attached > if size.is_some() { files::PIECE } else { files::WHOLE } {
+            bail!("That's too much at once");
         }
         if !files::allowed(path) || files::needs_ok(path) {
             bail!("{path} can't be sent: programs, scripts and Claude's own files only go from the folder's owner to others");
@@ -451,62 +580,121 @@ impl Crew {
     }
 
     pub(crate) async fn serve_folder_list(&self, peer: &str, share: &str) -> Result<Value> {
-        let s = Crew::folder_for(&self.lock(), share, peer, false)?;
+        let (s, max) = {
+            let st = self.lock();
+            (Crew::folder_for(&st, share, peer, false)?, Crew::max_file(&st))
+        };
         let can_send = s.members.iter().any(|m| m.peer == peer && m.auto);
         let c = self.clone();
         let scan = blocking(move || {
             // The path stays private: a friend only hears that the folder isn't there.
-            files::scan(Path::new(&s.path), &c.fhub().cache).map_err(|e| {
+            files::scan(Path::new(&s.path), &c.fhub().cache, max, false).map_err(|e| {
                 eprintln!("crew folder: {e:#}");
                 anyhow!("The folder can't be read on their PC right now")
             })
         })
         .await?;
         let list: Vec<&Entry> = scan.files.values().collect();
-        Ok(json!({"ok": true, "files": list, "held": scan.held, "can_send": can_send}))
+        let v = json!({"ok": true, "files": list, "held": scan.held, "over": scan.over, "busy": scan.busy, "can_send": can_send, "pieces": true});
+        self.read_ahead(scan.slow);
+        Ok(v)
     }
 
-    pub(crate) async fn serve_folder_get(&self, peer: &str, share: &str, path: &str, hash: &str) -> Result<(Value, Vec<u8>)> {
+    pub(crate) async fn serve_folder_get(&self, peer: &str, share: &str, path: &str, hash: &str, from: u64, len: Option<u64>) -> Result<(Value, Vec<u8>)> {
         let s = Crew::folder_for(&self.lock(), share, peer, false)?;
-        let (p, h) = (path.to_string(), hash.to_string());
+        let (c, p, h) = (self.clone(), path.to_string(), hash.to_string());
         let bytes = blocking(move || {
-            let b = files::read(Path::new(&s.path), &p)?;
-            if files::hash(&b) != h {
-                bail!("{p} just changed. It will come with the next update.");
+            let root = Path::new(&s.path);
+            if len.is_none() && files::allowed(&p) && files::part_len(&root.join(&p)) > files::WHOLE {
+                bail!("{p} is too big for your version of the app. Update it to get this file.");
             }
-            Ok(b)
+            files::read_piece(root, &p, &h, from, len.map_or(files::WHOLE, |l| l.min(files::PIECE)), &c.fhub().cache)
         })
         .await?;
         Ok((json!({"ok": true}), bytes))
     }
 
-    /// A friend's change to a folder I share: a new version, or (without `hash`) a deletion.
-    pub(crate) async fn serve_folder_put(&self, peer: &str, share: &str, path: &str, base: Option<String>, hash: Option<String>, blob: Vec<u8>) -> Result<Value> {
-        self.admit_folder_put(peer, share, path, blob.len() as u64)?;
-        if hash.as_ref().is_some_and(|h| *h != files::hash(&blob)) {
-            bail!("{path} arrived damaged");
-        }
-        let s = Crew::folder_for(&self.lock(), share, peer, true)?;
-        let (c, p, sid) = (self.clone(), path.to_string(), share.to_string());
+    /// A friend's change to a folder I share: a new version, piece by piece, or (without `hash`)
+    /// a deletion. Says how much of the file is here, until it is complete and in place.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn serve_folder_put(&self, peer: &str, share: &str, path: &str, base: Option<String>, hash: Option<String>, from: u64, size: Option<u64>, blob: Vec<u8>) -> Result<Value> {
+        self.admit_folder_put(peer, share, path, blob.len() as u64, size)?;
+        let (s, max) = {
+            let st = self.lock();
+            (Crew::folder_for(&st, share, peer, true)?, Crew::max_file(&st))
+        };
+        let (c, p, sid, who) = (self.clone(), path.to_string(), share.to_string(), peer.to_string());
         let root = s.path.clone();
-        blocking(move || {
+        let have = blocking(move || {
             let _one = c.fhub().write.lock().unwrap_or_else(|e| e.into_inner());
-            let root = Path::new(&root);
-            if hash.is_some() {
-                let now = files::scan(root, &c.fhub().cache).map_err(|_| anyhow!("The folder can't be read on their PC right now"))?;
-                if now.files.len() >= files::MAX_FILES || now.total + blob.len() as u64 > files::MAX_TOTAL {
+            // They may have waited a while: still allowed?
+            Crew::folder_for(&c.lock(), &sid, &who, true)?;
+            let (root, old, cache) = (Path::new(&root), c.old_dir(&sid), &c.fhub().cache);
+            let Some(hash) = hash else {
+                files::is_version(root, &p, base.as_deref(), cache)?;
+                c.old_room(&sid)?;
+                files::put(root, &p, base.as_deref(), None, &old)?;
+                c.prune_old(&sid);
+                return Ok(None);
+            };
+            if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                bail!("bad file version");
+            }
+            if !root.is_dir() {
+                bail!("The folder can't be read on their PC right now");
+            }
+            let part = files::part_path(root, &hash, &who);
+            let full = size.unwrap_or(blob.len() as u64);
+            let mut have = files::part_len(&part);
+            if have > full || size.is_none() {
+                files::part_drop(&part);
+                have = 0;
+            }
+            if from != have {
+                return Ok(Some(have)); // they go on from there
+            }
+            // Is there a place for it in the folder?
+            let fits = || -> Result<()> {
+                let now = files::scan(root, cache, max, false).map_err(|_| anyhow!("The folder can't be read on their PC right now"))?;
+                let replaced = if base.is_some() { files::part_len(&root.join(&p)) } else { 0 };
+                if (base.is_none() && now.files.len() + now.held.len() >= files::MAX_FILES) || now.total.saturating_sub(replaced) + full > files::MAX_TOTAL {
+                    files::part_drop(&part);
                     bail!("The folder is full");
                 }
+                Ok(())
+            };
+            if have == 0 {
+                // Before a possibly long upload: is there a place for it, and is it still wanted?
+                files::part_tidy(root, &who, 3, |_| false);
+                fits()?;
+                files::is_version(root, &p, base.as_deref(), cache)?;
             }
-            files::put(root, &p, base.as_deref(), hash.is_some().then_some(&blob[..]), &c.old_dir(&sid))?;
+            files::room(root, full - have)?;
+            if have + blob.len() as u64 > full {
+                bail!("That's more than the file");
+            }
+            files::part_add(&part, have, &blob)?;
+            have += blob.len() as u64;
+            if have < full {
+                return Ok(Some(have));
+            }
+            // Others may have added files since it started.
+            fits()?;
+            files::is_version(root, &p, base.as_deref(), cache)?;
+            c.old_room(&sid)?;
+            files::part_put(root, &p, base.as_deref(), &part, &hash, &old, cache)?;
             c.prune_old(&sid);
-            Ok(())
+            Ok(None)
         })
         .await?;
+        if let Some(have) = have {
+            return Ok(json!({"ok": true, "have": have}));
+        }
+        self.save_hashes();
         let who = Crew::name_of(&self.lock(), peer, "");
         self.folder_log_add(share, &s.title, &who, "from", &[path.to_string()]);
         self.inner.host.changed(Change::Folders);
-        Ok(json!({"ok": true}))
+        Ok(json!({"ok": true, "done": true}))
     }
 
     // ---- my copies of others' folders ----
@@ -567,6 +755,13 @@ impl Crew {
         Ok(())
     }
 
+    /// Stops the files moving now, and automatic updates with them. What is here of a big file
+    /// stays, and the next update goes on from there.
+    pub fn folder_pause(&self, peer: &str, share: &str) -> Result<()> {
+        self.live(peer, share, |l| l.stop = l.moving.is_some());
+        self.folder_auto(peer, share, false)
+    }
+
     /// Sends my changes by themselves too, on or off. Off until switched on: what is already in
     /// the folder must not go to the owner unasked.
     pub fn folder_auto_send(&self, peer: &str, share: &str, on: bool) -> Result<()> {
@@ -588,10 +783,14 @@ impl Crew {
 
     /// Stops updating a copy. Its files stay.
     pub fn folder_unfollow(&self, peer: &str, share: &str) -> Result<()> {
+        let path = self.follow(peer, share).map(|f| f.path);
         self.update(|st| {
             st.follows.retain(|f| !(f.peer == peer && f.share == share));
             Ok(())
         })?;
+        if let Ok(p) = path {
+            files::part_tidy(Path::new(&p), "", 0, |_| true);
+        }
         self.fhub().live.lock().unwrap_or_else(|e| e.into_inner()).remove(&follow_key(peer, share));
         self.inner.host.changed(Change::Folders);
         Ok(())
@@ -608,6 +807,10 @@ impl Crew {
     /// Compares every copy whose time has come, updating those set to do it by themselves.
     pub(crate) fn folder_tick(&self) {
         let now = now_ms();
+        if now - self.fhub().tidied.load(Ordering::SeqCst) > EVERY_TIDY {
+            self.fhub().tidied.store(now, Ordering::SeqCst);
+            self.tidy_folders();
+        }
         let due: Vec<Follow> = self.lock().follows.clone().into_iter().filter(|f| self.live(&f.peer, &f.share, |l| l.next <= now && l.moving.is_none())).collect();
         for f in due {
             if self.turn(&f.peer, &f.share).try_lock().is_err() {
@@ -627,6 +830,7 @@ impl Crew {
         let turn = self.turn(peer, share);
         let _turn = turn.lock().await;
         let f = self.follow(peer, share)?;
+        self.live(peer, share, |l| l.stop = false);
         let r = self.sync_now(&f, what, approved).await;
         // Stopped following meanwhile: leave nothing behind for the page.
         let Ok(now) = self.follow(peer, share) else {
@@ -637,8 +841,11 @@ impl Crew {
         let flipped = now.created != f.created || now.auto != f.auto || now.auto_send != f.auto_send;
         self.live(peer, share, |l| {
             l.moving = None;
-            l.next = now_ms() + if flipped { 0 } else if r.is_err() { EVERY_FAILED } else if f.auto { EVERY_AUTO } else { EVERY_MANUAL };
-            l.error = r.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default();
+            let part_way = l.fresh > 0 && !l.stop;
+            l.next = now_ms() + if flipped { 0 } else if r.is_err() && !part_way { EVERY_FAILED } else if f.auto { EVERY_AUTO } else { EVERY_MANUAL };
+            l.error = r.as_ref().err().filter(|_| !l.stop).map(|e| format!("{e:#}")).unwrap_or_default();
+            l.bytes = (0, 0);
+            l.fresh = 0;
         });
         self.inner.host.changed(Change::Folders);
         r
@@ -649,30 +856,73 @@ impl Crew {
         self.follow(&f.peer, &f.share).is_ok_and(|x| x.created == f.created && x.path == f.path)
     }
 
+    /// Between two pieces: is this copy still wanted, and not paused?
+    fn go_on(&self, f: &Follow) -> Result<()> {
+        if !self.still(f) {
+            bail!("You stopped following this folder");
+        }
+        if self.live(&f.peer, &f.share, |l| l.stop) {
+            bail!(PAUSED);
+        }
+        Ok(())
+    }
+
+    /// Counts bytes that moved. The page hears about it once a second.
+    fn moved(&self, f: &Follow, n: u64, fresh: bool) {
+        let now = now_ms();
+        let tell = self.live(&f.peer, &f.share, |l| {
+            l.bytes.0 = (l.bytes.0 + n).min(l.bytes.1);
+            l.fresh += if fresh { n } else { 0 };
+            let tell = l.moving.is_some() && now - l.told >= 1000;
+            if tell {
+                l.told = now;
+            }
+            tell
+        });
+        if tell {
+            self.inner.host.changed(Change::Folders);
+        }
+    }
+
     /// [`Crew::call`] for folders: a reply attachment of at most `max` bytes, in a time that
-    /// allows for a slow line but not for a friend's app that never answers.
-    async fn fcall(&self, peer: &str, req: &Request, blob: &[u8], max: u64) -> Result<(Value, Vec<u8>)> {
-        let secs = 300 + (max + blob.len() as u64) / 50_000;
+    /// allows for a slow line, and for their app reading and writing a file of `work` bytes, but
+    /// not for one that never answers.
+    async fn fcall(&self, peer: &str, req: &Request, blob: &[u8], max: u64, work: u64) -> Result<(Value, Vec<u8>)> {
+        let secs = 300 + (max + blob.len() as u64) / 50_000 + work / 10_000_000;
         tokio::time::timeout(std::time::Duration::from_secs(secs), self.call_max(peer, req, blob, max)).await.map_err(|_| anyhow!("Their app stopped answering"))?
     }
 
-    async fn remote_list(&self, f: &Follow) -> Result<(Files, BTreeSet<String>, bool)> {
-        list_of(&self.fcall(&f.peer, &Request::FolderList { share: f.share.clone() }, &[], 0).await?.0)
+    async fn remote_list(&self, f: &Follow) -> Result<Theirs> {
+        let max = Crew::max_file(&self.lock());
+        list_of(&self.fcall(&f.peer, &Request::FolderList { share: f.share.clone() }, &[], 0, 0).await?.0, max)
     }
 
     async fn local_list(&self, f: &Follow) -> Result<Scan> {
-        let (c, p) = (self.clone(), f.path.clone());
-        blocking(move || files::scan(Path::new(&p), &c.fhub().cache)).await
+        let (c, p, max) = (self.clone(), f.path.clone(), Crew::max_file(&self.lock()));
+        blocking(move || {
+            let r = files::scan(Path::new(&p), &c.fhub().cache, max, true);
+            c.save_hashes();
+            r
+        })
+        .await
     }
 
     async fn sync_now(&self, f: &Follow, what: Do, approved: &[Approved]) -> Result<usize> {
-        let (mut remote, mut held, can_send) = self.remote_list(f).await?;
+        let Theirs { files: mut remote, mut held, mut over, busy, can_send, pieces } = self.remote_list(f).await?;
         if f.auto_send && !can_send {
             // Allowed again later: that is a new decision.
             self.set_auto_send(&f.peer, &f.share, false)?;
         }
         let mut local = self.local_list(f).await?;
         held.append(&mut local.held);
+        over.append(&mut local.over);
+        // Parts of versions the owner no longer has. A list with gaps doesn't tell.
+        if held.is_empty() {
+            let wanted: BTreeSet<PathBuf> = remote.values().map(|e| files::part_path(Path::new(""), &e.hash, "")).collect();
+            files::part_tidy(Path::new(&f.path), "", usize::MAX, |name| !wanted.contains(Path::new(name)));
+        } else {
+            files::part_tidy(Path::new(&f.path), "", 3, |_| false);
+        }
         let mut base = self.base_load(&f.peer, &f.share);
         files::settle(&mut base, &local.files, &remote, &held);
         self.base_save(&f.peer, &f.share, &base)?;
@@ -693,7 +943,16 @@ impl Crew {
             .cloned()
             .collect();
         let mut note = String::new();
+        if !pieces {
+            let all = todo.len();
+            todo.retain(|i| i.what != What::Send || i.size <= files::WHOLE);
+            if todo.len() < all {
+                note = "Files over 256 MB can go once they update their app.".into();
+            }
+        }
         if what == Do::Auto {
+            let bad = self.live(&f.peer, &f.share, |l| l.bad.clone());
+            todo.retain(|i| !bad.contains(&moving_hash(i, &local.files)));
             let count = |todo: &[Item], w: What| todo.iter().filter(|i| i.what == w).count();
             if files::looks_wiped(count(&todo, What::Remove), base.len()) {
                 todo.retain(|i| i.what != What::Remove);
@@ -704,8 +963,9 @@ impl Crew {
                 note = "Most of the files were deleted here. That isn't sent until you press Send changes.".into();
             }
         }
-        // Deletions first: a file may be making way for a folder of the same name.
-        todo.sort_by_key(|i| !matches!(i.what, What::Remove | What::SendRemove));
+        // Deletions first: a file may be making way for a folder of the same name. Then the small
+        // ones, which shouldn't wait for a big one.
+        todo.sort_by_key(|i| (!matches!(i.what, What::Remove | What::SendRemove), i.size));
         self.live(&f.peer, &f.share, |l| {
             l.can_send = can_send;
             l.checked = now_ms();
@@ -714,6 +974,9 @@ impl Crew {
             l.items = items.clone();
             l.note = note.clone();
             l.moving = (!todo.is_empty()).then_some((0, todo.len()));
+            l.bytes = (0, todo.iter().filter(|i| matches!(i.what, What::Get | What::Send)).map(|i| i.size).sum());
+            l.over = over.len();
+            l.busy = busy;
         });
         if !todo.is_empty() {
             self.inner.host.changed(Change::Folders);
@@ -727,8 +990,8 @@ impl Crew {
             }
             let k = key(&i.path);
             let r = match i.what {
-                What::Get | What::Remove => self.take(f, remote.get(&k), local.files.get(&k), &i.path).await,
-                _ => self.give(f, local.files.get(&k), remote.get(&k), &i.path).await,
+                What::Get | What::Remove => self.take(f, remote.get(&k), local.files.get(&k), &i.path, pieces).await,
+                _ => self.give(f, local.files.get(&k), remote.get(&k), &i.path, pieces).await,
             };
             match r {
                 Ok(()) => {
@@ -751,7 +1014,14 @@ impl Crew {
                     }
                 }
                 Err(e) => {
-                    failed.push(format!("{e:#}"));
+                    let e = format!("{e:#}");
+                    if e.contains(files::DAMAGED) {
+                        self.live(&f.peer, &f.share, |l| l.bad.insert(moving_hash(i, &local.files)));
+                    }
+                    failed.push(e);
+                    if self.go_on(f).is_err() {
+                        break;
+                    }
                     in_a_row += 1;
                     // One busy file doesn't hold up the rest; a lost connection or a full disk does.
                     if in_a_row >= 20 || !self.connected(&f.peer).await {
@@ -776,6 +1046,10 @@ impl Crew {
             })
             .await;
         }
+        self.save_hashes();
+        if self.live(&f.peer, &f.share, |l| l.stop) {
+            bail!(PAUSED);
+        }
         if let Some(first) = failed.first() {
             let more = if failed.len() > 1 { format!(" ({} files had a problem)", failed.len()) } else { String::new() };
             bail!("{first}{more}");
@@ -784,50 +1058,106 @@ impl Crew {
     }
 
     /// Makes one of my files the same as theirs (or removes it, when they have none).
-    async fn take(&self, f: &Follow, theirs: Option<&Entry>, mine: Option<&Entry>, path: &str) -> Result<()> {
-        let bytes = match theirs {
+    async fn take(&self, f: &Follow, theirs: Option<&Entry>, mine: Option<&Entry>, path: &str, pieces: bool) -> Result<()> {
+        let part = match theirs {
             None => None,
-            Some(e) => {
-                let (_, b) = self.fcall(&f.peer, &Request::FolderGet { share: f.share.clone(), path: e.path.clone(), hash: e.hash.clone() }, &[], e.size).await?;
-                if b.len() as u64 != e.size || files::hash(&b) != e.hash {
-                    bail!("{path} arrived damaged");
-                }
-                Some(b)
-            }
+            Some(e) => Some((self.fetch(f, e, pieces).await.with_context(|| path.to_string())?, e.hash.clone())),
         };
-        let (root, rel, was, old) = (f.path.clone(), path.to_string(), mine.map(|e| e.hash.clone()), self.old_dir(&f.share));
-        blocking(move || files::put(Path::new(&root), &rel, was.as_deref(), bytes.as_deref(), &old)).await
+        let (c, root, rel, was, old, share) = (self.clone(), f.path.clone(), path.to_string(), mine.map(|e| e.hash.clone()), self.old_dir(&f.share), f.share.clone());
+        blocking(move || {
+            if was.is_some() {
+                c.old_room(&share)?;
+            }
+            match part {
+                None => files::put(Path::new(&root), &rel, was.as_deref(), None, &old),
+                Some((part, hash)) => files::part_put(Path::new(&root), &rel, was.as_deref(), &part, &hash, &old, &c.fhub().cache),
+            }
+        })
+        .await
+    }
+
+    /// Brings their file next to my copy, going on where an earlier try stopped.
+    async fn fetch(&self, f: &Follow, e: &Entry, pieces: bool) -> Result<PathBuf> {
+        let root = PathBuf::from(&f.path);
+        if !root.is_dir() {
+            bail!("The folder isn't there: {}", f.path);
+        }
+        if !pieces && e.size > files::WHOLE {
+            bail!("their app needs an update to send files over 256 MB");
+        }
+        let part = files::part_path(&root, &e.hash, "");
+        let mut have = files::part_len(&part);
+        if have > e.size || (!pieces && have < e.size) {
+            files::part_drop(&part);
+            have = 0;
+        }
+        files::room(&root, e.size - have)?;
+        if e.size == 0 {
+            files::part_add(&part, 0, &[])?;
+        }
+        self.moved(f, have, false);
+        while have < e.size {
+            self.go_on(f)?;
+            let want = if pieces { files::PIECE.min(e.size - have) } else { e.size };
+            let req = Request::FolderGet { share: f.share.clone(), path: e.path.clone(), hash: e.hash.clone(), from: have, len: pieces.then_some(want) };
+            let (_, b) = self.fcall(&f.peer, &req, &[], want, 0).await?;
+            if b.len() as u64 != want {
+                bail!("it {}", files::DAMAGED);
+            }
+            let p = part.clone();
+            blocking(move || files::part_add(&p, have, &b)).await?;
+            have += want;
+            self.moved(f, want, true);
+        }
+        Ok(part)
     }
 
     /// Makes one of their files the same as mine (or asks to remove it, when I have none).
-    async fn give(&self, f: &Follow, mine: Option<&Entry>, theirs: Option<&Entry>, path: &str) -> Result<()> {
-        let (bytes, hash) = match mine {
-            None => (Vec::new(), None),
-            Some(e) => {
-                let (root, rel, h) = (f.path.clone(), e.path.clone(), e.hash.clone());
-                let b = blocking(move || {
-                    let b = files::read(Path::new(&root), &rel)?;
-                    if files::hash(&b) != h {
-                        bail!("{rel} is still being changed. It goes with the next update.");
-                    }
-                    Ok(b)
-                })
-                .await?;
-                (b, Some(e.hash.clone()))
-            }
+    async fn give(&self, f: &Follow, mine: Option<&Entry>, theirs: Option<&Entry>, path: &str, pieces: bool) -> Result<()> {
+        let req = |from: u64, size: Option<u64>| Request::FolderPut { share: f.share.clone(), path: path.into(), base: theirs.map(|e| e.hash.clone()), hash: mine.map(|e| e.hash.clone()), from, size };
+        let work = |n: u64| 4 * (n + theirs.map_or(0, |e| e.size));
+        let Some(e) = mine else {
+            return self.fcall(&f.peer, &req(0, None), &[], 0, work(0)).await.map(|_| ());
         };
-        let req = Request::FolderPut { share: f.share.clone(), path: path.into(), base: theirs.map(|e| e.hash.clone()), hash };
-        self.fcall(&f.peer, &req, &bytes, 0).await.map(|_| ())
+        let read = |from: u64, len: u64| {
+            let (c, root, rel, h) = (self.clone(), f.path.clone(), e.path.clone(), e.hash.clone());
+            blocking(move || files::read_piece(Path::new(&root), &rel, &h, from, len, &c.fhub().cache))
+        };
+        if !pieces {
+            self.fcall(&f.peer, &req(0, None), &read(0, files::WHOLE).await?, 0, work(e.size)).await?;
+            self.moved(f, e.size, true);
+            return Ok(());
+        }
+        let mut have = 0;
+        // Of a bigger file they may have a part from an earlier try: ask first.
+        let mut ask = e.size > files::PIECE;
+        // Every answer moves on by a piece; a few more allow for a retry.
+        for _ in 0..e.size / files::PIECE + 10 {
+            self.go_on(f)?;
+            let b = if ask { Vec::new() } else { read(have, files::PIECE).await? };
+            let last = have + b.len() as u64 == e.size;
+            let (v, _) = self.fcall(&f.peer, &req(have, Some(e.size)), &b, 0, if last { work(e.size) } else { 0 }).await?;
+            if v["done"].as_bool().unwrap_or(false) {
+                self.moved(f, e.size - have, !b.is_empty());
+                return Ok(());
+            }
+            let now = v["have"].as_u64().filter(|n| *n <= e.size).ok_or_else(|| anyhow!("Their app sent an unreadable answer"))?;
+            self.moved(f, now.saturating_sub(have), !ask);
+            have = now;
+            ask = false;
+        }
+        bail!("{path} didn't arrive. It will be tried again.")
     }
 
     /// Settles one file by hand: `theirs` replaces mine with theirs (mine is kept in the old
-    /// copies); otherwise mine stays, and counts as my change from now on.
-    pub async fn folder_pick(&self, peer: &str, share: &str, path: &str, theirs: bool) -> Result<()> {
+    /// copies), if theirs still is the version that was on screen; otherwise mine stays, and counts as my change from now on.
+    pub async fn folder_pick(&self, peer: &str, share: &str, path: &str, theirs: bool, shown_hash: &str) -> Result<()> {
         {
             let turn = self.turn(peer, share);
             let _turn = turn.lock().await;
             let f = self.follow(peer, share)?;
-            let (remote, held, _) = self.remote_list(&f).await?;
+            let theirs_now = self.remote_list(&f).await?;
+            let (remote, held) = (theirs_now.files, theirs_now.held);
             let local = self.local_list(&f).await?;
             let k = key(path);
             if held.contains(&k) || local.held.contains(&k) {
@@ -836,8 +1166,15 @@ impl Crew {
             let mut base = self.base_load(peer, share);
             let (r, l) = (remote.get(&k), local.files.get(&k));
             let shown = r.or(l).ok_or_else(|| anyhow!("{path} is gone on both sides"))?.path.clone();
+            if theirs && r.map_or("", |e| &e.hash) != shown_hash {
+                self.live(peer, share, |l| l.next = 0);
+                bail!("They changed {path} again. Look at it once more, then pick.");
+            }
             if theirs && r.map(|e| &e.hash) != l.map(|e| &e.hash) {
-                self.take(&f, r, l, &shown).await?;
+                self.live(peer, share, |l| (l.stop, l.moving, l.bytes) = (false, Some((0, 1)), (0, r.map_or(0, |e| e.size))));
+                let done = self.take(&f, r, l, &shown, theirs_now.pieces).await;
+                self.live(peer, share, |l| (l.moving, l.bytes) = (None, (0, 0)));
+                done?;
                 let owner = Crew::name_of(&self.lock(), peer, "");
                 self.folder_log_add(share, &f.title, &owner, "got", &[shown]);
             }
@@ -858,11 +1195,13 @@ impl Crew {
             None => self.lock().folders.iter().find(|s| s.id == share).ok_or_else(|| anyhow!("Not shared"))?.path.clone(),
         };
         let old = self.old_dir(share);
+        let max = Crew::max_file(&self.lock());
         let n = blocking(move || {
             for f in &from {
                 let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                if !f.is_file() || std::fs::metadata(f)?.len() > files::MAX_FILE {
-                    bail!("{name} can't be added: files up to {} MB only", files::MAX_FILE >> 20);
+                let size = std::fs::metadata(f)?.len();
+                if !f.is_file() || size > max {
+                    bail!("{name} can't be added: files up to {} only", files::human(max));
                 }
                 if !files::allowed(&name) {
                     bail!("{name} is a kind of file Crew never shares");
@@ -870,7 +1209,13 @@ impl Crew {
                 if Path::new(&root).join(&name).exists() {
                     bail!("There's already a {name} in that folder");
                 }
-                files::put(Path::new(&root), &name, None, Some(&std::fs::read(f)?), &old)?;
+                files::room(Path::new(&root), size).with_context(|| name.clone())?;
+                let tmp = files::part_path(Path::new(&root), &code::random_hex(16), "").with_extension("add");
+                let copied = std::fs::copy(f, &tmp).map_err(anyhow::Error::from).and_then(|_| files::put(Path::new(&root), &name, None, Some(&tmp), &old));
+                if let Err(e) = copied {
+                    files::part_drop(&tmp);
+                    return Err(e.context(format!("{name} couldn't be added")));
+                }
             }
             Ok(from.len())
         })
@@ -885,17 +1230,36 @@ impl Crew {
     // ---- old copies and the log ----
 
     /// Keeps the old copies of one folder under [`KEEP_OLD`]: the oldest go to the Recycle Bin.
-    fn prune_old(&self, share: &str) {
-        let Ok(dir) = std::fs::read_dir(self.old_dir(share)) else { return };
+    /// The newest always stays, and so does one so big that the bin may not take it (Windows
+    /// would delete it for good).
+    /// Returns how much is left.
+    fn prune_old(&self, share: &str) -> u64 {
+        let Ok(dir) = std::fs::read_dir(self.old_dir(share)) else { return 0 };
         let mut all: Vec<(PathBuf, u64)> = dir.flatten().filter_map(|e| Some((e.path(), e.metadata().ok()?.len()))).collect();
         let mut total: u64 = all.iter().map(|x| x.1).sum();
         all.sort(); // names start with the time
+        all.pop();
+        let fits = |p: &Path, n: u64| n < 64 << 20 || files::space(p).is_some_and(|(_, drive)| n <= drive / 25);
         for (p, n) in all {
-            if total <= KEEP_OLD || !self.inner.host.recycle(&p) {
+            if total <= KEEP_OLD {
                 break;
+            }
+            if !fits(&p, n) || !self.inner.host.recycle(&p) {
+                continue;
             }
             total -= n;
         }
+        total
+    }
+
+    /// Refuses to replace more files when the old copies are over their limit and couldn't go to
+    /// the Recycle Bin: they would fill the drive.
+    fn old_room(&self, share: &str) -> Result<()> {
+        let kept = self.prune_old(share);
+        if kept > KEEP_OLD {
+            bail!("The folder's Old copies take up {} and are too big for the Recycle Bin. Nothing more is replaced until some are deleted there.", files::human(kept));
+        }
+        Ok(())
     }
 
     fn folder_log(&self) -> Vec<LogLine> {

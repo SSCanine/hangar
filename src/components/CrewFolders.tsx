@@ -1,12 +1,12 @@
 // Crew > Shared folders: folders I share, and my copies of folders friends share. The rules
 // (three-way comparison, kept old copies, what needs a click) live in crates/crew/src/folder.
 import clsx from "clsx";
-import { ArrowDownToLine, ArrowUpFromLine, ChevronDown, FilePlus2, Folder, FolderOpen, FolderSync, History, Plus, TriangleAlert, Users } from "lucide-react";
+import { ArrowDownToLine, ArrowUpFromLine, ChevronDown, FilePlus2, Folder, FolderOpen, FolderSync, History, Pause, Plus, TriangleAlert, Users } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { open as pick } from "@tauri-apps/plugin-dialog";
 import { api, errText } from "../lib/api";
 import { ago, crew, type CrewPeer } from "../lib/crew";
-import { counts, itemLabel, logText, size, summary, type CrewFolders as Data, type FolderCopy, type SharedFolder } from "../lib/crewFolders";
+import { counts, itemLabel, LIMITS, logText, size, summary, type CrewFolders as Data, type FolderCopy, type SharedFolder } from "../lib/crewFolders";
 import { useStore } from "../lib/store";
 import { card, ghost, PeerPicker, primary, Section, useRun } from "./crewUi";
 
@@ -174,6 +174,7 @@ function Mine({ f, peers, reload }: { f: SharedFolder; peers: CrewPeer[]; reload
 function Copy({ c, reload }: { c: FolderCopy; reload: () => void }) {
   const { busy, run } = useRun();
   const set = useStore((s) => s.set);
+  const toast = useStore((s) => s.toast);
   const openPath = useOpen();
   const k = counts(c);
   const s = summary(c);
@@ -255,17 +256,26 @@ function Copy({ c, reload }: { c: FolderCopy; reload: () => void }) {
             <ArrowUpFromLine size={14} /> Send changes ({k.send})
           </button>
         )}
-        {k.get > 0 ? (
-          <button className={primary} disabled={!!busy || !!c.moving} onClick={() => sync("get", "Updated")}>
+        {c.moving ? (
+          <button className={ghost} title="Stops here and turns automatic updates off. The next update goes on from there." onClick={() => void crew.folderPause(c.peer, c.share).then(reload, (e) => toast(errText(e), "bad"))}>
+            <Pause size={14} /> Pause
+          </button>
+        ) : k.get > 0 ? (
+          <button className={primary} disabled={!!busy} onClick={() => sync("get", "Updated")}>
             <ArrowDownToLine size={14} /> Get updates ({k.get})
           </button>
         ) : (
-          <button className={ghost} disabled={!!busy || !!c.moving} onClick={() => sync("check")}>
+          <button className={ghost} disabled={!!busy} onClick={() => sync("check")}>
             {busy === "check" ? "Checking…" : "Check now"}
           </button>
         )}
         </span>
       </div>
+      {c.over > 0 && (
+        <p className="text-[12.5px] text-faint mt-2">
+          {c.over === 1 ? "1 file is" : `${c.over} files are`} over the size limit here or on {c.owner}'s PC, so {c.over === 1 ? "it's" : "they're"} left out.
+        </p>
+      )}
       {c.note && <p className="text-[12.5px] text-warn mt-2">{c.note}</p>}
       {show && c.items.length > 0 && (
         <ul className="mt-2.5 border-t border-line pt-2 max-h-64 overflow-y-auto">
@@ -278,12 +288,12 @@ function Copy({ c, reload }: { c: FolderCopy; reload: () => void }) {
               <span className="text-faint shrink-0">{itemLabel(i, c.owner, c.can_send)}</span>
               <span className="flex-1" />
               {i.what !== "get" && i.what !== "remove" && (
-                <button className={small} title="Your version goes to Old copies" disabled={!!busy} onClick={() => void run("p", () => crew.folderPick(c.peer, c.share, i.path, true)).then(reload)}>
+                <button className={small} title="Your version goes to Old copies" disabled={!!busy || !!c.moving} onClick={() => void run("p", () => crew.folderPick(c.peer, c.share, i, true)).then(reload)}>
                   Use {c.owner}'s
                 </button>
               )}
               {i.what === "clash" && (
-                <button className={small} disabled={!!busy} onClick={() => void run("p", () => crew.folderPick(c.peer, c.share, i.path, false)).then(reload)}>
+                <button className={small} disabled={!!busy || !!c.moving} onClick={() => void run("p", () => crew.folderPick(c.peer, c.share, i, false)).then(reload)}>
                   Keep mine
                 </button>
               )}
@@ -379,6 +389,20 @@ export function CrewFolders({ data, peers, reload }: { data: Data | null; peers:
         <button className="underline hover:text-moon" onClick={() => void pickDir("Pick where new shared folders go").then((d) => (d ? run("h", () => crew.folderHome(d), "Saved").then(reload) : undefined))}>
           Change
         </button>
+        <label className="ml-4 whitespace-nowrap" title="Bigger files are left out, both ways. Your friend's own limit counts too.">
+          Largest file{" "}
+          <select
+            value={data.max_file}
+            onChange={(e) => void run("max", () => crew.folderMax(Number(e.target.value)), "Saved").then(reload)}
+            className="bg-night border border-line rounded-md px-1.5 h-6 text-[12px] text-dim outline-none focus:border-gold"
+          >
+            {[...new Set([...LIMITS, data.max_file])].sort((a, b) => a - b).map((b) => (
+              <option key={b} value={b}>
+                {size(b)}
+              </option>
+            ))}
+          </select>
+        </label>
       </p>
       {data.log.length > 0 && (
         <div className="mt-3">

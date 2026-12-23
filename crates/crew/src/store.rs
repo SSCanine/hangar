@@ -48,6 +48,9 @@ pub struct State {
     /// Where new shared folders and copies go. Empty = `Crew` in the home folder.
     #[serde(default)]
     pub folder_home: String,
+    /// Largest file shared folders send or take here, in bytes. 0 = the most there is.
+    #[serde(default)]
+    pub folder_max: u64,
 }
 
 /// A folder this machine shares.

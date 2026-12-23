@@ -202,7 +202,14 @@ impl Crew {
             Net::Local => Endpoint::builder(presets::Minimal),
         };
         let host_desk = host.desk();
-        let ep = builder.secret_key(key).alpns(vec![ALPN.to_vec()]).bind().await.map_err(|e| anyhow!("couldn't open the network: {e}"))?;
+        // How much may be under way at once: the usual 1.25 MB a stream holds a big file to about
+        // 200 Mbit/s between two homes. The second number is what one friend can make this app keep.
+        let transport = iroh::endpoint::QuicTransportConfig::builder()
+            .stream_receive_window((4u32 << 20).into())
+            .receive_window((256u32 << 20).into())
+            .send_window(32 << 20)
+            .build();
+        let ep = builder.secret_key(key).alpns(vec![ALPN.to_vec()]).transport_config(transport).bind().await.map_err(|e| anyhow!("couldn't open the network: {e}"))?;
         let crew = Crew {
             inner: Arc::new(Inner {
                 dir: dir.to_path_buf(),
@@ -217,7 +224,7 @@ impl Crew {
                 talk: Mutex::new(()),
                 assist: assist::Hub::new(host_desk),
                 partner: Mutex::new(()),
-                folders: folder::Hub::default(),
+                folders: folder::Hub::load(dir),
             }),
         };
         let c = crew.clone();
@@ -554,7 +561,7 @@ impl Crew {
             None => bail!("not paired"),
             Some(p) if !p.confirmed => bail!("{} hasn't confirmed the security code yet", self.lock().name),
             Some(_) => match req {
-                Request::FolderPut { share, path, .. } => self.admit_folder_put(remote, share, path, attachment),
+                Request::FolderPut { share, path, size, .. } => self.admit_folder_put(remote, share, path, attachment, *size),
                 _ => Ok(()),
             },
         }
@@ -598,8 +605,8 @@ impl Crew {
             Request::PartnerRead { share, after } => self.serve_partner_read(remote, &share, after).map(|v| (v, Vec::new())),
             Request::PartnerControl { link, action } => self.serve_partner_control(remote, &link, action).map(|v| (v, Vec::new())),
             Request::FolderList { share } => self.serve_folder_list(remote, &share).await.map(|v| (v, Vec::new())),
-            Request::FolderGet { share, path, hash } => self.serve_folder_get(remote, &share, &path, &hash).await,
-            Request::FolderPut { share, path, base, hash } => self.serve_folder_put(remote, &share, &path, base, hash, blob).await.map(|v| (v, Vec::new())),
+            Request::FolderGet { share, path, hash, from, len } => self.serve_folder_get(remote, &share, &path, &hash, from, len).await,
+            Request::FolderPut { share, path, base, hash, from, size } => self.serve_folder_put(remote, &share, &path, base, hash, from, size, blob).await.map(|v| (v, Vec::new())),
         }
     }
 

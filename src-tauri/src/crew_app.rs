@@ -453,6 +453,18 @@ pub async fn crew_folder_auto(app: tauri::AppHandle, peer: String, share: String
     get(&app).await?.folder_auto(&peer, &share, on).map_err(e)
 }
 
+/// Stops what is moving, and automatic updates with it. The next update goes on from there.
+#[tauri::command]
+pub async fn crew_folder_pause(app: tauri::AppHandle, peer: String, share: String) -> Result<(), String> {
+    get(&app).await?.folder_pause(&peer, &share).map_err(e)
+}
+
+/// The largest file shared folders send or take on this PC.
+#[tauri::command]
+pub async fn crew_folder_max(app: tauri::AppHandle, bytes: u64) -> Result<(), String> {
+    get(&app).await?.set_folder_max(bytes).map_err(e)
+}
+
 /// Sends my changes to the owner by themselves too.
 #[tauri::command]
 pub async fn crew_folder_auto_send(app: tauri::AppHandle, peer: String, share: String, on: bool) -> Result<(), String> {
@@ -477,8 +489,8 @@ pub async fn crew_folder_sync(app: tauri::AppHandle, peer: String, share: String
 
 /// A file changed on both sides: take theirs, or keep mine.
 #[tauri::command]
-pub async fn crew_folder_pick(app: tauri::AppHandle, peer: String, share: String, path: String, theirs: bool) -> Result<(), String> {
-    get(&app).await?.folder_pick(&peer, &share, &path, theirs).await.map_err(e)
+pub async fn crew_folder_pick(app: tauri::AppHandle, peer: String, share: String, path: String, theirs: bool, hash: String) -> Result<(), String> {
+    get(&app).await?.folder_pick(&peer, &share, &path, theirs, &hash).await.map_err(e)
 }
 
 /// Copies files the user picked into a shared folder (`peer` = none: one I share).
