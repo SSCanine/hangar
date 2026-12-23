@@ -154,6 +154,10 @@ pub struct Share {
     /// Chats only: guests see messages from this index on (0 = the whole chat).
     #[serde(default)]
     pub from: usize,
+    /// Chats only, once the chat has gone on in another transcript: guests see messages written
+    /// from this time on (ms), instead of from `from`. 0 = not set.
+    #[serde(default)]
+    pub since: i64,
     pub members: Vec<Member>,
     pub created: i64,
 }
@@ -181,6 +185,12 @@ pub struct Suggestion {
     /// Set when the guest's Claude wrote it, through this partner link (not the guest).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub link: String,
+    /// When it was last typed into the chat (ms). 0 = never.
+    #[serde(default)]
+    pub tried: i64,
+    /// Failed, but it may have arrived: the app typed it and didn't see Claude take it.
+    #[serde(default)]
+    pub unsure: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -287,16 +297,124 @@ pub fn file(dir: &Path) -> PathBuf {
     dir.join("crew.json")
 }
 
-pub fn load(dir: &Path) -> State {
-    std::fs::read_to_string(file(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+/// Friends, shares and the rest. Only a missing file is an empty list. One that can't be read or
+/// parsed is an error: going on with an empty list would have the next save drop every friend and
+/// share. A damaged file stays where it is, with a copy beside it as `crew.json.broken-<ms>`.
+pub fn load(dir: &Path) -> std::io::Result<State> {
+    let f = file(dir);
+    let Some(bytes) = read_there(&f)? else { return Ok(State::default()) };
+    serde_json::from_slice(&bytes).map_err(|e| {
+        let kept = keep_copy(&f, &bytes).map(|p| format!("; a copy is in {}", p.display())).unwrap_or_default();
+        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("crew.json is damaged ({e}){kept}"))
+    })
 }
 
-/// Writes through a temporary file so a crash never leaves half a file.
 pub fn save(dir: &Path, st: &State) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join("crew.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(st)?)?;
-    std::fs::rename(tmp, file(dir))
+    let f = file(dir);
+    // The last line of defense for the list of friends: whatever led here, a file nobody could
+    // read is never replaced by an empty list.
+    if st.peers.is_empty() && st.shares.is_empty() && st.folders.is_empty() && st.follows.is_empty() && st.clones.is_empty() && st.joined.is_empty() {
+        if let Some(bytes) = read_there(&f)? {
+            if serde_json::from_slice::<State>(&bytes).is_err() {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "crew.json is damaged, so it isn't replaced by an empty list"));
+            }
+        }
+    }
+    write_whole(&f, &serde_json::to_vec_pretty(st)?)
+}
+
+/// A file's bytes, None when there is no such file. Tried a few times: a backup or a virus scanner
+/// can hold it for a moment.
+fn read_there(f: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(f) {
+            Ok(b) => return Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) if tries < 4 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Copies a damaged file's bytes to `<name>.broken-<ms>`, once: each new start finds the same damage.
+fn keep_copy(f: &Path, bytes: &[u8]) -> Option<PathBuf> {
+    let start = format!("{}.broken-", f.file_name()?.to_string_lossy());
+    let had = std::fs::read_dir(f.parent()?).ok()?.flatten().find(|e| e.file_name().to_string_lossy().starts_with(&start) && std::fs::read(e.path()).is_ok_and(|b| b == bytes));
+    if let Some(e) = had {
+        return Some(e.path());
+    }
+    let to = f.with_file_name(format!("{start}{}", now_ms()));
+    std::fs::write(&to, bytes).ok().map(|_| to)
+}
+
+/// Reads one of Crew's message files (a room, a link's log). A missing file is an empty value. One
+/// that can't be read right now is an error, and a damaged one is set aside as `<name>.broken-<ms>`,
+/// so the next save doesn't write over what is in it.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(f: &Path) -> std::io::Result<T> {
+    let Some(bytes) = read_there(f)? else { return Ok(T::default()) };
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => Ok(v),
+        Err(_) => {
+            let name = f.file_name().unwrap_or_default().to_string_lossy();
+            std::fs::rename(f, f.with_file_name(format!("{name}.broken-{}", now_ms())))?;
+            Ok(T::default())
+        }
+    }
+}
+
+/// Writes through a temporary file, so a crash never leaves half a file and nobody reads one.
+/// One writer per file at a time.
+pub(crate) fn write_whole(f: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = f.with_file_name(format!("{}.tmp", f.file_name().unwrap_or_default().to_string_lossy()));
+    let mut t = std::fs::File::create(&tmp)?;
+    std::io::Write::write_all(&mut t, bytes)?;
+    t.sync_all()?;
+    drop(t);
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(&tmp, f) {
+            // Windows refuses while another program has the file open for a moment.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            r => return r,
+        }
+    }
+}
+
+/// A chat went on under new ids (the app continued it as a new session): everything here that
+/// pointed at the old one follows it. Returns whether anything did.
+pub fn chat_moved(st: &mut State, old: &ChatRef, new: &ChatRef) -> bool {
+    if old.id == new.id && old.session_id == new.session_id {
+        return false;
+    }
+    let is_old = |c: &ChatRef| c.id == old.id || (!old.session_id.is_empty() && c.session_id == old.session_id);
+    let mut any = false;
+    for s in &mut st.shares {
+        if s.chat.as_ref().is_some_and(is_old) {
+            s.chat = Some(new.clone());
+            // `from` counted the old transcript's messages. The time says the same for any transcript.
+            if s.from > 0 {
+                s.since = s.created;
+            }
+            any = true;
+        }
+    }
+    for j in &mut st.joined {
+        if j.chat.as_ref().is_some_and(is_old) {
+            j.chat = Some(new.clone());
+            any = true;
+        }
+    }
+    any
 }
 
 pub fn now_ms() -> i64 {
@@ -313,16 +431,41 @@ mod tests {
         let mut st = State { name: "A".into(), ..Default::default() };
         st.peers.push(Peer { id: "k".into(), name: "B".into(), code: "1".into(), ..Default::default() });
         save(d.path(), &st).unwrap();
-        let back = load(d.path());
+        let back = load(d.path()).unwrap();
         assert_eq!(back.name, "A");
         assert_eq!(back.peers[0].name, "B");
     }
 
     #[test]
-    fn a_missing_or_broken_file_is_an_empty_state() {
+    fn a_missing_file_is_empty_but_a_damaged_one_is_an_error_and_stays() {
         let d = tempfile::tempdir().unwrap();
-        assert!(load(d.path()).peers.is_empty());
-        std::fs::write(file(d.path()), "{not json").unwrap();
-        assert!(load(d.path()).peers.is_empty());
+        assert!(load(d.path()).unwrap().peers.is_empty());
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+        for half in ["{\"name\":\"A\",\"peers\":[{\"id\":\"k\",\"na", ""] {
+            std::fs::write(file(d.path()), half).unwrap();
+            let e = load(d.path()).unwrap_err().to_string();
+            assert!(e.contains("damaged") && e.contains(".broken-"), "{e}");
+            assert!(load(d.path()).is_err(), "still an error at the next start");
+            assert!(save(d.path(), &State::default()).is_err(), "never replaced by an empty list");
+            assert_eq!(std::fs::read_to_string(file(d.path())).unwrap(), half, "left where it is");
+            let kept = std::fs::read_dir(d.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("crew.json.broken-") && std::fs::read_to_string(e.path()).unwrap() == half).count();
+            assert_eq!(kept, 1, "one copy, not one per start");
+        }
+        // The list in memory is still good: saving it puts the file right.
+        let mut st = State::default();
+        st.peers.push(Peer { id: "k".into(), name: "Ben".into(), ..Default::default() });
+        save(d.path(), &st).unwrap();
+        assert_eq!(load(d.path()).unwrap().peers.len(), 1);
+        // And someone who really removes their last friend can.
+        save(d.path(), &State::default()).unwrap();
+        assert!(load(d.path()).unwrap().peers.is_empty());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_an_error_not_an_empty_state() {
+        let d = tempfile::tempdir().unwrap();
+        // A folder in its place reads as an error on every system.
+        std::fs::create_dir(file(d.path())).unwrap();
+        assert!(load(d.path()).is_err());
     }
 }

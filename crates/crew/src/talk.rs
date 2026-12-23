@@ -7,7 +7,7 @@
 
 use crate::store::{now_ms, ShareKind, State, ME};
 use crate::wire::Request;
-use crate::{code, Crew};
+use crate::{code, store, Crew};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,6 +25,10 @@ const PAGE: usize = 200;
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Line {
     id: String,
+    /// Its place in the room, counting from 1 and never reused, so readers keep their place when
+    /// old messages go. 0 in rooms from before this was kept: its place in the file then.
+    #[serde(default)]
+    n: usize,
     /// Who wrote it: a peer id, or `store::ME` for the room's owner.
     from: String,
     text: String,
@@ -63,6 +67,11 @@ fn safe_file(f: &str) -> bool {
     id.len() == 16 && id.bytes().all(|c| c.is_ascii_hexdigit()) && ["png", "jpg", "gif", "webp"].contains(&ext)
 }
 
+/// How many messages came before the first one still kept.
+fn gone(lines: &[Line]) -> usize {
+    lines.last().map_or(0, |l| l.n.saturating_sub(lines.len()))
+}
+
 fn safe_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|c| c.is_ascii_alphanumeric())
 }
@@ -80,7 +89,7 @@ impl Crew {
     }
 
     fn room_load(&self, share: &str) -> Result<Vec<Line>> {
-        Ok(std::fs::read_to_string(self.room_file(share)?).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default())
+        store::read_json(&self.room_file(share)?).context("couldn't read the room")
     }
 
     /// A chat this machine shares, and whether `peer` (or `ME`) may use its room.
@@ -98,7 +107,8 @@ impl Crew {
     fn room_view(&self, share: &str, reader: &str, after: usize) -> Result<Value> {
         let lines = self.room_load(share)?;
         let st = self.lock();
-        let start = after.min(lines.len());
+        let gone = gone(&lines);
+        let start = after.saturating_sub(gone).min(lines.len());
         let page: Vec<Value> = lines[start..(start + PAGE).min(lines.len())]
             .iter()
             .map(|l| {
@@ -112,7 +122,7 @@ impl Crew {
                 })
             })
             .collect();
-        Ok(json!({"ok": true, "total": lines.len(), "start": start, "lines": page}))
+        Ok(json!({"ok": true, "total": gone + lines.len(), "start": gone + start, "lines": page}))
     }
 
     fn room_post(&self, share: &str, from: &str, text: &str, picture: Option<(&str, Vec<u8>)>) -> Result<Value> {
@@ -142,16 +152,13 @@ impl Crew {
         };
         let _guard = self.inner.talk.lock().unwrap_or_else(|e| e.into_inner());
         let mut lines = self.room_load(share)?;
-        lines.push(Line { id: id.clone(), from: from.to_string(), text: text.to_string(), at: now_ms(), picture });
-        if lines.len() > KEEP {
-            for old in lines.drain(..lines.len() - KEEP) {
-                if let Some(p) = old.picture {
-                    let _ = std::fs::remove_file(self.talk_dir().join("files").join(p.file));
-                }
-            }
+        let n = gone(&lines) + lines.len() + 1;
+        lines.push(Line { id: id.clone(), n, from: from.to_string(), text: text.to_string(), at: now_ms(), picture });
+        let old: Vec<Line> = lines.drain(..lines.len().saturating_sub(KEEP)).collect();
+        store::write_whole(&self.room_file(share)?, &serde_json::to_vec(&lines)?).context("couldn't save the room")?;
+        for p in old.into_iter().filter_map(|l| l.picture) {
+            let _ = std::fs::remove_file(self.talk_dir().join("files").join(p.file));
         }
-        std::fs::create_dir_all(self.talk_dir())?;
-        std::fs::write(self.room_file(share)?, serde_json::to_vec(&lines)?).context("couldn't save the room")?;
         Ok(json!({"ok": true, "id": id}))
     }
 
@@ -206,7 +213,7 @@ impl Crew {
             }
             None => (None, Vec::new()),
         };
-        let req = Request::TalkPost { share: share.into(), text: text.into(), picture: name };
+        let req = Request::TalkPost { share: share.into(), text: text.into(), picture: name, key: code::random_hex(8) };
         Ok(self.call(peer, &req, &bytes).await?.0)
     }
 

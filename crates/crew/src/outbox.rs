@@ -131,19 +131,30 @@ impl Crew {
             }
             let ask = std::fs::read_to_string(&work).ok().and_then(|t| serde_json::from_str::<Ask>(&t).ok());
             let _ = std::fs::remove_file(&work);
-            let answer = match ask {
-                // Too old: whoever asked has stopped waiting.
-                Some(a) if now_ms() - a.at > 120_000 => continue,
-                Some(a) => match self.partner_say(&a.link, &a.text).await {
-                    Ok(t) => Answer { ok: true, text: t },
-                    Err(e) => Answer { ok: false, text: format!("Not sent: {e}") },
-                },
-                None => Answer { ok: false, text: "Not sent: the message couldn't be read".into() },
-            };
-            let tmp = out.join(format!("{name}.atmp"));
-            if std::fs::write(&tmp, serde_json::to_vec(&answer).unwrap_or_default()).is_ok() {
-                let _ = std::fs::rename(&tmp, out.join(format!("{name}.answer")));
+            // Too old: whoever asked has stopped waiting.
+            if ask.as_ref().is_some_and(|a| now_ms() - a.at > 120_000) {
+                continue;
             }
+            // On its own: a chat that takes a minute to answer must not leave the messages on other
+            // links lying here until their senders give up.
+            let c = self.clone();
+            let out = out.clone();
+            tokio::spawn(async move {
+                let answer = match ask {
+                    Some(a) => {
+                        let _turn = c.queue_for(&format!("say {}", a.link)).await;
+                        match c.partner_say(&a.link, &a.text).await {
+                            Ok(t) => Answer { ok: true, text: t },
+                            Err(e) => Answer { ok: false, text: format!("Not sent: {e}") },
+                        }
+                    }
+                    None => Answer { ok: false, text: "Not sent: the message couldn't be read".into() },
+                };
+                let tmp = out.join(format!("{name}.atmp"));
+                if std::fs::write(&tmp, serde_json::to_vec(&answer).unwrap_or_default()).is_ok() {
+                    let _ = std::fs::rename(&tmp, out.join(format!("{name}.answer")));
+                }
+            });
         }
     }
 }

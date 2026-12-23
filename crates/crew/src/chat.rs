@@ -1,9 +1,9 @@
 //! Shared chats: who sees which chat, and the queue of messages guests suggest.
 
-use crate::host::{Change, ChatRef};
+use crate::host::{Change, ChatLine, ChatRef, Unconfirmed};
 use crate::store::{now_ms, Member, Share, ShareKind, Suggestion, SuggestionState, State};
 use crate::wire::Request;
-use crate::{code, Crew};
+use crate::{code, store, Crew};
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -53,6 +53,50 @@ pub struct SuggestionView {
     pub note: String,
     /// Written by the guest's Claude through a partner link, not by the guest.
     pub claude: bool,
+    /// Failed, but it may have arrived: check the chat before sending it again.
+    pub unsure: bool,
+}
+
+/// What a guest's message looks like in the owner's chat, without the note a link's messages end with.
+fn typed_as(who: &str, g: &Suggestion) -> String {
+    if g.link.is_empty() {
+        format!("[{who}, via Crew] {}", g.text)
+    } else {
+        format!("[Crew: from {who}'s Claude] {}", g.text)
+    }
+}
+
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether two messages, squashed, are the same one: `line` may go on (a link's note follows).
+fn starts_as(line: &str, want: &str) -> bool {
+    line == want || line.strip_prefix(want).is_some_and(|rest| rest.starts_with(" (Crew: a request from "))
+}
+
+/// Which of a chat's unconfirmed messages the transcript shows after all. Each line proves one
+/// message, and only one written after that message was typed.
+fn arrived(st: &State, share: &str, lines: &[ChatLine]) -> Vec<String> {
+    let mut unsure: Vec<&Suggestion> = st.suggestions.iter().filter(|g| g.share == share && g.unsure && g.state == SuggestionState::Failed).collect();
+    unsure.sort_by_key(|g| g.tried);
+    if unsure.is_empty() {
+        return vec![];
+    }
+    let said: Vec<(i64, String)> = lines.iter().filter(|l| l.role == "user").filter_map(|l| Some((l.at_ms()?, squash(&l.text)))).collect();
+    let mut used = vec![false; said.len()];
+    unsure
+        .into_iter()
+        .filter(|g| {
+            let want = squash(&typed_as(&Crew::name_of(st, &g.peer, "You"), g));
+            let hit = (0..said.len()).find(|&i| !used[i] && said[i].0 >= g.tried && starts_as(&said[i].1, &want));
+            if let Some(i) = hit {
+                used[i] = true;
+            }
+            hit.is_some()
+        })
+        .map(|g| g.id.clone())
+        .collect()
 }
 
 fn member<'a>(st: &'a State, share: &str, peer: &str) -> Result<(&'a Share, &'a Member)> {
@@ -115,6 +159,7 @@ impl Crew {
             chat: Some(chat),
             repo: None,
             from,
+            since: 0,
             members: peers.iter().map(|p| Member { peer: p.clone(), auto: false }).collect(),
             created: now_ms(),
         };
@@ -203,6 +248,7 @@ impl Crew {
                 state: g.state.clone(),
                 note: g.note.clone(),
                 claude: !g.link.is_empty(),
+                unsure: g.unsure,
             })
             .collect();
         v.sort_by(|a, b| (b.state == SuggestionState::Waiting).cmp(&(a.state == SuggestionState::Waiting)).then(b.at.cmp(&a.at)));
@@ -210,17 +256,27 @@ impl Crew {
         v
     }
 
-    /// Approve (optionally with your edits) or reject a waiting suggestion.
+    /// Approve (optionally with your edits) or reject a waiting suggestion. One that couldn't be
+    /// sent can be approved again, or put away.
     pub async fn decide(&self, id: &str, approve: bool, text: Option<&str>) -> Result<()> {
+        // An unconfirmed one may have arrived since: look before sending it a second time.
+        let unsure = self.lock().suggestions.iter().find(|g| g.id == id && g.unsure).map(|g| g.share.clone());
+        if let Some(share) = unsure {
+            self.settle(&share).await?;
+        }
+        if self.inner.sending.lock().unwrap_or_else(|e| e.into_inner()).contains(id) {
+            bail!("That message is being sent right now");
+        }
         let edited = text.map(str::trim).filter(|t| !t.is_empty()).map(String::from);
         self.update(|st| {
             let g = st.suggestions.iter_mut().find(|g| g.id == id).ok_or_else(|| anyhow!("That message is gone"))?;
-            if g.state != SuggestionState::Waiting {
+            if !matches!(g.state, SuggestionState::Waiting | SuggestionState::Failed) {
                 bail!("That message was already handled");
             }
             if !approve {
+                g.note = if g.unsure { "Not confirmed".into() } else { "Not sent".into() };
                 g.state = SuggestionState::Rejected;
-                g.note = "Not sent".into();
+                g.unsure = false;
             } else if let Some(t) = &edited {
                 g.text = t.chars().take(MAX_SUGGESTION).collect();
             }
@@ -234,16 +290,91 @@ impl Crew {
         }
     }
 
+    /// Reads a shared chat and marks the unconfirmed messages it shows as sent.
+    async fn settle(&self, share: &str) -> Result<()> {
+        let Some(chat) = self.lock().shares.iter().find(|s| s.id == share).and_then(|s| s.chat.clone()) else { return Ok(()) };
+        let host = self.inner.host.clone();
+        let lines = tokio::task::spawn_blocking(move || host.chat_read(&chat)).await??;
+        self.settle_with(share, &lines);
+        Ok(())
+    }
+
+    fn settle_with(&self, share: &str, lines: &[ChatLine]) {
+        if arrived(&self.lock(), share, lines).is_empty() {
+            return;
+        }
+        let _ = self.update(|st| {
+            for id in arrived(st, share, lines) {
+                let Some(g) = st.suggestions.iter_mut().find(|g| g.id == id) else { continue };
+                g.state = SuggestionState::Sent;
+                g.unsure = false;
+                g.note.clear();
+                let link = g.link.clone();
+                if let Some(l) = st.links.iter_mut().find(|l| l.id == link) {
+                    l.intro_sent = true;
+                }
+            }
+            Ok(())
+        });
+        self.inner.host.changed(Change::Suggestions);
+    }
+
+    /// Keeps looking for an unconfirmed message for a while: Claude often takes it a little later.
+    fn watch_for(&self, id: &str, share: &str) {
+        let weak = std::sync::Arc::downgrade(&self.inner);
+        let (id, share) = (id.to_string(), share.to_string());
+        tokio::spawn(async move {
+            for i in 0..50u64 {
+                tokio::time::sleep(std::time::Duration::from_secs(if i < 10 { 3 } else { 15 })).await;
+                let Some(inner) = weak.upgrade() else { return };
+                let c = Crew { inner };
+                let _ = c.settle(&share).await;
+                if !c.lock().suggestions.iter().any(|g| g.id == id && g.unsure) {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// The app continued one of its chats as a new session (new ids): shares and links on the old
+    /// one follow it, so friends keep seeing the conversation and their messages keep reaching it.
+    pub fn chat_moved(&self, old: &ChatRef, new: &ChatRef) -> Result<()> {
+        // Looked at first: nearly every chat that moves has nothing to do with Crew.
+        if !store::chat_moved(&mut self.lock().clone(), old, new) {
+            return Ok(());
+        }
+        self.update(|st| {
+            store::chat_moved(st, old, new);
+            Ok(())
+        })?;
+        self.inner.host.changed(Change::Shares);
+        Ok(())
+    }
+
     /// Sends a suggestion to its chat, labelled with who wrote it.
     async fn deliver(&self, id: &str) -> Result<()> {
+        if !self.inner.sending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
+            bail!("That message is being sent right now");
+        }
+        let r = self.deliver_now(id).await;
+        self.inner.sending.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        r
+    }
+
+    async fn deliver_now(&self, id: &str) -> Result<()> {
+        let share = self.lock().suggestions.iter().find(|g| g.id == id).map(|g| g.share.clone()).ok_or_else(|| anyhow!("That message is gone"))?;
+        let _turn = self.queue_for(&format!("chat {share}")).await;
         let (chat, text, share, intro_for) = {
             let st = self.lock();
             let g = st.suggestions.iter().find(|g| g.id == id).ok_or_else(|| anyhow!("That message is gone"))?;
+            if !matches!(g.state, SuggestionState::Waiting | SuggestionState::Failed) {
+                bail!("That message was already handled");
+            }
             let s = st.shares.iter().find(|s| s.id == g.share).ok_or_else(|| anyhow!("That chat isn't shared any more"))?;
             let chat = s.chat.clone().ok_or_else(|| anyhow!("Not a chat"))?;
             let who = Crew::name_of(&st, &g.peer, "You");
             if g.link.is_empty() {
-                (chat, format!("[{who}, via Crew] {}", g.text), s.id.clone(), None)
+                (chat, typed_as(&who, g), s.id.clone(), None)
             } else {
                 // From the guest's Claude: framed so it never reads as a person, and the first one
                 // on a link carries the full explanation for the owner's Claude.
@@ -257,9 +388,14 @@ impl Crew {
             }
         };
         let host = self.inner.host.clone();
-        let res = tokio::task::spawn_blocking(move || host.chat_send(&chat, &text)).await?;
+        let tried = now_ms();
+        let (old, c) = (chat.clone(), chat);
+        let res = tokio::task::spawn_blocking(move || host.chat_send(&c, &text)).await?;
+        let unsure = res.as_ref().is_err_and(|e| e.is::<Unconfirmed>());
         let out = self.update(|st| {
             let g = st.suggestions.iter_mut().find(|g| g.id == id).ok_or_else(|| anyhow!("That message is gone"))?;
+            g.tried = tried;
+            g.unsure = unsure;
             match &res {
                 Ok(new_ref) => {
                     g.state = SuggestionState::Sent;
@@ -269,9 +405,7 @@ impl Crew {
                             l.intro_sent = true;
                         }
                     }
-                    if let Some(s) = st.shares.iter_mut().find(|s| s.id == share) {
-                        s.chat = Some(new_ref.clone());
-                    }
+                    store::chat_moved(st, &old, new_ref);
                 }
                 Err(e) => {
                     g.state = SuggestionState::Failed;
@@ -282,6 +416,9 @@ impl Crew {
         });
         self.inner.host.changed(Change::Suggestions);
         out?;
+        if unsure {
+            self.watch_for(id, &share);
+        }
         res.map(|_| ())
     }
 
@@ -309,16 +446,23 @@ impl Crew {
     }
 
     pub(crate) async fn serve_chat_read(&self, peer: &str, share: &str, after: usize) -> Result<Value> {
-        let (chat, from, title, auto) = {
+        let (chat, from, since, title, auto) = {
             let st = self.lock();
             let (s, m) = member(&st, share, peer)?;
-            (s.chat.clone().ok_or_else(|| anyhow!("Not a chat"))?, s.from, s.title.clone(), m.auto)
+            (s.chat.clone().ok_or_else(|| anyhow!("Not a chat"))?, s.from, s.since, s.title.clone(), m.auto)
         };
         let host = self.inner.host.clone();
         let c = chat.clone();
         let (lines, prompts_off) = tokio::task::spawn_blocking(move || (host.chat_read(&c), host.chat_prompts_off(&c))).await?;
-        let lines = lines?;
-        let visible = &lines[from.min(lines.len())..];
+        let mut lines = lines?;
+        self.settle_with(share, &lines);
+        let visible = if since > 0 {
+            // A line with no time could be from before the chat was shared: not shown.
+            lines.retain(|l| l.at_ms().is_some_and(|t| t >= since));
+            &lines[..]
+        } else {
+            &lines[from.min(lines.len())..]
+        };
         let start = after.min(visible.len());
         let page = &visible[start..(start + PAGE).min(visible.len())];
         let mine: Vec<Value> = {
@@ -329,7 +473,7 @@ impl Crew {
                 .rev()
                 .take(30)
                 .rev()
-                .map(|g| json!({"id": g.id, "text": g.text, "at": g.at, "state": g.state, "note": g.note}))
+                .map(|g| json!({"id": g.id, "text": g.text, "at": g.at, "state": g.state, "note": g.note, "unsure": g.unsure}))
                 .collect()
         };
         Ok(json!({
@@ -389,6 +533,8 @@ impl Crew {
             state: SuggestionState::Waiting,
             note,
             link: link.to_string(),
+            tried: 0,
+            unsure: false,
         };
         self.update(|st| {
             st.suggestions.push(g);
@@ -410,7 +556,8 @@ impl Crew {
         if auto && !prompts_off {
             let r = self.deliver(&id).await;
             let state = if r.is_ok() { "sent" } else { "failed" };
-            return Ok(json!({"ok": true, "id": id, "state": state, "note": r.err().map(|e| e.to_string()).unwrap_or_default()}));
+            let unsure = r.as_ref().is_err_and(|e| e.is::<Unconfirmed>());
+            return Ok(json!({"ok": true, "id": id, "state": state, "unsure": unsure, "note": r.err().map(|e| e.to_string()).unwrap_or_default()}));
         }
         self.inner.host.changed(Change::Suggestions);
         Ok(json!({"ok": true, "id": id, "state": "waiting"}))
@@ -430,6 +577,6 @@ impl Crew {
 
     /// Suggest a message in a chat `peer` shares with me.
     pub async fn remote_suggest(&self, peer: &str, share: &str, text: &str) -> Result<Value> {
-        Ok(self.call(peer, &Request::Suggest { share: share.into(), text: text.into() }, &[]).await?.0)
+        Ok(self.call(peer, &Request::Suggest { share: share.into(), text: text.into(), key: code::random_hex(8) }, &[]).await?.0)
     }
 }

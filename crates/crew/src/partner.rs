@@ -13,10 +13,10 @@
 //!   pauses until a person writes to their Claude or presses Resume. Either person can pause or
 //!   end it at any time.
 
-use crate::host::{Change, ChatLine, ChatRef};
+use crate::host::{Change, ChatLine, ChatRef, Unconfirmed};
 use crate::store::{now_ms, Joined, Link, LinkState, ShareKind, State, SuggestionState};
 use crate::wire::{PartnerAction, PartnerMsg, Request, PARTNER_V};
-use crate::{code, Crew};
+use crate::{code, store, Crew};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -45,7 +45,13 @@ struct Line {
     /// A guest's Claude's message: the suggestion that carries it into the owner's chat.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     suggestion: String,
+    /// The owner's Claude's message: typed into the guest's chat, but nobody saw Claude take it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unsure: bool,
 }
+
+/// How apps from before `Unconfirmed` say it over the wire.
+const OLD_UNCONFIRMED: &str = "Typed it, but Claude hasn't taken it yet";
 
 /// Messages people wrote in a chat: user turns that didn't come through a link.
 pub fn humans(lines: &[ChatLine]) -> usize {
@@ -122,20 +128,23 @@ impl Crew {
     }
 
     fn log_load(&self, link: &str) -> Result<Vec<Line>> {
-        Ok(std::fs::read_to_string(self.log_file(link)?).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default())
+        store::read_json(&self.log_file(link)?).context("couldn't read the link's messages")
     }
 
     /// Adds a line to a link's log and returns its number.
     fn log_push(&self, link: &str, from: &str, text: &str, suggestion: &str) -> Result<u64> {
+        self.log_push_as(link, from, text, suggestion, false)
+    }
+
+    fn log_push_as(&self, link: &str, from: &str, text: &str, suggestion: &str, unsure: bool) -> Result<u64> {
         let _guard = self.inner.partner.lock().unwrap_or_else(|e| e.into_inner());
         let mut lines = self.log_load(link)?;
         let seq = lines.last().map(|l| l.seq).unwrap_or(0) + 1;
-        lines.push(Line { seq, from: from.into(), text: text.into(), at: now_ms(), suggestion: suggestion.into() });
+        lines.push(Line { seq, from: from.into(), text: text.into(), at: now_ms(), suggestion: suggestion.into(), unsure });
         if lines.len() > KEEP {
             lines.drain(..lines.len() - KEEP);
         }
-        std::fs::create_dir_all(self.partner_dir())?;
-        std::fs::write(self.log_file(link)?, serde_json::to_vec(&lines)?).context("couldn't save the link's messages")?;
+        store::write_whole(&self.log_file(link)?, &serde_json::to_vec(&lines)?).context("couldn't save the link's messages")?;
         Ok(seq)
     }
 
@@ -310,14 +319,16 @@ impl Crew {
             let st = self.lock();
             let link = st.links.iter().rev().find(|l| l.share == share && (reader == crate::store::ME || l.guest == reader)).cloned();
             let guest_name = link.as_ref().map(|l| Crew::name_of(&st, &l.guest, "You")).unwrap_or_default();
-            let states: Vec<(String, SuggestionState, String)> = st.suggestions.iter().filter(|g| !g.link.is_empty()).map(|g| (g.id.clone(), g.state.clone(), g.note.clone())).collect();
+            let states: Vec<(String, SuggestionState, String, bool)> = st.suggestions.iter().filter(|g| !g.link.is_empty()).map(|g| (g.id.clone(), g.state.clone(), g.note.clone(), g.unsure)).collect();
             (link, st.name.clone(), guest_name, cap_of(&st), states)
         };
         let Some(link) = link else {
             return Ok(json!({"ok": true, "link": null, "total": 0, "start": 0, "lines": []}));
         };
         let lines = self.log_load(&link.id)?;
-        let start = after.min(lines.len());
+        // Places count from the link's first message, also once old ones have gone.
+        let gone = lines.first().map_or(0, |l| l.seq.saturating_sub(1) as usize);
+        let start = after.saturating_sub(gone).min(lines.len());
         let reader_side = if reader == crate::store::ME { "owner" } else { "guest" };
         let page: Vec<Value> = lines[start..(start + PAGE).min(lines.len())]
             .iter()
@@ -327,14 +338,14 @@ impl Crew {
                     "guest" => format!("{guest_name}'s Claude"),
                     _ => String::new(),
                 };
-                let (state, note) = match l.from.as_str() {
+                let (state, note, unsure) = match l.from.as_str() {
                     "guest" => states
                         .iter()
-                        .find(|(id, _, _)| *id == l.suggestion)
-                        .map(|(_, s, n)| (serde_json::to_value(s).unwrap_or(json!("sent")), n.clone()))
-                        .unwrap_or((json!("sent"), String::new())),
-                    "owner" => (json!("delivered"), String::new()),
-                    _ => (json!(null), String::new()),
+                        .find(|(id, ..)| *id == l.suggestion)
+                        .map(|(_, s, n, u)| (serde_json::to_value(s).unwrap_or(json!("sent")), n.clone(), *u))
+                        .unwrap_or((json!("sent"), String::new(), false)),
+                    "owner" => (json!("delivered"), String::new(), l.unsure),
+                    _ => (json!(null), String::new(), false),
                 };
                 json!({
                     "seq": l.seq,
@@ -346,6 +357,7 @@ impl Crew {
                     "at": l.at,
                     "state": state,
                     "note": note,
+                    "unsure": unsure,
                 })
             })
             .collect();
@@ -361,8 +373,8 @@ impl Crew {
                 "guest_name": guest_name,
                 "mine": reader != crate::store::ME,
             },
-            "total": lines.len(),
-            "start": start,
+            "total": gone + lines.len(),
+            "start": gone + start,
             "lines": page,
         }))
     }
@@ -481,11 +493,20 @@ impl Crew {
             bail!(paused_text(cap));
         }
         let msg = PartnerMsg { link: link.id.clone(), from_person: me, seq: link.hops as u64 + 1, text: text.into(), ts: now_ms() };
-        let (v, _) = self.call(&link.guest, &Request::PartnerDeliver { msg }, &[]).await.map_err(|e| too_old(&e, &guest_name))?;
-        let theirs = v["humans"].as_u64().unwrap_or(0) as usize;
-        let paused = self.count_hop(&link.id, Some(mine), Some(theirs))?;
-        self.log_push(&link.id, "owner", text, "")?;
-        let mut out = format!("Sent to {guest_name}'s Claude.");
+        // One that was typed but not confirmed still belongs in the log both people read: it is
+        // probably in the other chat.
+        let (theirs, unsure) = match self.call(&link.guest, &Request::PartnerDeliver { msg }, &[]).await {
+            Ok((v, _)) => (v["humans"].as_u64().map(|n| n as usize), v["unsure"].as_bool() == Some(true)),
+            Err(e) if e.to_string().starts_with(OLD_UNCONFIRMED) => (None, true),
+            Err(e) => return Err(too_old(&e, &guest_name)),
+        };
+        let paused = self.count_hop(&link.id, Some(mine), theirs)?;
+        self.log_push_as(&link.id, "owner", text, "", unsure)?;
+        let mut out = if unsure {
+            format!("Typed it into {guest_name}'s Claude chat, but their app didn't see Claude take it yet. It has probably arrived: don't send it again unless {guest_name} says it isn't there.")
+        } else {
+            format!("Sent to {guest_name}'s Claude.")
+        };
         if paused {
             self.paused_now(&link.id, cap);
             out.push(' ');
@@ -531,6 +552,7 @@ impl Crew {
         };
         let mut out = match v["state"].as_str() {
             Some("waiting") => format!("Sent. It waits for {owner} to approve it before their Claude reads it. Don't wait for an answer: carry on, and you'll get the reply as a new message."),
+            Some("failed") if v["unsure"].as_bool() == Some(true) => format!("{owner}'s app typed it into their Claude chat but didn't see Claude take it yet. It has probably arrived: don't send it again unless {owner} says it isn't there."),
             Some("failed") => format!("{owner}'s app took it but couldn't give it to their Claude: {}", v["note"].as_str().unwrap_or("")),
             _ => format!("Delivered to {owner}'s Claude."),
         };
@@ -791,6 +813,7 @@ impl Crew {
     }
 
     pub(crate) async fn serve_partner_deliver(&self, peer: &str, msg: PartnerMsg) -> Result<Value> {
+        let _turn = self.queue_for(&format!("link {}", msg.link)).await;
         let (j, owner, me) = {
             let st = self.lock();
             let j = st.joined.iter().find(|j| j.link == msg.link && j.peer == peer).cloned().ok_or_else(|| anyhow!("That Claude isn't linked here any more"))?;
@@ -814,10 +837,15 @@ impl Crew {
         let mine = lines.map(|l| humans(&l)).unwrap_or(0);
         let framed = framed(&owner, text, &self.command(), &j.link);
         let host = self.inner.host.clone();
-        let new_ref = tokio::task::spawn_blocking(move || host.chat_send(&chat, &framed)).await??;
+        let old = chat.clone();
+        let (new_ref, unsure) = match tokio::task::spawn_blocking(move || host.chat_send(&chat, &framed)).await? {
+            Ok(c) => (c, false),
+            Err(e) if e.is::<Unconfirmed>() => (old.clone(), true),
+            Err(e) => return Err(e),
+        };
         let _ = self.update(|st| {
+            store::chat_moved(st, &old, &new_ref);
             if let Some(x) = st.joined.iter_mut().find(|x| x.link == j.link) {
-                x.chat = Some(new_ref);
                 if x.state == LinkState::Paused {
                     x.state = LinkState::Active;
                 }
@@ -825,7 +853,7 @@ impl Crew {
             Ok(())
         });
         self.inner.host.changed(Change::Partner);
-        Ok(json!({"ok": true, "humans": mine}))
+        Ok(json!({"ok": true, "humans": mine, "unsure": unsure}))
     }
 
     pub(crate) fn serve_partner_read(&self, peer: &str, share: &str, after: usize) -> Result<Value> {

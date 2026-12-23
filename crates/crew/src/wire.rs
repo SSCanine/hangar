@@ -26,7 +26,14 @@ pub enum Request {
     /// Messages of a shared chat from index `after`, plus my suggestions in it.
     ChatRead { share: String, after: usize },
     /// A message I'd like sent to a shared chat.
-    Suggest { share: String, text: String },
+    /// `key` is the sender's own name for this message, so one asked twice (the connection dropped)
+    /// is taken once. Older apps don't send it.
+    Suggest {
+        share: String,
+        text: String,
+        #[serde(default)]
+        key: String,
+    },
     /// A bundle of the shared branch. `have` is the commit I already have, so only newer work comes.
     RepoFetch { share: String, have: Option<String> },
     /// Propose my branch. The attachment is a bundle `base..branch`.
@@ -42,7 +49,13 @@ pub enum Request {
     /// The people-only room beside a shared chat, from message `after`. Older apps answer with an error.
     TalkRead { share: String, after: usize },
     /// A message in that room. With `picture` (its file name), the attachment is the picture.
-    TalkPost { share: String, text: String, picture: Option<String> },
+    TalkPost {
+        share: String,
+        text: String,
+        picture: Option<String>,
+        #[serde(default)]
+        key: String,
+    },
     /// One picture from that room (sent back as the attachment).
     TalkPicture { share: String, file: String },
     /// Remote help: may I see your screen (`view`), control it (`control`), or have more time
@@ -202,7 +215,7 @@ mod tests {
 
     #[test]
     fn requests_round_trip_as_json() {
-        let r = Request::Suggest { share: "s1".into(), text: "hi".into() };
+        let r = Request::Suggest { share: "s1".into(), text: "hi".into(), key: String::new() };
         let j = serde_json::to_string(&r).unwrap();
         assert!(j.contains("\"op\":\"suggest\""));
         let back: Request = serde_json::from_str(&j).unwrap();
