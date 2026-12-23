@@ -80,6 +80,15 @@ pub trait Host: Send + Sync + 'static {
     /// continue a finished chat as a new session with new ids. Fails with [`Unconfirmed`] when the
     /// message may have arrived all the same. Called off the async runtime.
     fn chat_send(&self, chat: &ChatRef, text: &str) -> anyhow::Result<ChatRef>;
+    /// [`Host::chat_send`] for a message that may be called off: a send can wait minutes for its
+    /// turn inside the app. Ask `still` once more right before anything is typed or started, and
+    /// send nothing (fail with any error) when it says no.
+    fn chat_send_if(&self, chat: &ChatRef, text: &str, still: &dyn Fn() -> bool) -> anyhow::Result<ChatRef> {
+        if !still() {
+            anyhow::bail!("Not sent");
+        }
+        self.chat_send(chat, text)
+    }
     /// True when the chat runs without Claude's permission prompts. Crew then holds every guest
     /// message for approval, even from guests set to auto-accept.
     fn chat_prompts_off(&self, chat: &ChatRef) -> bool;

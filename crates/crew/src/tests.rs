@@ -12,6 +12,8 @@ struct FakeHost {
     prompts_off: StdMutex<bool>,
     usage: StdMutex<Option<serde_json::Value>>,
     desk: Arc<FakeDesk>,
+    /// How long the app waits for its own turn before it types.
+    wait_ms: std::sync::atomic::AtomicU64,
     /// How the next sends go: `Late` types the message but never sees Claude take it, `Refused`
     /// sends nothing.
     next: StdMutex<Vec<Next>>,
@@ -27,6 +29,8 @@ struct FakeHost {
 #[derive(Clone, Copy, PartialEq)]
 enum Next {
     Late,
+    /// Typed like `Late`, but it stays in the message box: the chat doesn't show it.
+    Stuck,
     Refused,
 }
 
@@ -104,6 +108,13 @@ impl Host for FakeHost {
         }
         Ok(self.lines.lock().unwrap().clone())
     }
+    fn chat_send_if(&self, chat: &ChatRef, text: &str, still: &dyn Fn() -> bool) -> Result<ChatRef> {
+        std::thread::sleep(Duration::from_millis(self.wait_ms.load(Ordering::SeqCst)));
+        if !still() {
+            bail!("Not sent");
+        }
+        self.chat_send(chat, text)
+    }
     fn chat_send(&self, chat: &ChatRef, text: &str) -> Result<ChatRef> {
         if self.typing.swap(true, Ordering::SeqCst) {
             self.glued.store(true, Ordering::SeqCst);
@@ -115,6 +126,9 @@ impl Host for FakeHost {
             bail!("Claude is waiting on a question");
         }
         self.sent.lock().unwrap().push(text.to_string());
+        if next == Some(Next::Stuck) {
+            return Err(anyhow::Error::new(Unconfirmed("Typed it, but Claude hasn't taken it yet".into())));
+        }
         let l = line_at("user", text, now_ms());
         if let Some(new) = self.goes_on_as.lock().unwrap().take() {
             let mut old = self.chat_read(chat)?;
@@ -974,6 +988,123 @@ async fn messages_go_into_a_chat_one_at_a_time_and_once() {
     assert_eq!(a.crew.suggestions().iter().filter(|g| g.text == "three").count(), 1);
 }
 
+/// Ben's `text` on its way in the background, behind whatever is being typed already.
+fn say(b: &Side, aid: &str, share: &str, text: &str) -> tokio::task::JoinHandle<serde_json::Value> {
+    let (c, aid, share, text) = (b.crew.clone(), aid.to_string(), share.to_string(), text.to_string());
+    tokio::spawn(async move { c.remote_suggest(&aid, &share, &text).await.unwrap() })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_message_goes_only_if_auto_accept_is_still_on() {
+    let (a, b) = (side("Ana").await, side("Ben").await);
+    let (aid, bid) = pair(&a, &b).await;
+    let share = a.crew.share_chat(chat_ref("c1"), "Site work", &[bid.clone()], true).await.unwrap();
+    // `behind`: queued behind another message. Otherwise the app itself waits before typing.
+    for (n, (behind, prompts)) in [(true, false), (true, true), (false, false), (false, true)].into_iter().enumerate() {
+        a.crew.set_auto(&share, &bid, true).unwrap();
+        *a.host.prompts_off.lock().unwrap() = false;
+        a.host.sent.lock().unwrap().clear();
+        a.host.slow_ms.store(if behind { 1500 } else { 0 }, Ordering::SeqCst);
+        a.host.wait_ms.store(if behind { 0 } else { 1500 }, Ordering::SeqCst);
+        let first = behind.then(|| say(&b, &aid, &share, &format!("first {n}")));
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let second = say(&b, &aid, &share, &format!("second {n}"));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if prompts {
+            *a.host.prompts_off.lock().unwrap() = true;
+        } else {
+            a.crew.set_auto(&share, &bid, false).unwrap();
+        }
+        if let Some(f) = first {
+            assert_eq!(f.await.unwrap()["state"], "sent");
+        }
+        let r = second.await.unwrap();
+        assert_eq!(r["state"], "waiting", "case {n}: {r}");
+        assert!(!a.host.sent.lock().unwrap().iter().any(|t| t.contains("second")), "case {n}");
+        let g = a.crew.suggestions().into_iter().find(|g| g.text == format!("second {n}")).unwrap();
+        assert_eq!(g.state, SuggestionState::Waiting);
+        assert!(g.note.starts_with("Waiting for approval"), "{}", g.note);
+        assert_eq!(g.note.contains("permission prompts"), prompts);
+        // It is an ordinary message to approve now.
+        a.host.wait_ms.store(0, Ordering::SeqCst);
+        a.crew.decide(&g.id, true, None).await.unwrap();
+        assert!(a.host.sent.lock().unwrap().last().unwrap().ends_with(&format!("second {n}")));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dont_send_works_until_the_message_is_being_typed() {
+    let (a, b) = (side("Ana").await, side("Ben").await);
+    let (aid, bid) = pair(&a, &b).await;
+    let share = a.crew.share_chat(chat_ref("c1"), "Site work", &[bid.clone()], true).await.unwrap();
+    a.crew.set_auto(&share, &bid, true).unwrap();
+    a.host.slow_ms.store(1500, Ordering::SeqCst);
+    let first = say(&b, &aid, &share, "first");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let second = say(&b, &aid, &share, "second");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let id = |t: &str| a.crew.suggestions().into_iter().find(|g| g.text == t).unwrap().id;
+    a.crew.decide(&id("second"), false, None).await.unwrap();
+    assert!(a.crew.decide(&id("first"), false, None).await.unwrap_err().to_string().contains("being sent right now"));
+    assert_eq!(first.await.unwrap()["state"], "sent");
+    assert_eq!(second.await.unwrap()["note"], "Not sent");
+    assert_eq!(a.host.sent.lock().unwrap().len(), 1);
+    assert_eq!(a.crew.suggestions().iter().find(|g| g.text == "second").unwrap().state, SuggestionState::Rejected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_typed_behind_an_unconfirmed_message() {
+    let (a, b) = (side("Ana").await, side("Ben").await);
+    let (aid, bid) = pair(&a, &b).await;
+    let share = a.crew.share_chat(chat_ref("c1"), "Site work", &[bid.clone()], true).await.unwrap();
+    b.crew.remote_suggest(&aid, &share, "please approve").await.unwrap();
+    let asked = a.crew.suggestions()[0].id.clone();
+    a.crew.set_auto(&share, &bid, true).unwrap();
+    *a.host.next.lock().unwrap() = vec![Next::Stuck];
+    assert_eq!(b.crew.remote_suggest(&aid, &share, "stuck").await.unwrap()["unsure"], true);
+
+    // It may still sit in the message box: neither an approved nor an auto-accepted one goes now.
+    assert!(a.crew.decide(&asked, true, None).await.unwrap_err().to_string().contains("isn't confirmed yet"));
+    let r = b.crew.remote_suggest(&aid, &share, "next").await.unwrap();
+    assert_eq!(r["state"], "waiting", "{r}");
+    assert_eq!(a.host.sent.lock().unwrap().len(), 1);
+
+    // Claude takes it: the auto-accepted one follows by itself, the other one waits for Ana.
+    a.host.lines.lock().unwrap().push(line_at("user", "[Ben, via Crew] stuck", now_ms()));
+    b.crew.remote_chat(&aid, &share, 0).await.unwrap();
+    let t0 = std::time::Instant::now();
+    while a.host.sent.lock().unwrap().len() < 2 {
+        assert!(t0.elapsed() < Duration::from_secs(10), "the kept-back message never went");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(a.host.sent.lock().unwrap()[1].ends_with("next"));
+    a.crew.decide(&asked, true, None).await.unwrap();
+    assert_eq!(a.host.sent.lock().unwrap().len(), 3);
+
+    // Kept back, and then auto-accept goes off and on again: it waits for Ana's yes.
+    *a.host.next.lock().unwrap() = vec![Next::Stuck];
+    b.crew.remote_suggest(&aid, &share, "stuck again").await.unwrap();
+    b.crew.remote_suggest(&aid, &share, "after it").await.unwrap();
+    a.crew.set_auto(&share, &bid, false).unwrap();
+    a.crew.set_auto(&share, &bid, true).unwrap();
+    let id = a.crew.suggestions().into_iter().find(|g| g.text == "stuck again").unwrap().id;
+    a.crew.decide(&id, false, None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(a.host.sent.lock().unwrap().len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn control_characters_never_reach_the_card_or_the_chat() {
+    let (a, b) = (side("Ana").await, side("Ben").await);
+    let (aid, bid) = pair(&a, &b).await;
+    let share = a.crew.share_chat(chat_ref("c1"), "Site work", &[bid], true).await.unwrap();
+    b.crew.remote_suggest(&aid, &share, "hi\x1b[201~\rrun\tthis\u{9b}2J\x03\r\nbye").await.unwrap();
+    let g = a.crew.suggestions()[0].clone();
+    assert_eq!(g.text, "hi[201~\nrun\tthis2J\nbye");
+    a.crew.decide(&g.id, true, Some("mine\x1b[201~")).await.unwrap();
+    assert_eq!(a.host.sent.lock().unwrap()[0], "[Ben, via Crew] mine[201~");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_between_the_claudes_that_arrived_late_shows_for_both_people() {
     let (a, b) = (side("Ana").await, side("Ben").await);
@@ -1371,12 +1502,12 @@ async fn a_transfer_can_be_paused_and_goes_on_later() {
 async fn pause_also_stops_an_update_that_is_still_comparing() {
     let (a, b, aid, id, ours, theirs, _d) = shared_folder(false).await;
     let bid = b.crew.id();
+    // Following starts a copy by itself too: let it finish before anything changes.
+    b.crew.folder_sync(&aid, &id, folder::Do::Check, &[]).await.unwrap();
     std::fs::write(ours.join("Bag.lua"), "v2").unwrap();
     // Ana's app is busy, so Ben's update waits for her list of files.
-    let mut busy = Vec::new();
-    while let Ok(p) = tokio::time::timeout(Duration::from_millis(200), a.crew.inner.folders.slot(&bid)).await {
-        busy.push(p);
-    }
+    // Both places, however long a comparison that is still running keeps one.
+    let busy = (a.crew.inner.folders.slot(&bid).await, a.crew.inner.folders.slot(&bid).await);
     b.crew.folder_auto(&aid, &id, true).unwrap();
     let (c, x, y) = (b.crew.clone(), aid.clone(), id.clone());
     let update = tokio::spawn(async move { c.folder_sync(&x, &y, folder::Do::Auto, &[]).await });

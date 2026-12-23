@@ -13,6 +13,17 @@ const MAX_SUGGESTION: usize = 20_000;
 /// Messages sent per chat read; the guest asks again for the rest.
 const PAGE: usize = 200;
 
+const APPROVAL: &str = "Waiting for approval";
+const PAUSED: &str = "Waiting for approval: this chat runs without Claude's permission prompts, so auto-accept is paused";
+const HELD: &str = "An earlier message to this chat isn't confirmed yet, so this one waits. Check the chat's Terminal, then dismiss that message or send it again.";
+const HANDLED: &str = "That message was already handled";
+
+/// `text` without control characters, except line breaks and tabs. Typed into a terminal, an escape
+/// sequence could end the paste early and turn the rest of a message into keystrokes.
+pub fn plain_text(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct MemberView {
     pub peer: String,
@@ -59,11 +70,11 @@ pub struct SuggestionView {
 
 /// What a guest's message looks like in the owner's chat, without the note a link's messages end with.
 fn typed_as(who: &str, g: &Suggestion) -> String {
-    if g.link.is_empty() {
+    plain_text(&if g.link.is_empty() {
         format!("[{who}, via Crew] {}", g.text)
     } else {
         format!("[Crew: from {who}'s Claude] {}", g.text)
-    }
+    })
 }
 
 fn squash(s: &str) -> String {
@@ -97,6 +108,11 @@ fn arrived(st: &State, share: &str, lines: &[ChatLine]) -> Vec<String> {
         })
         .map(|g| g.id.clone())
         .collect()
+}
+
+/// Whether another message than `but` is unconfirmed in this chat.
+fn unsure_in(st: &State, share: &str, but: &str) -> bool {
+    st.suggestions.iter().any(|g| g.share == share && g.id != but && g.unsure && g.state == SuggestionState::Failed)
 }
 
 fn member<'a>(st: &'a State, share: &str, peer: &str) -> Result<(&'a Share, &'a Member)> {
@@ -215,6 +231,12 @@ impl Crew {
             m.auto = auto;
             Ok(())
         })?;
+        if !auto {
+            // Kept-back messages of theirs wait for a yes now, even if auto-accept comes back on.
+            let st = self.lock();
+            let theirs = |id: &String| st.suggestions.iter().any(|g| &g.id == id && g.share == share && g.peer == peer);
+            self.inner.held.lock().unwrap_or_else(|e| e.into_inner()).retain(|id| !theirs(id));
+        }
         self.inner.host.changed(Change::Shares);
         Ok(())
     }
@@ -243,7 +265,7 @@ impl Crew {
                 share_title: st.shares.iter().find(|s| s.id == g.share).map(|s| s.title.clone()).unwrap_or_default(),
                 peer: g.peer.clone(),
                 peer_name: if g.link.is_empty() { Crew::name_of(&st, &g.peer, "You") } else { format!("{}'s Claude", Crew::name_of(&st, &g.peer, "Someone")) },
-                text: g.text.clone(),
+                text: plain_text(&g.text),
                 at: g.at,
                 state: g.state.clone(),
                 note: g.note.clone(),
@@ -264,14 +286,18 @@ impl Crew {
         if let Some(share) = unsure {
             self.settle(&share).await?;
         }
-        if self.inner.sending.lock().unwrap_or_else(|e| e.into_inner()).contains(id) {
-            bail!("That message is being sent right now");
+        if approve && self.inner.queued.lock().unwrap_or_else(|e| e.into_inner()).contains(id) {
+            bail!("That message is already on its way");
         }
-        let edited = text.map(str::trim).filter(|t| !t.is_empty()).map(String::from);
+        let edited = text.map(|t| plain_text(t).trim().to_string()).filter(|t| !t.is_empty());
         self.update(|st| {
+            // Checked with the state locked: a message is marked as being typed under the same lock.
+            if self.inner.sending.lock().unwrap_or_else(|e| e.into_inner()).contains(id) {
+                bail!("That message is being sent right now");
+            }
             let g = st.suggestions.iter_mut().find(|g| g.id == id).ok_or_else(|| anyhow!("That message is gone"))?;
             if !matches!(g.state, SuggestionState::Waiting | SuggestionState::Failed) {
-                bail!("That message was already handled");
+                bail!(HANDLED);
             }
             if !approve {
                 g.note = if g.unsure { "Not confirmed".into() } else { "Not sent".into() };
@@ -283,8 +309,10 @@ impl Crew {
             Ok(())
         })?;
         if approve {
-            self.deliver(id).await
+            self.deliver(id, false).await
         } else {
+            let share = self.lock().suggestions.iter().find(|g| g.id == id).map(|g| g.share.clone()).unwrap_or_default();
+            self.release(&share);
             self.inner.host.changed(Change::Suggestions);
             Ok(())
         }
@@ -317,6 +345,33 @@ impl Crew {
             Ok(())
         });
         self.inner.host.changed(Change::Suggestions);
+        self.release(share);
+    }
+
+    /// Sends the auto-accepted messages that were kept back in `share`, once nothing there is
+    /// unconfirmed any more. Every check is made again when each one's turn comes.
+    fn release(&self, share: &str) {
+        let ids: Vec<String> = {
+            let st = self.lock();
+            if unsure_in(&st, share, "") {
+                return;
+            }
+            let here = |id: &String| st.suggestions.iter().any(|g| &g.id == id && g.share == share);
+            let mut held = self.inner.held.lock().unwrap_or_else(|e| e.into_inner());
+            let (go, stay) = std::mem::take(&mut *held).into_iter().partition(here);
+            *held = stay;
+            go
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let c = Crew { inner: self.inner.clone() };
+        let go: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(async move {
+            for id in ids {
+                let _ = c.deliver(&id, true).await;
+            }
+        });
+        tokio::spawn(go);
     }
 
     /// Keeps looking for an unconfirmed message for a while: Claude often takes it a little later.
@@ -351,24 +406,90 @@ impl Crew {
         Ok(())
     }
 
-    /// Sends a suggestion to its chat, labelled with who wrote it.
-    async fn deliver(&self, id: &str) -> Result<()> {
-        if !self.inner.sending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
-            bail!("That message is being sent right now");
+    /// Sends a suggestion to its chat, labelled with who wrote it. `auto`: nobody approved it, so it
+    /// goes only while auto-accept is still on when its turn comes; otherwise it stays Waiting
+    /// (which is not an error).
+    async fn deliver(&self, id: &str, auto: bool) -> Result<()> {
+        if !self.inner.queued.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
+            bail!("That message is already on its way");
         }
-        let r = self.deliver_now(id).await;
+        let r = self.deliver_now(id, auto).await;
         self.inner.sending.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.inner.queued.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         r
     }
 
-    async fn deliver_now(&self, id: &str) -> Result<()> {
+    /// The last look before a message is typed (it may have waited minutes for its turn): says why
+    /// not, or marks it as being typed, after which "Don't send" is too late.
+    fn may_type(&self, id: &str, auto: bool) -> std::result::Result<(), String> {
+        if auto {
+            let chat = {
+                let st = self.lock();
+                st.suggestions.iter().find(|g| g.id == id).and_then(|g| st.shares.iter().find(|s| s.id == g.share)).and_then(|s| s.chat.clone())
+            };
+            if chat.is_some_and(|c| self.inner.host.chat_prompts_off(&c)) {
+                return Err(PAUSED.into());
+            }
+        }
+        let st = self.lock();
+        let g = st.suggestions.iter().find(|g| g.id == id).ok_or("That message is gone")?;
+        if !matches!(g.state, SuggestionState::Waiting | SuggestionState::Failed) {
+            return Err(HANDLED.into());
+        }
+        if auto {
+            match member(&st, &g.share, &g.peer) {
+                Ok((_, m)) if m.auto => {}
+                Ok(_) => return Err(APPROVAL.into()),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        self.inner.sending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string());
+        Ok(())
+    }
+
+    /// Leaves a message unsent, with the reason on it.
+    fn stays(&self, id: &str, auto: bool, why: &str) -> Result<()> {
+        let _ = self.update(|st| {
+            if let Some(g) = st.suggestions.iter_mut().find(|g| g.id == id && g.state == SuggestionState::Waiting) {
+                g.note = why.to_string();
+            }
+            Ok(())
+        });
+        self.inner.host.changed(Change::Suggestions);
+        if auto {
+            Ok(())
+        } else {
+            Err(anyhow!(why.to_string()))
+        }
+    }
+
+    async fn deliver_now(&self, id: &str, auto: bool) -> Result<()> {
         let share = self.lock().suggestions.iter().find(|g| g.id == id).map(|g| g.share.clone()).ok_or_else(|| anyhow!("That message is gone"))?;
         let _turn = self.queue_for(&format!("chat {share}")).await;
+        // An unconfirmed message may still sit in the chat's message box: typing behind it would
+        // submit two people's texts as one.
+        if unsure_in(&self.lock(), &share, id) {
+            let _ = self.settle(&share).await;
+            let held = {
+                let st = self.lock();
+                let held = unsure_in(&st, &share, id);
+                if held && auto {
+                    let mut h = self.inner.held.lock().unwrap_or_else(|e| e.into_inner());
+                    if !h.iter().any(|x| x == id) {
+                        h.push(id.to_string());
+                    }
+                }
+                held
+            };
+            if held {
+                return self.stays(id, auto, HELD);
+            }
+        }
         let (chat, text, share, intro_for) = {
             let st = self.lock();
             let g = st.suggestions.iter().find(|g| g.id == id).ok_or_else(|| anyhow!("That message is gone"))?;
             if !matches!(g.state, SuggestionState::Waiting | SuggestionState::Failed) {
-                bail!("That message was already handled");
+                bail!(HANDLED);
             }
             let s = st.shares.iter().find(|s| s.id == g.share).ok_or_else(|| anyhow!("That chat isn't shared any more"))?;
             let chat = s.chat.clone().ok_or_else(|| anyhow!("Not a chat"))?;
@@ -390,7 +511,20 @@ impl Crew {
         let host = self.inner.host.clone();
         let tried = now_ms();
         let (old, c) = (chat.clone(), chat);
-        let res = tokio::task::spawn_blocking(move || host.chat_send(&c, &text)).await?;
+        let (me, mid) = (Crew { inner: self.inner.clone() }, id.to_string());
+        let (res, stop) = tokio::task::spawn_blocking(move || {
+            let stop = std::cell::RefCell::new(None);
+            let still = || {
+                *stop.borrow_mut() = me.may_type(&mid, auto).err();
+                stop.borrow().is_none()
+            };
+            let res = host.chat_send_if(&c, &text, &still);
+            (res, stop.into_inner())
+        })
+        .await?;
+        if let Some(why) = stop.filter(|_| res.is_err()) {
+            return self.stays(id, auto, &why);
+        }
         let unsure = res.as_ref().is_err_and(|e| e.is::<Unconfirmed>());
         let out = self.update(|st| {
             let g = st.suggestions.iter_mut().find(|g| g.id == id).ok_or_else(|| anyhow!("That message is gone"))?;
@@ -418,6 +552,8 @@ impl Crew {
         out?;
         if unsure {
             self.watch_for(id, &share);
+        } else {
+            self.release(&share);
         }
         res.map(|_| ())
     }
@@ -495,6 +631,7 @@ impl Crew {
     /// a partner link. Both take the same way in: approval, auto-accept and the permission-prompt
     /// rule are the same for either.
     pub(crate) async fn suggest_from(&self, peer: &str, share: &str, text: &str, link: &str) -> Result<Value> {
+        let text = plain_text(text);
         let text = text.trim();
         if text.is_empty() {
             bail!("Nothing to send");
@@ -518,11 +655,11 @@ impl Crew {
         };
         let id = code::random_hex(8);
         let note = if auto && prompts_off {
-            "Waiting for approval: this chat runs without Claude's permission prompts, so auto-accept is paused".to_string()
+            PAUSED.to_string()
         } else if auto {
             String::new()
         } else {
-            "Waiting for approval".to_string()
+            APPROVAL.to_string()
         };
         let g = Suggestion {
             id: id.clone(),
@@ -554,10 +691,17 @@ impl Crew {
             Ok(())
         })?;
         if auto && !prompts_off {
-            let r = self.deliver(&id).await;
-            let state = if r.is_ok() { "sent" } else { "failed" };
-            let unsure = r.as_ref().is_err_and(|e| e.is::<Unconfirmed>());
-            return Ok(json!({"ok": true, "id": id, "state": state, "unsure": unsure, "note": r.err().map(|e| e.to_string()).unwrap_or_default()}));
+            let r = self.deliver(&id, true).await;
+            // What became of it: its turn may have come after the owner changed their mind.
+            let now = self.lock().suggestions.iter().find(|g| g.id == id).map(|g| (g.state.clone(), g.unsure, g.note.clone()));
+            let (state, unsure, note) = match now {
+                Some((SuggestionState::Sent, ..)) => ("sent", false, String::new()),
+                Some((SuggestionState::Waiting, _, note)) => ("waiting", false, note),
+                Some((SuggestionState::Failed, unsure, note)) => ("failed", unsure, r.err().map_or(note, |e| e.to_string())),
+                Some((SuggestionState::Rejected, _, note)) => ("failed", false, note),
+                None => ("failed", false, "That isn't shared with you any more".to_string()),
+            };
+            return Ok(json!({"ok": true, "id": id, "state": state, "unsure": unsure, "note": note}));
         }
         self.inner.host.changed(Change::Suggestions);
         Ok(json!({"ok": true, "id": id, "state": "waiting"}))

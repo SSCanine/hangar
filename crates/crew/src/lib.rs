@@ -34,7 +34,7 @@ mod repo;
 mod talk;
 mod usage;
 
-pub use chat::{ShareView, SuggestionView};
+pub use chat::{plain_text, ShareView, SuggestionView};
 pub use host::{Change, ChatLine, ChatRef, Host, Unconfirmed};
 pub use repo::ProposalView;
 pub use usage::{clean_usage, FriendUsage};
@@ -147,9 +147,15 @@ struct Inner {
     assist: assist::Hub,
     /// One partner link log write at a time.
     partner: Mutex<()>,
-    /// Guest messages being typed into a chat right now, so two clicks never send one twice.
+    /// Guest messages on their way (waiting for their turn or being typed), so two clicks never
+    /// send one twice.
+    queued: Mutex<HashSet<String>>,
+    /// The ones being typed into a chat right now: too late to call them off.
     sending: Mutex<HashSet<String>>,
-    /// One send at a time per chat (see [`Crew::turn`]).
+    /// Auto-accepted messages kept back behind an unconfirmed one, in order. They go when it is
+    /// found in the chat.
+    held: Mutex<Vec<String>>,
+    /// One send at a time per chat (see [`Crew::queue_for`]).
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Requests that must take effect once, with their answers, newest last (see [`Crew::once`]).
     done: Mutex<VecDeque<(String, Arc<tokio::sync::Mutex<Option<Value>>>)>>,
@@ -236,7 +242,9 @@ impl Crew {
                 talk: Mutex::new(()),
                 assist: assist::Hub::new(host_desk),
                 partner: Mutex::new(()),
+                queued: Mutex::new(HashSet::new()),
                 sending: Mutex::new(HashSet::new()),
+                held: Mutex::new(Vec::new()),
                 turns: Mutex::new(HashMap::new()),
                 done: Mutex::new(VecDeque::new()),
                 folders: folder::Hub::load(dir),
