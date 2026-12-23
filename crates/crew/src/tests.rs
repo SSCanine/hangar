@@ -1087,10 +1087,46 @@ async fn nothing_is_typed_behind_an_unconfirmed_message() {
     b.crew.remote_suggest(&aid, &share, "after it").await.unwrap();
     a.crew.set_auto(&share, &bid, false).unwrap();
     a.crew.set_auto(&share, &bid, true).unwrap();
-    let id = a.crew.suggestions().into_iter().find(|g| g.text == "stuck again").unwrap().id;
-    a.crew.decide(&id, false, None).await.unwrap();
+    a.host.lines.lock().unwrap().push(line_at("user", "[Ben, via Crew] stuck again", now_ms()));
+    b.crew.remote_chat(&aid, &share, 0).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(a.host.sent.lock().unwrap().len(), 4);
+
+    // Putting the stuck one away doesn't empty the message box: nothing follows by itself.
+    *a.host.next.lock().unwrap() = vec![Next::Stuck];
+    b.crew.remote_suggest(&aid, &share, "stuck for good").await.unwrap();
+    b.crew.remote_suggest(&aid, &share, "last").await.unwrap();
+    let find = |t: &str| a.crew.suggestions().into_iter().find(|g| g.text == t).unwrap();
+    a.crew.decide(&find("stuck for good").id, false, None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(a.host.sent.lock().unwrap().len(), 5);
+    assert_eq!((find("last").state, find("last").note.as_str()), (SuggestionState::Waiting, "Waiting for approval"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_retry_keeps_an_unconfirmed_message_unconfirmed() {
+    let (a, b) = (side("Ana").await, side("Ben").await);
+    let (aid, bid) = pair(&a, &b).await;
+    let share = a.crew.share_chat(chat_ref("c1"), "Site work", &[bid.clone()], true).await.unwrap();
+    a.crew.set_auto(&share, &bid, true).unwrap();
+    *a.host.next.lock().unwrap() = vec![Next::Refused, Next::Refused, Next::Stuck];
+    b.crew.remote_suggest(&aid, &share, "stuck").await.unwrap();
+    let typed = now_ms();
+    b.crew.remote_suggest(&aid, &share, "behind").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let find = |t: &str| a.crew.suggestions().into_iter().find(|g| g.text == t).unwrap();
+    let id = find("stuck").id;
+    // Sending it again is refused (a question is open), also with an edited text.
+    for text in [None, Some("other words")] {
+        assert!(a.crew.decide(&id, true, text).await.is_err());
+        assert!(find("stuck").unsure, "it may still have arrived the first time");
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(a.host.sent.lock().unwrap().len(), 1, "nothing goes behind it");
+    // It had: found by when it was first typed, and not sent a second time.
+    a.host.lines.lock().unwrap().push(line_at("user", "[Ben, via Crew] stuck", typed));
+    assert!(a.crew.decide(&id, true, None).await.unwrap_err().to_string().contains("already handled"));
+    assert_eq!(a.host.sent.lock().unwrap().iter().filter(|t| t.ends_with("stuck")).count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

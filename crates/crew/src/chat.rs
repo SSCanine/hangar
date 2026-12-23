@@ -283,13 +283,14 @@ impl Crew {
     pub async fn decide(&self, id: &str, approve: bool, text: Option<&str>) -> Result<()> {
         // An unconfirmed one may have arrived since: look before sending it a second time.
         let unsure = self.lock().suggestions.iter().find(|g| g.id == id && g.unsure).map(|g| g.share.clone());
-        if let Some(share) = unsure {
-            self.settle(&share).await?;
+        if let Some(share) = &unsure {
+            self.settle(share).await?;
         }
         if approve && self.inner.queued.lock().unwrap_or_else(|e| e.into_inner()).contains(id) {
             bail!("That message is already on its way");
         }
         let edited = text.map(|t| plain_text(t).trim().to_string()).filter(|t| !t.is_empty());
+        let mut sent_before = None;
         self.update(|st| {
             // Checked with the state locked: a message is marked as being typed under the same lock.
             if self.inner.sending.lock().unwrap_or_else(|e| e.into_inner()).contains(id) {
@@ -304,15 +305,29 @@ impl Crew {
                 g.state = SuggestionState::Rejected;
                 g.unsure = false;
             } else if let Some(t) = &edited {
+                sent_before = g.unsure.then(|| g.text.clone());
                 g.text = t.chars().take(MAX_SUGGESTION).collect();
             }
             Ok(())
         })?;
         if approve {
-            self.deliver(id, false).await
+            let r = self.deliver(id, false).await;
+            if let (Some(t), Err(e)) = (sent_before, &r) {
+                if !e.is::<Unconfirmed>() {
+                    // The edited version never went: keep looking for the one that may have.
+                    let _ = self.update(|st| {
+                        if let Some(g) = st.suggestions.iter_mut().find(|g| g.id == id && g.unsure) {
+                            g.text = t;
+                        }
+                        Ok(())
+                    });
+                }
+            }
+            r
         } else {
-            let share = self.lock().suggestions.iter().find(|g| g.id == id).map(|g| g.share.clone()).unwrap_or_default();
-            self.release(&share);
+            if unsure.is_some() {
+                self.unhold(id);
+            }
             self.inner.host.changed(Change::Suggestions);
             Ok(())
         }
@@ -372,6 +387,22 @@ impl Crew {
             }
         });
         tokio::spawn(go);
+    }
+
+    /// An unconfirmed message was put away. Its text may still sit in the chat's message box, so
+    /// what was kept back behind it doesn't go by itself any more: each one waits for a yes.
+    fn unhold(&self, id: &str) {
+        let _ = self.update(|st| {
+            let share = st.suggestions.iter().find(|g| g.id == id).map(|g| g.share.clone()).unwrap_or_default();
+            let mut held = self.inner.held.lock().unwrap_or_else(|e| e.into_inner());
+            for g in st.suggestions.iter_mut().filter(|g| g.share == share && g.state == SuggestionState::Waiting) {
+                if held.contains(&g.id) {
+                    g.note = APPROVAL.into();
+                    held.retain(|h| h != &g.id);
+                }
+            }
+            Ok(())
+        });
     }
 
     /// Keeps looking for an unconfirmed message for a while: Claude often takes it a little later.
@@ -528,8 +559,13 @@ impl Crew {
         let unsure = res.as_ref().is_err_and(|e| e.is::<Unconfirmed>());
         let out = self.update(|st| {
             let g = st.suggestions.iter_mut().find(|g| g.id == id).ok_or_else(|| anyhow!("That message is gone"))?;
-            g.tried = tried;
-            g.unsure = unsure;
+            // An earlier try that may have arrived still may, however this one went: keep looking
+            // for it from when it was typed.
+            if !g.unsure {
+                g.tried = tried;
+            }
+            g.unsure = unsure || (g.unsure && res.is_err());
+            let still_unsure = g.unsure;
             match &res {
                 Ok(new_ref) => {
                     g.state = SuggestionState::Sent;
@@ -546,11 +582,10 @@ impl Crew {
                     g.note = e.to_string().chars().take(300).collect();
                 }
             }
-            Ok(())
+            Ok(still_unsure)
         });
         self.inner.host.changed(Change::Suggestions);
-        out?;
-        if unsure {
+        if out? {
             self.watch_for(id, &share);
         } else {
             self.release(&share);
