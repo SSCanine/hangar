@@ -180,6 +180,7 @@ impl Crew {
             chat: None,
             repo: Some(RepoShare { path: top, branch, rule }),
             from: 0,
+            since: 0,
             members: peers.iter().map(|p| Member { peer: p.clone(), auto: false }).collect(),
             created: now_ms(),
         };
@@ -631,6 +632,7 @@ mod tests {
             chat: None,
             repo: Some(RepoShare { path: ".".into(), branch: "main".into(), rule }),
             from: 0,
+            since: 0,
             members: members.iter().map(|m| Member { peer: m.to_string(), auto: false }).collect(),
             created: 0,
         }

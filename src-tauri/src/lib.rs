@@ -9,6 +9,7 @@ mod chat_thumbs;
 mod chats;
 mod closeout;
 mod crew_app;
+mod fsx;
 mod pty;
 mod assistant;
 mod sessions;

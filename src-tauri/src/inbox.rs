@@ -89,7 +89,7 @@ pub fn inbox_clear(app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn notify_settings_set(app: tauri::AppHandle, settings: Value) -> Result<(), String> {
     let p = data_dir(&app)?.join("notify.json");
-    std::fs::write(&p, serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    crate::fsx::write_atomic(&p, &serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

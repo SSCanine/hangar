@@ -26,6 +26,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, errText, inTauri } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { mdComponents } from "../lib/markdown";
+import { catchUp, nothing, type Read } from "../lib/crewLines";
 import { useStore } from "../lib/store";
 import { firstHandover, useDraft } from "../lib/drafts";
 import type { ChatSession } from "../lib/types";
@@ -360,7 +361,7 @@ function SuggestionCard({ g, reload }: { g: CrewSuggestion; reload: () => void }
     <div className={clsx(card, "p-4")}>
       <div className="flex items-center gap-2 text-[12.5px] text-dim">
         {g.claude ? <BotIcon size={13} className="text-gold" /> : <MessageSquare size={13} />} <span className="text-moon font-medium">{g.peer_name}</span>{" "}
-        {g.claude ? "wants to message your Claude in" : "wants to send in"} <span className="text-moon">{g.share_title}</span>
+        {g.state === "failed" ? "wrote a message that didn't get through in" : g.claude ? "wants to message your Claude in" : "wants to send in"} <span className="text-moon">{g.share_title}</span>
         <span className="flex-1" />
         <span className="text-faint">{ago(g.at)}</span>
       </div>
@@ -374,6 +375,7 @@ function SuggestionCard({ g, reload }: { g: CrewSuggestion; reload: () => void }
       ) : (
         <p className="mt-2 text-[13.5px] whitespace-pre-wrap selectable">{g.text}</p>
       )}
+      {g.unsure && <p className="mt-1.5 text-[12px] text-gold">It may have arrived all the same: check the chat before sending it again.</p>}
       {g.note && g.note !== "Waiting for approval" && <p className="mt-1.5 text-[12px] text-warn">{g.note}</p>}
       <div className="flex gap-1.5 mt-3">
         <button
@@ -381,7 +383,7 @@ function SuggestionCard({ g, reload }: { g: CrewSuggestion; reload: () => void }
           disabled={!!busy || !text.trim()}
           onClick={() => void run("ok", () => crew.decide(g.id, true, editing ? text : undefined), "Sent to Claude").then(reload)}
         >
-          <Send size={13} /> {editing ? "Send my version" : "Send to Claude"}
+          <Send size={13} /> {editing ? "Send my version" : g.state === "failed" ? "Send again" : "Send to Claude"}
         </button>
         {!editing && (
           <button className={ghost} onClick={() => setEditing(true)}>
@@ -389,7 +391,7 @@ function SuggestionCard({ g, reload }: { g: CrewSuggestion; reload: () => void }
           </button>
         )}
         <button className={ghost} disabled={!!busy} onClick={() => void run("no", () => crew.decide(g.id, false), "Not sent").then(reload)}>
-          Don't send
+          {g.state === "failed" ? "Dismiss" : "Don't send"}
         </button>
       </div>
     </div>
@@ -700,6 +702,20 @@ function ProposeForm({ path, exclude, onPropose, onDone }: { path: string; exclu
 
 /* ---------------- shared with you ---------------- */
 
+const PUT_AWAY = "crew.putAway";
+/** Notes under a friend's chat ("didn't send this") you dismissed, newest last. Adds `id` when given. */
+function putAway(id?: string): string[] {
+  let ids: string[] = [];
+  try {
+    const v = JSON.parse(localStorage.getItem(PUT_AWAY) || "[]");
+    if (Array.isArray(v)) ids = v;
+    if (typeof id === "string") localStorage.setItem(PUT_AWAY, JSON.stringify((ids = [...ids, id].slice(-300))));
+  } catch {
+    // Not remembered this time: the note shows again.
+  }
+  return ids;
+}
+
 /** A friend's shared chat, read live, with a box to message (or suggest a message to) their Claude.
  * Shown in a window here and in a pane beside your own chats (Chats > split view). */
 export function CrewChatBody({ peer, share, owner, inject }: { peer: string; share: Pick<RemoteShare, "id">; owner: string; inject?: { text: string; n: number } }) {
@@ -711,7 +727,9 @@ export function CrewChatBody({ peer, share, owner, inject }: { peer: string; sha
   const [text, setText] = useDraft(`crew-chat:${peer}/${share.id}`);
   const [sending, setSending] = useState(false);
   const end = useRef<HTMLDivElement>(null);
-  const count = useRef(0);
+  const read = useRef<Read<RemoteChat["lines"][number]>>(nothing);
+  const reading = useRef(false);
+  const [hidden, setHidden] = useState(() => putAway());
   // A message handed over from the room ("Give to Claude") lands in the box, still editable.
   useEffect(() => {
     if (inject && firstHandover(inject.n)) setText((t) => (t.trim() ? `${t}\n\n${inject.text}` : inject.text));
@@ -719,22 +737,20 @@ export function CrewChatBody({ peer, share, owner, inject }: { peer: string; sha
   }, [inject]);
 
   const tick = useCallback(async () => {
+    if (reading.current) return;
+    reading.current = true;
     try {
-      const c = await crew.remoteChat(peer, share.id, count.current);
-      if (!c) return;
+      // The last line is read again each time: Claude's reply grows while it works.
+      const { read: now, page } = await catchUp(read.current, 1, (after) => crew.remoteChat(peer, share.id, after), () => true);
+      if (!page) return;
       setErr("");
-      setChat(c);
-      if (c.total < count.current) {
-        count.current = 0;
-        setLines([]);
-        return;
-      }
-      if (c.lines.length) {
-        count.current = c.start + c.lines.length;
-        setLines((old) => [...old.slice(0, c.start), ...c.lines]);
-      }
+      setChat(page);
+      read.current = now;
+      setLines(now.lines);
     } catch (e) {
       setErr(errText(e));
+    } finally {
+      reading.current = false;
     }
   }, [peer, share.id]);
 
@@ -752,7 +768,8 @@ export function CrewChatBody({ peer, share, owner, inject }: { peer: string; sha
     try {
       const r = await crew.remoteSuggest(peer, share.id, text);
       setText("");
-      toast(r?.state === "sent" ? "Sent to Claude" : `Sent to ${owner} for approval`);
+      if (r?.state === "failed") toast(r.unsure ? "Typed into the chat, not confirmed yet" : `It reached ${owner}, but not their Claude: ${r.note ?? ""}`, r.unsure ? undefined : "bad");
+      else toast(r?.state === "sent" ? "Sent to Claude" : `Sent to ${owner} for approval`);
       void tick();
     } catch (e) {
       toast(errText(e), "bad");
@@ -761,7 +778,7 @@ export function CrewChatBody({ peer, share, owner, inject }: { peer: string; sha
     }
   }
 
-  const waiting = chat?.mine.filter((m) => m.state !== "sent") ?? [];
+  const waiting = chat?.mine.filter((m) => m.state !== "sent" && !hidden.includes(m.id)) ?? [];
   return (
     <>
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3 min-h-0">
@@ -778,8 +795,15 @@ export function CrewChatBody({ peer, share, owner, inject }: { peer: string; sha
           {waiting.map((m) => (
             <div key={m.id} className="ml-10 rounded-xl px-3.5 py-2.5 text-[13.5px] border border-dashed border-line text-dim">
               <div className="whitespace-pre-wrap">{m.text}</div>
-              <div className={clsx("text-[11.5px] mt-1", m.state === "waiting" ? "text-gold" : "text-bad")}>
-                {m.state === "waiting" ? `Waiting for ${owner} to approve` : m.state === "rejected" ? `${owner} didn't send this` : m.note || "Couldn't send"}
+              <div className={clsx("flex items-center gap-2 text-[11.5px] mt-1", m.state === "waiting" || m.unsure ? "text-gold" : "text-bad")}>
+                <span className="flex-1">
+                  {m.state === "waiting" ? `Waiting for ${owner} to approve` : m.state === "rejected" ? `${owner} didn't send this` : m.unsure ? "Typed into the chat, not confirmed yet" : m.note || "Couldn't send"}
+                </span>
+                {m.state !== "waiting" && (
+                  <button title="Take this note away" className="text-dim hover:text-moon" onClick={() => setHidden(putAway(m.id))}>
+                    Dismiss
+                  </button>
+                )}
               </div>
             </div>
           ))}
@@ -1076,7 +1100,7 @@ export function CrewView() {
 
   if (!status) return <div className="p-10 text-dim">Loading…</div>;
 
-  const waitingSuggestions = suggestions.filter((g) => g.state === "waiting");
+  const waitingSuggestions = suggestions.filter((g) => g.state === "waiting" || (g.state === "failed" && Date.now() - g.at < 24 * 3600_000));
   const myVotes = proposals.filter((p) => p.can_vote || (p.state === "approved" && p.note) || p.state === "conflict");
   const recent = proposals.filter((p) => !myVotes.includes(p)).slice(0, 8);
 
@@ -1100,7 +1124,10 @@ export function CrewView() {
         </div>
 
         {!status.running ? (
-          <Off busy={!!busy} onOn={() => void run("on", () => crew.enable(true), "Crew is on").then(() => void reload())} />
+          <>
+            {status.error && <p className="mb-4 text-[13.5px] text-bad">Crew couldn't start: {status.error}</p>}
+            <Off busy={!!busy} onOn={() => void run("on", () => crew.enable(true), "Crew is on").then(() => void reload())} />
+          </>
         ) : (
           <>
             <div className="flex items-center gap-2 mb-6 text-[13.5px]">

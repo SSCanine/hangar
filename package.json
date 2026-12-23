@@ -7,7 +7,7 @@
     "dev": "vite --port 3620 --strictPort",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/partof.test.ts tests/links.test.ts tests/pasted.test.ts tests/attach.test.ts tests/chatColors.test.ts tests/chatThumbs.test.ts tests/chatProjects.test.ts tests/usageStatusline.test.ts tests/usageSplit.test.ts tests/usageLimits.test.ts tests/speechScript.test.ts tests/appearance.test.ts tests/chatSplit.test.ts tests/tasks.test.ts tests/assist.test.ts tests/drafts.test.ts tests/duet.test.ts tests/sessionsPanel.test.ts tests/voiceHotkey.test.ts tests/voiceHud.test.ts tests/crewFolders.test.ts",
+    "test": "node --test tests/partof.test.ts tests/links.test.ts tests/pasted.test.ts tests/attach.test.ts tests/chatColors.test.ts tests/chatThumbs.test.ts tests/chatProjects.test.ts tests/usageStatusline.test.ts tests/usageSplit.test.ts tests/usageLimits.test.ts tests/speechScript.test.ts tests/appearance.test.ts tests/chatSplit.test.ts tests/tasks.test.ts tests/assist.test.ts tests/drafts.test.ts tests/duet.test.ts tests/sessionsPanel.test.ts tests/voiceHotkey.test.ts tests/voiceHud.test.ts tests/crewFolders.test.ts tests/outbox.test.ts tests/crewLines.test.ts tests/persistSkip.test.ts tests/safeStorage.test.ts tests/statusMerge.test.ts tests/stopGuard.test.ts tests/storeSubscriptions.test.ts",
     "tauri": "tauri"
   },
   "dependencies": {

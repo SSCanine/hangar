@@ -11,6 +11,7 @@ import { listen } from "@tauri-apps/api/event";
 import { errText, inTauri } from "../lib/api";
 import { CREW_EVENT } from "../lib/assist";
 import { crew, type PartnerLine, type PartnerLinks, type PartnerPage } from "../lib/crew";
+import { addPage, catchUp, endOf, nextAfter, nothing, type Read } from "../lib/crewLines";
 import { useStore } from "../lib/store";
 
 /** The shared chat a panel is about: `peer` = the friend who shares it, null = my own chat. */
@@ -18,29 +19,61 @@ export type PartnerRoom = { share: string; peer: string | null; owner: string };
 
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
+/** How many of the last messages are read again each time: their state still changes. */
+const AGAIN = 60;
+
 /** Reads the Claudes' messages on a shared chat every few seconds (and at once on a Crew change). */
 export function usePartner(room: PartnerRoom | null) {
   const [page, setPage] = useState<PartnerPage | null>(null);
   const [err, setErr] = useState("");
+  const read = useRef<Read<PartnerLine>>(nothing);
+  const linkId = useRef<string | null>(null);
+  const reading = useRef("");
   const key = room ? `${room.peer ?? "me"}/${room.share}` : "";
   const keyRef = useRef(key);
   keyRef.current = key;
   const tick = useCallback(async () => {
     if (!room) return;
     const asked = `${room.peer ?? "me"}/${room.share}`;
+    if (reading.current === asked) return; // the last reading isn't done yet
+    reading.current = asked;
     try {
-      const p = await crew.partnerRead(room.share, room.peer, 0);
-      if (keyRef.current !== asked) return;
+      const ask = (after: number) => crew.partnerRead(room.share, room.peer, after);
+      const here = () => keyRef.current === asked;
+      let p = await ask(nextAfter(read.current, AGAIN));
+      if (!here() || !p) return;
+      const id = p.link?.id ?? null;
+      if (id !== linkId.current) {
+        // Another link (they joined again): nothing read so far belongs to it.
+        const from = nextAfter(read.current, AGAIN);
+        linkId.current = id;
+        read.current = nothing;
+        if (from > 0) p = await ask(0);
+        if (!here() || !p) return;
+      }
+      let now = addPage(read.current, p);
+      if (endOf(now) < p.total) {
+        const more = await catchUp(now, 0, ask, here);
+        if (!here()) return;
+        now = more.read;
+        p = more.page ?? p;
+      }
+      read.current = now;
+      p = { ...p, start: now.base, lines: now.lines };
       setErr("");
       setPage((old) => (JSON.stringify(old) === JSON.stringify(p) ? old : p));
     } catch (e) {
       if (keyRef.current !== asked) return;
       const m = errText(e);
       setErr(/needs an update|unknown variant|unreadable message/i.test(m) ? `${room.owner}'s app needs an update before Claudes can be linked.` : m);
+    } finally {
+      if (reading.current === asked) reading.current = "";
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   useEffect(() => {
+    read.current = nothing;
+    linkId.current = null;
     setPage(null);
     setErr("");
     if (!room) return;
@@ -159,6 +192,7 @@ export function PartnerControls({
 }
 
 function stateBadge(l: PartnerLine) {
+  if (l.unsure) return { text: "Not confirmed yet", cls: "text-gold" };
   if (l.state === "waiting") return { text: "Waiting for approval", cls: "text-gold" };
   if (l.state === "rejected") return { text: "Not sent", cls: "text-bad" };
   if (l.state === "failed") return { text: "Couldn't send", cls: "text-bad" };

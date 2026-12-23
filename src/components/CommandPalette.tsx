@@ -6,6 +6,7 @@ import { openTool, refreshRegistry } from "../lib/actions";
 import { themeIcon } from "../lib/icons";
 import { hubOf, toolMap } from "../lib/partof";
 import { useStore } from "../lib/store";
+import { useShallow } from "zustand/react/shallow";
 
 interface ProjectHit {
   name: string;
@@ -32,7 +33,7 @@ const itemCls =
   "flex items-center gap-3 h-10 px-3 rounded-lg text-[14px] text-dim cursor-default data-[selected=true]:bg-raise data-[selected=true]:text-moon";
 
 export function CommandPalette() {
-  const s = useStore();
+  const s = useStore(useShallow((st) => ({ paletteOpen: st.paletteOpen, registry: st.registry, status: st.status, set: st.set, go: st.go, toast: st.toast })));
   const { paletteOpen, registry, status, set, go, toast } = s;
   const [projects, setProjects] = useState<ProjectHit[]>([]);
   const [q, setQ] = useState("");

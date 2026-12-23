@@ -1,9 +1,9 @@
 //! Shared chats: who sees which chat, and the queue of messages guests suggest.
 
-use crate::host::{Change, ChatRef};
+use crate::host::{Change, ChatLine, ChatRef, Unconfirmed};
 use crate::store::{now_ms, Member, Share, ShareKind, Suggestion, SuggestionState, State};
 use crate::wire::Request;
-use crate::{code, Crew};
+use crate::{code, store, Crew};
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -12,6 +12,17 @@ use serde_json::{json, Value};
 const MAX_SUGGESTION: usize = 20_000;
 /// Messages sent per chat read; the guest asks again for the rest.
 const PAGE: usize = 200;
+
+const APPROVAL: &str = "Waiting for approval";
+const PAUSED: &str = "Waiting for approval: this chat runs without Claude's permission prompts, so auto-accept is paused";
+const HELD: &str = "An earlier message to this chat isn't confirmed yet, so this one waits. Check the chat's Terminal, then dismiss that message or send it again.";
+const HANDLED: &str = "That message was already handled";
+
+/// `text` without control characters, except line breaks and tabs. Typed into a terminal, an escape
+/// sequence could end the paste early and turn the rest of a message into keystrokes.
+pub fn plain_text(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
 
 #[derive(Serialize, Clone, Debug)]
 pub struct MemberView {
@@ -53,6 +64,55 @@ pub struct SuggestionView {
     pub note: String,
     /// Written by the guest's Claude through a partner link, not by the guest.
     pub claude: bool,
+    /// Failed, but it may have arrived: check the chat before sending it again.
+    pub unsure: bool,
+}
+
+/// What a guest's message looks like in the owner's chat, without the note a link's messages end with.
+fn typed_as(who: &str, g: &Suggestion) -> String {
+    plain_text(&if g.link.is_empty() {
+        format!("[{who}, via Crew] {}", g.text)
+    } else {
+        format!("[Crew: from {who}'s Claude] {}", g.text)
+    })
+}
+
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether two messages, squashed, are the same one: `line` may go on (a link's note follows).
+fn starts_as(line: &str, want: &str) -> bool {
+    line == want || line.strip_prefix(want).is_some_and(|rest| rest.starts_with(" (Crew: a request from "))
+}
+
+/// Which of a chat's unconfirmed messages the transcript shows after all. Each line proves one
+/// message, and only one written after that message was typed.
+fn arrived(st: &State, share: &str, lines: &[ChatLine]) -> Vec<String> {
+    let mut unsure: Vec<&Suggestion> = st.suggestions.iter().filter(|g| g.share == share && g.unsure && g.state == SuggestionState::Failed).collect();
+    unsure.sort_by_key(|g| g.tried);
+    if unsure.is_empty() {
+        return vec![];
+    }
+    let said: Vec<(i64, String)> = lines.iter().filter(|l| l.role == "user").filter_map(|l| Some((l.at_ms()?, squash(&l.text)))).collect();
+    let mut used = vec![false; said.len()];
+    unsure
+        .into_iter()
+        .filter(|g| {
+            let want = squash(&typed_as(&Crew::name_of(st, &g.peer, "You"), g));
+            let hit = (0..said.len()).find(|&i| !used[i] && said[i].0 >= g.tried && starts_as(&said[i].1, &want));
+            if let Some(i) = hit {
+                used[i] = true;
+            }
+            hit.is_some()
+        })
+        .map(|g| g.id.clone())
+        .collect()
+}
+
+/// Whether another message than `but` is unconfirmed in this chat.
+fn unsure_in(st: &State, share: &str, but: &str) -> bool {
+    st.suggestions.iter().any(|g| g.share == share && g.id != but && g.unsure && g.state == SuggestionState::Failed)
 }
 
 fn member<'a>(st: &'a State, share: &str, peer: &str) -> Result<(&'a Share, &'a Member)> {
@@ -115,6 +175,7 @@ impl Crew {
             chat: Some(chat),
             repo: None,
             from,
+            since: 0,
             members: peers.iter().map(|p| Member { peer: p.clone(), auto: false }).collect(),
             created: now_ms(),
         };
@@ -170,6 +231,12 @@ impl Crew {
             m.auto = auto;
             Ok(())
         })?;
+        if !auto {
+            // Kept-back messages of theirs wait for a yes now, even if auto-accept comes back on.
+            let st = self.lock();
+            let theirs = |id: &String| st.suggestions.iter().any(|g| &g.id == id && g.share == share && g.peer == peer);
+            self.inner.held.lock().unwrap_or_else(|e| e.into_inner()).retain(|id| !theirs(id));
+        }
         self.inner.host.changed(Change::Shares);
         Ok(())
     }
@@ -198,11 +265,12 @@ impl Crew {
                 share_title: st.shares.iter().find(|s| s.id == g.share).map(|s| s.title.clone()).unwrap_or_default(),
                 peer: g.peer.clone(),
                 peer_name: if g.link.is_empty() { Crew::name_of(&st, &g.peer, "You") } else { format!("{}'s Claude", Crew::name_of(&st, &g.peer, "Someone")) },
-                text: g.text.clone(),
+                text: plain_text(&g.text),
                 at: g.at,
                 state: g.state.clone(),
                 note: g.note.clone(),
                 claude: !g.link.is_empty(),
+                unsure: g.unsure,
             })
             .collect();
         v.sort_by(|a, b| (b.state == SuggestionState::Waiting).cmp(&(a.state == SuggestionState::Waiting)).then(b.at.cmp(&a.at)));
@@ -210,40 +278,255 @@ impl Crew {
         v
     }
 
-    /// Approve (optionally with your edits) or reject a waiting suggestion.
+    /// Approve (optionally with your edits) or reject a waiting suggestion. One that couldn't be
+    /// sent can be approved again, or put away.
     pub async fn decide(&self, id: &str, approve: bool, text: Option<&str>) -> Result<()> {
-        let edited = text.map(str::trim).filter(|t| !t.is_empty()).map(String::from);
+        // An unconfirmed one may have arrived since: look before sending it a second time.
+        let unsure = self.lock().suggestions.iter().find(|g| g.id == id && g.unsure).map(|g| g.share.clone());
+        if let Some(share) = &unsure {
+            self.settle(share).await?;
+        }
+        if approve && self.inner.queued.lock().unwrap_or_else(|e| e.into_inner()).contains(id) {
+            bail!("That message is already on its way");
+        }
+        let edited = text.map(|t| plain_text(t).trim().to_string()).filter(|t| !t.is_empty());
+        let mut sent_before = None;
         self.update(|st| {
+            // Checked with the state locked: a message is marked as being typed under the same lock.
+            if self.inner.sending.lock().unwrap_or_else(|e| e.into_inner()).contains(id) {
+                bail!("That message is being sent right now");
+            }
             let g = st.suggestions.iter_mut().find(|g| g.id == id).ok_or_else(|| anyhow!("That message is gone"))?;
-            if g.state != SuggestionState::Waiting {
-                bail!("That message was already handled");
+            if !matches!(g.state, SuggestionState::Waiting | SuggestionState::Failed) {
+                bail!(HANDLED);
             }
             if !approve {
+                g.note = if g.unsure { "Not confirmed".into() } else { "Not sent".into() };
                 g.state = SuggestionState::Rejected;
-                g.note = "Not sent".into();
+                g.unsure = false;
             } else if let Some(t) = &edited {
+                sent_before = g.unsure.then(|| g.text.clone());
                 g.text = t.chars().take(MAX_SUGGESTION).collect();
             }
             Ok(())
         })?;
         if approve {
-            self.deliver(id).await
+            let r = self.deliver(id, false).await;
+            if let (Some(t), Err(e)) = (sent_before, &r) {
+                if !e.is::<Unconfirmed>() {
+                    // The edited version never went: keep looking for the one that may have.
+                    let _ = self.update(|st| {
+                        if let Some(g) = st.suggestions.iter_mut().find(|g| g.id == id && g.unsure) {
+                            g.text = t;
+                        }
+                        Ok(())
+                    });
+                }
+            }
+            r
         } else {
+            if unsure.is_some() {
+                self.unhold(id);
+            }
             self.inner.host.changed(Change::Suggestions);
             Ok(())
         }
     }
 
-    /// Sends a suggestion to its chat, labelled with who wrote it.
-    async fn deliver(&self, id: &str) -> Result<()> {
+    /// Reads a shared chat and marks the unconfirmed messages it shows as sent.
+    async fn settle(&self, share: &str) -> Result<()> {
+        let Some(chat) = self.lock().shares.iter().find(|s| s.id == share).and_then(|s| s.chat.clone()) else { return Ok(()) };
+        let host = self.inner.host.clone();
+        let lines = tokio::task::spawn_blocking(move || host.chat_read(&chat)).await??;
+        self.settle_with(share, &lines);
+        Ok(())
+    }
+
+    fn settle_with(&self, share: &str, lines: &[ChatLine]) {
+        if arrived(&self.lock(), share, lines).is_empty() {
+            return;
+        }
+        let _ = self.update(|st| {
+            for id in arrived(st, share, lines) {
+                let Some(g) = st.suggestions.iter_mut().find(|g| g.id == id) else { continue };
+                g.state = SuggestionState::Sent;
+                g.unsure = false;
+                g.note.clear();
+                let link = g.link.clone();
+                if let Some(l) = st.links.iter_mut().find(|l| l.id == link) {
+                    l.intro_sent = true;
+                }
+            }
+            Ok(())
+        });
+        self.inner.host.changed(Change::Suggestions);
+        self.release(share);
+    }
+
+    /// Sends the auto-accepted messages that were kept back in `share`, once nothing there is
+    /// unconfirmed any more. Every check is made again when each one's turn comes.
+    fn release(&self, share: &str) {
+        let ids: Vec<String> = {
+            let st = self.lock();
+            if unsure_in(&st, share, "") {
+                return;
+            }
+            let here = |id: &String| st.suggestions.iter().any(|g| &g.id == id && g.share == share);
+            let mut held = self.inner.held.lock().unwrap_or_else(|e| e.into_inner());
+            let (go, stay) = std::mem::take(&mut *held).into_iter().partition(here);
+            *held = stay;
+            go
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let c = Crew { inner: self.inner.clone() };
+        let go: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(async move {
+            for id in ids {
+                let _ = c.deliver(&id, true).await;
+            }
+        });
+        tokio::spawn(go);
+    }
+
+    /// An unconfirmed message was put away. Its text may still sit in the chat's message box, so
+    /// what was kept back behind it doesn't go by itself any more: each one waits for a yes.
+    fn unhold(&self, id: &str) {
+        let _ = self.update(|st| {
+            let share = st.suggestions.iter().find(|g| g.id == id).map(|g| g.share.clone()).unwrap_or_default();
+            let mut held = self.inner.held.lock().unwrap_or_else(|e| e.into_inner());
+            for g in st.suggestions.iter_mut().filter(|g| g.share == share && g.state == SuggestionState::Waiting) {
+                if held.contains(&g.id) {
+                    g.note = APPROVAL.into();
+                    held.retain(|h| h != &g.id);
+                }
+            }
+            Ok(())
+        });
+    }
+
+    /// Keeps looking for an unconfirmed message for a while: Claude often takes it a little later.
+    fn watch_for(&self, id: &str, share: &str) {
+        let weak = std::sync::Arc::downgrade(&self.inner);
+        let (id, share) = (id.to_string(), share.to_string());
+        tokio::spawn(async move {
+            for i in 0..50u64 {
+                tokio::time::sleep(std::time::Duration::from_secs(if i < 10 { 3 } else { 15 })).await;
+                let Some(inner) = weak.upgrade() else { return };
+                let c = Crew { inner };
+                let _ = c.settle(&share).await;
+                if !c.lock().suggestions.iter().any(|g| g.id == id && g.unsure) {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// The app continued one of its chats as a new session (new ids): shares and links on the old
+    /// one follow it, so friends keep seeing the conversation and their messages keep reaching it.
+    pub fn chat_moved(&self, old: &ChatRef, new: &ChatRef) -> Result<()> {
+        // Looked at first: nearly every chat that moves has nothing to do with Crew.
+        if !store::chat_moved(&mut self.lock().clone(), old, new) {
+            return Ok(());
+        }
+        self.update(|st| {
+            store::chat_moved(st, old, new);
+            Ok(())
+        })?;
+        self.inner.host.changed(Change::Shares);
+        Ok(())
+    }
+
+    /// Sends a suggestion to its chat, labelled with who wrote it. `auto`: nobody approved it, so it
+    /// goes only while auto-accept is still on when its turn comes; otherwise it stays Waiting
+    /// (which is not an error).
+    async fn deliver(&self, id: &str, auto: bool) -> Result<()> {
+        if !self.inner.queued.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
+            bail!("That message is already on its way");
+        }
+        let r = self.deliver_now(id, auto).await;
+        self.inner.sending.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.inner.queued.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        r
+    }
+
+    /// The last look before a message is typed (it may have waited minutes for its turn): says why
+    /// not, or marks it as being typed, after which "Don't send" is too late.
+    fn may_type(&self, id: &str, auto: bool) -> std::result::Result<(), String> {
+        if auto {
+            let chat = {
+                let st = self.lock();
+                st.suggestions.iter().find(|g| g.id == id).and_then(|g| st.shares.iter().find(|s| s.id == g.share)).and_then(|s| s.chat.clone())
+            };
+            if chat.is_some_and(|c| self.inner.host.chat_prompts_off(&c)) {
+                return Err(PAUSED.into());
+            }
+        }
+        let st = self.lock();
+        let g = st.suggestions.iter().find(|g| g.id == id).ok_or("That message is gone")?;
+        if !matches!(g.state, SuggestionState::Waiting | SuggestionState::Failed) {
+            return Err(HANDLED.into());
+        }
+        if auto {
+            match member(&st, &g.share, &g.peer) {
+                Ok((_, m)) if m.auto => {}
+                Ok(_) => return Err(APPROVAL.into()),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        self.inner.sending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string());
+        Ok(())
+    }
+
+    /// Leaves a message unsent, with the reason on it.
+    fn stays(&self, id: &str, auto: bool, why: &str) -> Result<()> {
+        let _ = self.update(|st| {
+            if let Some(g) = st.suggestions.iter_mut().find(|g| g.id == id && g.state == SuggestionState::Waiting) {
+                g.note = why.to_string();
+            }
+            Ok(())
+        });
+        self.inner.host.changed(Change::Suggestions);
+        if auto {
+            Ok(())
+        } else {
+            Err(anyhow!(why.to_string()))
+        }
+    }
+
+    async fn deliver_now(&self, id: &str, auto: bool) -> Result<()> {
+        let share = self.lock().suggestions.iter().find(|g| g.id == id).map(|g| g.share.clone()).ok_or_else(|| anyhow!("That message is gone"))?;
+        let _turn = self.queue_for(&format!("chat {share}")).await;
+        // An unconfirmed message may still sit in the chat's message box: typing behind it would
+        // submit two people's texts as one.
+        if unsure_in(&self.lock(), &share, id) {
+            let _ = self.settle(&share).await;
+            let held = {
+                let st = self.lock();
+                let held = unsure_in(&st, &share, id);
+                if held && auto {
+                    let mut h = self.inner.held.lock().unwrap_or_else(|e| e.into_inner());
+                    if !h.iter().any(|x| x == id) {
+                        h.push(id.to_string());
+                    }
+                }
+                held
+            };
+            if held {
+                return self.stays(id, auto, HELD);
+            }
+        }
         let (chat, text, share, intro_for) = {
             let st = self.lock();
             let g = st.suggestions.iter().find(|g| g.id == id).ok_or_else(|| anyhow!("That message is gone"))?;
+            if !matches!(g.state, SuggestionState::Waiting | SuggestionState::Failed) {
+                bail!(HANDLED);
+            }
             let s = st.shares.iter().find(|s| s.id == g.share).ok_or_else(|| anyhow!("That chat isn't shared any more"))?;
             let chat = s.chat.clone().ok_or_else(|| anyhow!("Not a chat"))?;
             let who = Crew::name_of(&st, &g.peer, "You");
             if g.link.is_empty() {
-                (chat, format!("[{who}, via Crew] {}", g.text), s.id.clone(), None)
+                (chat, typed_as(&who, g), s.id.clone(), None)
             } else {
                 // From the guest's Claude: framed so it never reads as a person, and the first one
                 // on a link carries the full explanation for the owner's Claude.
@@ -257,9 +540,32 @@ impl Crew {
             }
         };
         let host = self.inner.host.clone();
-        let res = tokio::task::spawn_blocking(move || host.chat_send(&chat, &text)).await?;
+        let tried = now_ms();
+        let (old, c) = (chat.clone(), chat);
+        let (me, mid) = (Crew { inner: self.inner.clone() }, id.to_string());
+        let (res, stop) = tokio::task::spawn_blocking(move || {
+            let stop = std::cell::RefCell::new(None);
+            let still = || {
+                *stop.borrow_mut() = me.may_type(&mid, auto).err();
+                stop.borrow().is_none()
+            };
+            let res = host.chat_send_if(&c, &text, &still);
+            (res, stop.into_inner())
+        })
+        .await?;
+        if let Some(why) = stop.filter(|_| res.is_err()) {
+            return self.stays(id, auto, &why);
+        }
+        let unsure = res.as_ref().is_err_and(|e| e.is::<Unconfirmed>());
         let out = self.update(|st| {
             let g = st.suggestions.iter_mut().find(|g| g.id == id).ok_or_else(|| anyhow!("That message is gone"))?;
+            // An earlier try that may have arrived still may, however this one went: keep looking
+            // for it from when it was typed.
+            if !g.unsure {
+                g.tried = tried;
+            }
+            g.unsure = unsure || (g.unsure && res.is_err());
+            let still_unsure = g.unsure;
             match &res {
                 Ok(new_ref) => {
                     g.state = SuggestionState::Sent;
@@ -269,19 +575,21 @@ impl Crew {
                             l.intro_sent = true;
                         }
                     }
-                    if let Some(s) = st.shares.iter_mut().find(|s| s.id == share) {
-                        s.chat = Some(new_ref.clone());
-                    }
+                    store::chat_moved(st, &old, new_ref);
                 }
                 Err(e) => {
                     g.state = SuggestionState::Failed;
                     g.note = e.to_string().chars().take(300).collect();
                 }
             }
-            Ok(())
+            Ok(still_unsure)
         });
         self.inner.host.changed(Change::Suggestions);
-        out?;
+        if out? {
+            self.watch_for(id, &share);
+        } else {
+            self.release(&share);
+        }
         res.map(|_| ())
     }
 
@@ -309,16 +617,23 @@ impl Crew {
     }
 
     pub(crate) async fn serve_chat_read(&self, peer: &str, share: &str, after: usize) -> Result<Value> {
-        let (chat, from, title, auto) = {
+        let (chat, from, since, title, auto) = {
             let st = self.lock();
             let (s, m) = member(&st, share, peer)?;
-            (s.chat.clone().ok_or_else(|| anyhow!("Not a chat"))?, s.from, s.title.clone(), m.auto)
+            (s.chat.clone().ok_or_else(|| anyhow!("Not a chat"))?, s.from, s.since, s.title.clone(), m.auto)
         };
         let host = self.inner.host.clone();
         let c = chat.clone();
         let (lines, prompts_off) = tokio::task::spawn_blocking(move || (host.chat_read(&c), host.chat_prompts_off(&c))).await?;
-        let lines = lines?;
-        let visible = &lines[from.min(lines.len())..];
+        let mut lines = lines?;
+        self.settle_with(share, &lines);
+        let visible = if since > 0 {
+            // A line with no time could be from before the chat was shared: not shown.
+            lines.retain(|l| l.at_ms().is_some_and(|t| t >= since));
+            &lines[..]
+        } else {
+            &lines[from.min(lines.len())..]
+        };
         let start = after.min(visible.len());
         let page = &visible[start..(start + PAGE).min(visible.len())];
         let mine: Vec<Value> = {
@@ -329,7 +644,7 @@ impl Crew {
                 .rev()
                 .take(30)
                 .rev()
-                .map(|g| json!({"id": g.id, "text": g.text, "at": g.at, "state": g.state, "note": g.note}))
+                .map(|g| json!({"id": g.id, "text": g.text, "at": g.at, "state": g.state, "note": g.note, "unsure": g.unsure}))
                 .collect()
         };
         Ok(json!({
@@ -351,6 +666,7 @@ impl Crew {
     /// a partner link. Both take the same way in: approval, auto-accept and the permission-prompt
     /// rule are the same for either.
     pub(crate) async fn suggest_from(&self, peer: &str, share: &str, text: &str, link: &str) -> Result<Value> {
+        let text = plain_text(text);
         let text = text.trim();
         if text.is_empty() {
             bail!("Nothing to send");
@@ -374,11 +690,11 @@ impl Crew {
         };
         let id = code::random_hex(8);
         let note = if auto && prompts_off {
-            "Waiting for approval: this chat runs without Claude's permission prompts, so auto-accept is paused".to_string()
+            PAUSED.to_string()
         } else if auto {
             String::new()
         } else {
-            "Waiting for approval".to_string()
+            APPROVAL.to_string()
         };
         let g = Suggestion {
             id: id.clone(),
@@ -389,6 +705,8 @@ impl Crew {
             state: SuggestionState::Waiting,
             note,
             link: link.to_string(),
+            tried: 0,
+            unsure: false,
         };
         self.update(|st| {
             st.suggestions.push(g);
@@ -408,9 +726,17 @@ impl Crew {
             Ok(())
         })?;
         if auto && !prompts_off {
-            let r = self.deliver(&id).await;
-            let state = if r.is_ok() { "sent" } else { "failed" };
-            return Ok(json!({"ok": true, "id": id, "state": state, "note": r.err().map(|e| e.to_string()).unwrap_or_default()}));
+            let r = self.deliver(&id, true).await;
+            // What became of it: its turn may have come after the owner changed their mind.
+            let now = self.lock().suggestions.iter().find(|g| g.id == id).map(|g| (g.state.clone(), g.unsure, g.note.clone()));
+            let (state, unsure, note) = match now {
+                Some((SuggestionState::Sent, ..)) => ("sent", false, String::new()),
+                Some((SuggestionState::Waiting, _, note)) => ("waiting", false, note),
+                Some((SuggestionState::Failed, unsure, note)) => ("failed", unsure, r.err().map_or(note, |e| e.to_string())),
+                Some((SuggestionState::Rejected, _, note)) => ("failed", false, note),
+                None => ("failed", false, "That isn't shared with you any more".to_string()),
+            };
+            return Ok(json!({"ok": true, "id": id, "state": state, "unsure": unsure, "note": note}));
         }
         self.inner.host.changed(Change::Suggestions);
         Ok(json!({"ok": true, "id": id, "state": "waiting"}))
@@ -430,6 +756,6 @@ impl Crew {
 
     /// Suggest a message in a chat `peer` shares with me.
     pub async fn remote_suggest(&self, peer: &str, share: &str, text: &str) -> Result<Value> {
-        Ok(self.call(peer, &Request::Suggest { share: share.into(), text: text.into() }, &[]).await?.0)
+        Ok(self.call(peer, &Request::Suggest { share: share.into(), text: text.into(), key: code::random_hex(8) }, &[]).await?.0)
     }
 }

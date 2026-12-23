@@ -88,6 +88,11 @@ struct Live {
     told: i64,
     /// The person pressed Pause.
     stop: bool,
+    /// An update is under way, maybe still comparing: nothing is `moving` then, but Pause must
+    /// reach it all the same.
+    running: bool,
+    /// How often Pause was pressed: an update still waiting for its turn then doesn't start either.
+    pauses: u32,
     /// Files over the size limit, here or there.
     over: usize,
     /// Big files their app is still reading or that are still being written there.
@@ -729,6 +734,10 @@ impl Crew {
         // An update of an earlier copy may still be running: it stops at its next file.
         let turn = self.turn(peer, share);
         let _turn = turn.lock().await;
+        // Asked twice at the same moment (a double click): the first one has it by now.
+        if self.follow(peer, share).is_ok() {
+            bail!("You already have a copy of that folder");
+        }
         // An earlier copy's memory must not make files here look deleted or changed.
         self.base_save(peer, share, &Base::new())?;
         let f = Follow { peer: peer.into(), share: share.into(), title, path: path.clone(), auto, auto_send: false, created: now_ms() };
@@ -758,7 +767,10 @@ impl Crew {
     /// Stops the files moving now, and automatic updates with them. What is here of a big file
     /// stays, and the next update goes on from there.
     pub fn folder_pause(&self, peer: &str, share: &str) -> Result<()> {
-        self.live(peer, share, |l| l.stop = l.moving.is_some());
+        self.live(peer, share, |l| {
+            l.stop = l.running || l.moving.is_some();
+            l.pauses += 1;
+        });
         self.folder_auto(peer, share, false)
     }
 
@@ -820,17 +832,25 @@ impl Crew {
             self.live(&f.peer, &f.share, |l| l.next = now + EVERY_FAILED);
             let c = self.clone();
             tokio::spawn(async move {
-                let _ = c.folder_sync(&f.peer, &f.share, if f.auto { Do::Auto } else { Do::Check }, &[]).await;
+                let _ = c.sync_in_turn(&f.peer, &f.share, if f.auto { Do::Auto } else { Do::Check }, &[], true).await;
             });
         }
     }
 
     /// Compares my copy with the owner's folder and moves files as `what` says. Returns how many moved.
     pub async fn folder_sync(&self, peer: &str, share: &str, what: Do, approved: &[Approved]) -> Result<usize> {
+        self.sync_in_turn(peer, share, what, approved, false).await
+    }
+
+    /// `by_itself`: started by the clock, so it only updates while automatic updates are still on.
+    async fn sync_in_turn(&self, peer: &str, share: &str, what: Do, approved: &[Approved], by_itself: bool) -> Result<usize> {
+        let pauses = self.live(peer, share, |l| l.pauses);
         let turn = self.turn(peer, share);
         let _turn = turn.lock().await;
         let f = self.follow(peer, share)?;
-        self.live(peer, share, |l| l.stop = false);
+        // Paused, or switched off, while this one waited for its turn.
+        let what = if (by_itself && !f.auto) || self.live(peer, share, |l| l.pauses) != pauses { Do::Check } else { what };
+        self.live(peer, share, |l| (l.stop, l.running) = (false, what != Do::Check));
         let r = self.sync_now(&f, what, approved).await;
         // Stopped following meanwhile: leave nothing behind for the page.
         let Ok(now) = self.follow(peer, share) else {
@@ -841,6 +861,7 @@ impl Crew {
         let flipped = now.created != f.created || now.auto != f.auto || now.auto_send != f.auto_send;
         self.live(peer, share, |l| {
             l.moving = None;
+            l.running = false;
             let part_way = l.fresh > 0 && !l.stop;
             l.next = now_ms() + if flipped { 0 } else if r.is_err() && !part_way { EVERY_FAILED } else if f.auto { EVERY_AUTO } else { EVERY_MANUAL };
             l.error = r.as_ref().err().filter(|_| !l.stop).map(|e| format!("{e:#}")).unwrap_or_default();
@@ -984,8 +1005,8 @@ impl Crew {
 
         let (mut got, mut sent, mut failed, mut in_a_row) = (Vec::new(), Vec::new(), Vec::new(), 0);
         for (n, i) in todo.iter().enumerate() {
-            // Unfollowed or unpaired halfway, perhaps followed again elsewhere: stop.
-            if !self.still(f) {
+            // Paused, unfollowed or unpaired halfway, perhaps followed again elsewhere: stop.
+            if self.go_on(f).is_err() {
                 break;
             }
             let k = key(&i.path);
@@ -1150,7 +1171,9 @@ impl Crew {
     }
 
     /// Settles one file by hand: `theirs` replaces mine with theirs (mine is kept in the old
-    /// copies), if theirs still is the version that was on screen; otherwise mine stays, and counts as my change from now on.
+    /// copies); otherwise mine stays, and counts as my change from now on. Either way only if theirs
+    /// still is the version that was on screen: a newer one nobody here has seen must not be written
+    /// over by the next Send.
     pub async fn folder_pick(&self, peer: &str, share: &str, path: &str, theirs: bool, shown_hash: &str) -> Result<()> {
         {
             let turn = self.turn(peer, share);
@@ -1166,7 +1189,7 @@ impl Crew {
             let mut base = self.base_load(peer, share);
             let (r, l) = (remote.get(&k), local.files.get(&k));
             let shown = r.or(l).ok_or_else(|| anyhow!("{path} is gone on both sides"))?.path.clone();
-            if theirs && r.map_or("", |e| &e.hash) != shown_hash {
+            if r.map_or("", |e| &e.hash) != shown_hash {
                 self.live(peer, share, |l| l.next = 0);
                 bail!("They changed {path} again. Look at it once more, then pick.");
             }

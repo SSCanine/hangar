@@ -37,7 +37,7 @@ fn load(path: &Path) -> Phone {
 }
 
 fn save(path: &Path, p: &Phone) {
-    let _ = std::fs::write(path, serde_json::to_string_pretty(p).unwrap_or_default());
+    let _ = crate::fsx::write_atomic(path, serde_json::to_string_pretty(p).unwrap_or_default().as_bytes());
 }
 
 fn alive(pid: u32) -> bool {

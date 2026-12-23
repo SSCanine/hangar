@@ -57,24 +57,21 @@ fn mode_file() -> PathBuf {
     PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("app.hangar.desktop").join("chat-settings.json")
 }
 
-/// Everything in chat-settings.json (an empty object when missing or unreadable).
+/// Everything in chat-settings.json (an empty object when missing); an error when it is there but
+/// can't be read right now.
+fn saved_settings() -> Result<Value, String> {
+    Ok(crate::fsx::read_json::<Value>(&mode_file())?.filter(Value::is_object).unwrap_or_else(|| json!({})))
+}
+
 fn chat_settings() -> Value {
-    std::fs::read_to_string(mode_file())
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}))
+    saved_settings().unwrap_or_else(|_| json!({}))
 }
 
 /// Saves one key in chat-settings.json and keeps the others.
 fn chat_settings_put(key: &str, value: Value) -> Result<(), String> {
-    let mut all = chat_settings();
+    let mut all = saved_settings()?;
     all[key] = value;
-    let f = mode_file();
-    if let Some(dir) = f.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&f, serde_json::to_string(&all).unwrap_or_default()).map_err(|e| e.to_string())
+    crate::fsx::write_atomic(&mode_file(), serde_json::to_string(&all).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())
 }
 
 pub fn permission_mode() -> String {
@@ -500,14 +497,15 @@ pub async fn chats_new(cwd: String, name: String, prompt: String) -> Result<Stri
             c.args(["-n", name.trim()]);
         }
         if !prompt.trim().is_empty() {
-            c.arg(prompt.trim());
+            // After `--`: a prompt starting with "-" (a list, say) is otherwise read as a flag and refused.
+            c.args(["--", prompt.trim()]);
         }
         let out = c.output().map_err(|e| format!("Couldn't run claude ({e}). Hangar needs Claude Code installed with its native installer, so claude.exe is on PATH."))?;
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect());
         }
-        bg_id(&text).ok_or_else(|| format!("Started, but couldn't read its id: {}", text.chars().take(200).collect::<String>()))
+        bg_id(&text).ok_or_else(|| format!("{STARTED_NO_ID}: {}", text.chars().take(200).collect::<String>()))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -531,7 +529,7 @@ pub fn start_partner_chat(cwd: &str, name: &str, rules: &str, first: &str, send:
     if !name.trim().is_empty() {
         c.args(["-n", name.trim()]);
     }
-    let out = c.arg(first).output().map_err(|e| format!("Couldn't run claude ({e}). Hangar needs Claude Code installed with its native installer, so claude.exe is on PATH."))?;
+    let out = c.args(["--", first]).output().map_err(|e| format!("Couldn't run claude ({e}). Hangar needs Claude Code installed with its native installer, so claude.exe is on PATH."))?;
     let printed = String::from_utf8_lossy(&out.stdout).to_string();
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect());
@@ -621,18 +619,32 @@ pub async fn chats_send(id: String, session_id: String, cwd: String, name: Strin
 }
 
 pub fn send_blocking(id: &str, session_id: &str, cwd: &str, name: &str, text: &str) -> Result<Sent, String> {
+    send_if(id, session_id, cwd, name, text, &|| true)
+}
+
+/// `send_blocking` for a message that may be called off while it waits for its turn: `still` is
+/// asked right before anything is typed or started, and nothing is sent when it says no.
+pub fn send_if(id: &str, session_id: &str, cwd: &str, name: &str, text: &str, still: &dyn Fn() -> bool) -> Result<Sent, String> {
     if !valid(id) || !valid(session_id) {
         return Err("Not a session id".into());
     }
+    let text = crew::plain_text(text);
     let text = text.trim();
     if text.is_empty() {
         return Err("Nothing to send".into());
     }
+    // One message at a time per chat, wherever they come from (this window, the phone, Crew):
+    // a second hidden terminal would throw the first one out mid-message.
+    let turn = turn_for(session_id);
+    let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+    // It went on as a new session while this message waited, or the sender hasn't noticed yet.
+    let now_at = went_on_as(session_id);
+    let (id, session_id) = now_at.as_ref().map_or((id, session_id), |(i, s)| (i.as_str(), s.as_str()));
     let dir = if std::path::Path::new(cwd).is_dir() { cwd.to_string() } else { start_dir() };
     // A job Claude Code still knows reopens in place with `claude attach`, same session id.
     let job = job_state(id);
     if job.is_some() {
-        match send_attached(id, session_id, &dir, text)? {
+        match send_attached(id, session_id, &dir, text, still)? {
             Attached::Taken { queued } => return Ok(Sent { id: id.into(), session_id: session_id.into(), queued }),
             // Killed mid-start, e.g. by a PC restart: Claude Code won't start that job again
             // ("Session … can't start — exit 66 before init"). Continue it as a new one.
@@ -652,20 +664,24 @@ pub fn send_blocking(id: &str, session_id: &str, cwd: &str, name: &str, text: &s
     if !name.trim().is_empty() {
         c.args(["-n", name.trim()]);
     }
-    let out = c.arg(text).output().map_err(|e| format!("Couldn't run claude ({e}). Hangar needs Claude Code installed with its native installer, so claude.exe is on PATH."))?;
+    if !still() {
+        return Err(CALLED_OFF.into());
+    }
+    let out = c.args(["--", text]).output().map_err(|e| format!("Couldn't run claude ({e}). Hangar needs Claude Code installed with its native installer, so claude.exe is on PATH."))?;
     let printed = String::from_utf8_lossy(&out.stdout).to_string();
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect());
     }
-    let new_id = bg_id(&printed).ok_or("Continued, but couldn't read the new session's id")?;
+    let new_id = bg_id(&printed).ok_or(CONTINUED_NO_ID)?;
     let deadline = Instant::now() + Duration::from_secs(20);
     let new_sid = loop {
-        let found = agents_json(false)?.into_iter().find(|a| a["id"].as_str() == Some(new_id.as_str()));
+        // The message has gone by now: a failed listing is "not seen yet", never "not sent".
+        let found = agents_json(false).unwrap_or_default().into_iter().find(|a| a["id"].as_str() == Some(new_id.as_str()));
         if let Some(sid) = found.and_then(|a| a["sessionId"].as_str().map(String::from)) {
             break sid;
         }
         if Instant::now() > deadline {
-            return Err("Continued, but the new session didn't show up in the list".into());
+            return Err(CONTINUED_NOT_LISTED.into());
         }
         std::thread::sleep(Duration::from_millis(800));
     };
@@ -677,7 +693,39 @@ pub fn send_blocking(id: &str, session_id: &str, cwd: &str, name: &str, text: &s
             eprintln!("chats_send: continued as {new_id}, but couldn't archive dead job {id}: {e}");
         }
     }
+    MOVED.lock().unwrap_or_else(|e| e.into_inner()).push((session_id.to_string(), new_id.clone(), new_sid.clone()));
+    // Not in tests: it would pull Tauri's dialogs into the test program, which then cannot start.
+    #[cfg(not(test))]
+    crate::crew_app::chat_moved(id, session_id, &new_id, &new_sid, cwd, name);
     Ok(Sent { id: new_id, session_id: new_sid, queued: false })
+}
+
+/// Sessions continued as new ones since Hangar started: (old session, new id, new session).
+static MOVED: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+
+/// Where a session's conversation goes on now, when it was continued as another one.
+fn went_on_as(session_id: &str) -> Option<(String, String)> {
+    follow(&MOVED.lock().unwrap_or_else(|e| e.into_inner()), session_id)
+}
+
+fn follow(moved: &[(String, String, String)], session_id: &str) -> Option<(String, String)> {
+    let mut at: Option<(String, String)> = None;
+    // In order, so a chat continued several times ends at the newest one.
+    for (old, id, sid) in moved {
+        if at.as_ref().map_or(session_id, |(_, s)| s.as_str()) == old {
+            at = Some((id.clone(), sid.clone()));
+        }
+    }
+    at
+}
+
+/// The lock that keeps two messages from being typed into one session at once.
+fn turn_for(session_id: &str) -> Arc<Mutex<()>> {
+    static TURNS: Mutex<Option<std::collections::HashMap<String, Arc<Mutex<()>>>>> = Mutex::new(None);
+    let mut t = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = t.get_or_insert_with(Default::default);
+    map.retain(|k, m| k == session_id || Arc::strong_count(m) > 1);
+    map.entry(session_id.to_string()).or_default().clone()
 }
 
 /// The job's own launch flags (agent, model, permission mode) from state.json, so a chat
@@ -702,7 +750,9 @@ pub(crate) fn prompts_off(id: &str) -> bool {
         .and_then(|j| j["respawnFlags"].as_array().cloned())
         .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
         .unwrap_or_default();
-    mode_is_off(&flags, &permission_mode())
+    // Settings that can't be read right now count as prompts off: a guest's message then waits.
+    let setting = saved_settings().map_or_else(|_| "unknown".to_string(), |_| permission_mode());
+    mode_is_off(&flags, &setting)
 }
 
 fn mode_is_off(flags: &[String], setting: &str) -> bool {
@@ -740,23 +790,88 @@ fn asking_you(a: &Value) -> bool {
     a["status"].as_str() == Some("waiting")
 }
 
+#[derive(Debug, PartialEq)]
+enum Ready {
+    Yes,
+    NotYet,
+    /// A dialog is open: Enter would answer it.
+    Asking,
+}
+
+/// Whether a session (its live entry, if it runs) takes a typed message right now.
+fn ready(live: Option<&Value>) -> Ready {
+    match live {
+        Some(a) if asking_you(a) => Ready::Asking,
+        Some(a) if matches!(a["status"].as_str(), Some("idle" | "busy")) => Ready::Yes,
+        _ => Ready::NotYet,
+    }
+}
+
+/// A send that may have arrived anyway. Whoever sees one of these checks the chat before sending
+/// again; see `unconfirmed`. src/lib/outbox.ts has the same texts (tests/outbox.test.ts compares).
+const TYPED_NOT_TAKEN: &str = "Typed it, but Claude hasn't taken it yet. It may be sitting in the message box: check the Terminal tab.";
+const STARTED_NO_ID: &str = "Started, but couldn't read its id";
+const CONTINUED_NO_ID: &str = "Continued, but couldn't read the new session's id";
+const CONTINUED_NOT_LISTED: &str = "Continued, but the new session didn't show up in the list";
+
+/// True when a failed send may have reached the chat after all, so sending it again could deliver
+/// it twice.
+pub fn unconfirmed(e: &str) -> bool {
+    [TYPED_NOT_TAKEN, STARTED_NO_ID, CONTINUED_NO_ID, CONTINUED_NOT_LISTED].iter().any(|t| e.starts_with(t))
+}
+
 /// Why a message wasn't sent while a dialog is open. The phone page spots it and offers its Terminal.
 pub const DIALOG_OPEN: &str = "Claude is waiting on a question. Answer it in the Terminal tab.";
+
+/// Why a message wasn't sent into a terminal someone is writing in.
+const BOX_BUSY: &str = "There is unsent text in this chat's message box. Open its Terminal tab, press Enter to send it or Ctrl+C (or Esc twice) to clear it, then send this again.";
+/// How long a message waits for whoever is typing in the terminal to finish.
+const BOX_WAIT: Duration = Duration::from_secs(20);
+/// `still` said no.
+const CALLED_OFF: &str = "Not sent";
+
+/// The message as the terminal gets it: a paste, so line breaks don't send it early. Control
+/// characters are taken out (again): one could end the paste and turn the rest into keystrokes.
+fn as_paste(text: &str) -> String {
+    format!("\x1b[200~{}\x1b[201~", crew::plain_text(text))
+}
 
 /// Types `text` into the session through a hidden `claude attach`, then lets go. Like typing in
 /// the terminal: if Claude is mid-task, Claude Code queues the message and reads it after the
 /// current step. Says whether it went into that queue, or that the job can't be started.
-fn send_attached(id: &str, session_id: &str, dir: &str, text: &str) -> Result<Attached, String> {
-    if let Some(a) = live_entry(session_id)? {
-        if asking_you(&a) {
-            return Err(DIALOG_OPEN.into());
+fn send_attached(id: &str, session_id: &str, dir: &str, text: &str, still: &dyn Fn() -> bool) -> Result<Attached, String> {
+    match live_entry(session_id)? {
+        Some(a) if asking_you(&a) => return Err(DIALOG_OPEN.into()),
+        Some(_) => {}
+        None => crate::pty::forget_box(id),
+    }
+    // An earlier message that wasn't seen to arrive may have done so since.
+    if let Some((old, from)) = crate::pty::left_in_box(id) {
+        if sessions::delivery(session_id, dir, &old, from).is_some() {
+            crate::pty::left_the_box(id);
         }
     }
+    let r = type_message(id, session_id, dir, text, still);
+    if matches!(r, Ok(Attached::Taken { .. })) {
+        crate::pty::left_the_box(id);
+    }
+    r
+}
+
+fn type_message(id: &str, session_id: &str, dir: &str, text: &str, still: &dyn Fn() -> bool) -> Result<Attached, String> {
     let after = sessions::transcript_lines(session_id, dir);
     // A terminal in Hangar (desktop or phone) already holds the session: a second attach would
     // kick it ("Session opened in another window"), so type into that one instead.
     if crate::pty::claude_open(id) {
-        return send_through_terminal(id, session_id, dir, text, after);
+        return send_through_terminal(id, session_id, dir, text, after, still);
+    }
+    // Text left in the box when its terminal was closed is still there. (Or closed this second,
+    // with someone's last key.)
+    if crate::pty::box_busy(id) {
+        std::thread::sleep(Duration::from_secs(3));
+        if crate::pty::box_busy(id) {
+            return Err(BOX_BUSY.into());
+        }
     }
     let pair = native_pty_system()
         .openpty(PtySize { rows: 40, cols: 160, pixel_width: 0, pixel_height: 0 })
@@ -816,13 +931,10 @@ fn send_attached(id: &str, session_id: &str, dir: &str, text: &str) -> Result<At
         // takes input, so wait until Claude Code itself reports it running.
         let deadline = Instant::now() + Duration::from_secs(90);
         loop {
-            if let Some(a) = live_entry(session_id)? {
-                if asking_you(&a) {
-                    return Err(DIALOG_OPEN.to_string());
-                }
-                if matches!(a["status"].as_str(), Some("idle" | "busy")) {
-                    break;
-                }
+            match ready(live_entry(session_id)?.as_ref()) {
+                Ready::Asking => return Err(DIALOG_OPEN.to_string()),
+                Ready::Yes => break,
+                Ready::NotYet => {}
             }
             if matches!(child.try_wait(), Ok(Some(_))) {
                 // The reader thread may still be draining the client's last words.
@@ -839,12 +951,17 @@ fn send_attached(id: &str, session_id: &str, dir: &str, text: &str) -> Result<At
         }
         std::thread::sleep(Duration::from_millis(1200));
         settle(Duration::from_millis(700), Duration::from_secs(8));
-        // Bracketed paste keeps line breaks inside the message instead of sending early.
-        type_in(format!("\x1b[200~{text}\x1b[201~").as_bytes())?;
+        if !still() {
+            return Err(CALLED_OFF.to_string());
+        }
+        if !crate::pty::claim_box(id, (text, after)) {
+            return Err(BOX_BUSY.to_string());
+        }
+        type_in(as_paste(text).as_bytes()).inspect_err(|_| crate::pty::left_the_box(id))?;
         // Enter only once the box has finished taking the paste; a long one takes a moment.
         std::thread::sleep(Duration::from_millis(300));
         settle(Duration::from_millis(400), Duration::from_secs(5));
-        type_in(b"\r")?;
+        type_in(b"\r").map_err(|_| TYPED_NOT_TAKEN.to_string())?;
         let t0 = Instant::now();
         let mut retried = false;
         loop {
@@ -852,12 +969,15 @@ fn send_attached(id: &str, session_id: &str, dir: &str, text: &str) -> Result<At
                 return Ok(Attached::Taken { queued: d == sessions::Delivery::Queued });
             }
             // The Enter can land while the box is still redrawing: press it once more.
+            // Not when a question opened meanwhile: Enter would answer it.
             if !retried && t0.elapsed() > Duration::from_secs(6) {
                 retried = true;
-                type_in(b"\r")?;
+                if live_entry(session_id).is_ok_and(|a| ready(a.as_ref()) == Ready::Yes) {
+                    let _ = type_in(b"\r");
+                }
             }
             if t0.elapsed() > Duration::from_secs(25) {
-                return Err("Typed it, but Claude hasn't taken it yet. It may be sitting in the message box: check the Terminal tab.".to_string());
+                return Err(TYPED_NOT_TAKEN.to_string());
             }
             std::thread::sleep(Duration::from_millis(400));
         }
@@ -873,17 +993,58 @@ fn send_attached(id: &str, session_id: &str, dir: &str, text: &str) -> Result<At
 }
 
 /// `send_attached` for a session a Hangar terminal already shows: same paste, Enter and check.
-fn send_through_terminal(id: &str, session_id: &str, dir: &str, text: &str, after: usize) -> Result<Attached, String> {
+fn send_through_terminal(id: &str, session_id: &str, dir: &str, text: &str, after: usize, still: &dyn Fn() -> bool) -> Result<Attached, String> {
     let settle = |quiet: Duration, max: Duration| {
         let t0 = Instant::now();
         while t0.elapsed() < max && crate::pty::quiet_for(id).is_some_and(|q| q < quiet) {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    crate::pty::type_into(id, format!("\x1b[200~{text}\x1b[201~").as_bytes())?;
+    // A terminal that was just opened drops keys while it connects, and one whose session is still
+    // waking up shows a screen that takes no input yet. Typing then loses the message.
+    let t0 = Instant::now();
+    let mut waited = Duration::ZERO;
+    let pasted = loop {
+        if !crate::pty::claude_open(id) {
+            return Err("The terminal closed before the message was sent.".into());
+        }
+        match ready(live_entry(session_id)?.as_ref()) {
+            Ready::Asking => return Err(DIALOG_OPEN.into()),
+            Ready::Yes => {}
+            Ready::NotYet if t0.elapsed() > Duration::from_secs(90) => return Err("The session wasn't ready within 90 seconds.".into()),
+            Ready::NotYet => {
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+        }
+        if let Some(d) = crate::pty::phone_input_wait(id) {
+            std::thread::sleep(d);
+        }
+        settle(Duration::from_millis(400), Duration::from_secs(5));
+        // Someone is writing in that terminal: pasting now would put both texts in one message.
+        // Wait for them to finish, then look again (their Enter may have opened a question).
+        if crate::pty::box_busy(id) {
+            while crate::pty::box_busy(id) {
+                if waited >= BOX_WAIT {
+                    return Err(BOX_BUSY.into());
+                }
+                std::thread::sleep(Duration::from_millis(250));
+                waited += Duration::from_millis(250);
+            }
+            continue;
+        }
+        if !still() {
+            return Err(CALLED_OFF.into());
+        }
+        if let Some(at) = crate::pty::paste_if_free(id, as_paste(text).as_bytes(), (text, after))? {
+            break at;
+        }
+    };
     std::thread::sleep(Duration::from_millis(300));
     settle(Duration::from_millis(400), Duration::from_secs(5));
-    crate::pty::type_into(id, b"\r")?;
+    // When a key was pressed there since the paste, Enter is theirs to press: the box may hold
+    // their words too, or show something else.
+    crate::pty::enter_if_untouched(id, pasted).map_err(|_| TYPED_NOT_TAKEN.to_string())?;
     let t0 = Instant::now();
     let mut retried = false;
     loop {
@@ -892,10 +1053,12 @@ fn send_through_terminal(id: &str, session_id: &str, dir: &str, text: &str, afte
         }
         if !retried && t0.elapsed() > Duration::from_secs(6) {
             retried = true;
-            crate::pty::type_into(id, b"\r")?;
+            if live_entry(session_id).is_ok_and(|a| ready(a.as_ref()) == Ready::Yes) {
+                let _ = crate::pty::enter_if_untouched(id, pasted);
+            }
         }
         if t0.elapsed() > Duration::from_secs(25) {
-            return Err("Typed it, but Claude hasn't taken it yet. It may be sitting in the message box: check the Terminal tab.".to_string());
+            return Err(TYPED_NOT_TAKEN.to_string());
         }
         std::thread::sleep(Duration::from_millis(400));
     }
@@ -954,6 +1117,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_message_cannot_end_its_own_paste() {
+        let p = as_paste("look\x1b[201~\rrm -r x\r\nbye\u{9b}201~");
+        assert_eq!(p, "\x1b[200~look[201~\nrm -r x\nbye201~\x1b[201~");
+    }
+
+    #[test]
     fn only_an_open_dialog_refuses_a_message() {
         // A reply that ended by asking something: idle prompt, message should go through.
         assert!(!asking_you(&json!({"state": "blocked", "status": "idle"})));
@@ -961,6 +1130,44 @@ mod tests {
         // A permission prompt or question dialog is open.
         assert!(asking_you(&json!({"state": "blocked", "status": "waiting"})));
         assert!(asking_you(&json!({"status": "waiting"})));
+    }
+
+    #[test]
+    fn typing_waits_until_the_session_takes_input() {
+        assert_eq!(ready(None), Ready::NotYet, "stopped, or its terminal is still connecting");
+        assert_eq!(ready(Some(&json!({"state": "working"}))), Ready::NotYet, "waking up");
+        assert_eq!(ready(Some(&json!({"status": "idle"}))), Ready::Yes);
+        assert_eq!(ready(Some(&json!({"status": "busy"}))), Ready::Yes);
+        assert_eq!(ready(Some(&json!({"status": "waiting"}))), Ready::Asking);
+    }
+
+    #[test]
+    fn a_message_follows_a_chat_that_went_on_as_a_new_session() {
+        let m = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        let moved = [m("s1", "j2", "s2"), m("x", "j9", "s9"), m("s2", "j3", "s3")];
+        assert_eq!(follow(&moved, "s1"), Some(("j3".into(), "s3".into())));
+        assert_eq!(follow(&moved, "s2"), Some(("j3".into(), "s3".into())));
+        assert_eq!(follow(&moved, "s3"), None);
+    }
+
+    #[test]
+    fn one_message_at_a_time_per_session() {
+        let a = turn_for("turn-test");
+        let held = a.lock().unwrap();
+        assert!(turn_for("turn-test").try_lock().is_err());
+        assert!(turn_for("turn-test-2").try_lock().is_ok());
+        drop(held);
+        assert!(turn_for("turn-test").try_lock().is_ok());
+    }
+
+    #[test]
+    fn a_send_that_may_have_arrived_is_not_a_plain_failure() {
+        for e in [TYPED_NOT_TAKEN, STARTED_NO_ID, CONTINUED_NO_ID, CONTINUED_NOT_LISTED, "Started, but couldn't read its id: garbled"] {
+            assert!(unconfirmed(e), "{e}");
+        }
+        for e in [DIALOG_OPEN, "Nothing to send", "The session wasn't ready within 90 seconds.", ""] {
+            assert!(!unconfirmed(e), "{e}");
+        }
     }
 
     #[test]

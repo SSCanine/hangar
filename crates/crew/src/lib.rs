@@ -34,8 +34,8 @@ mod repo;
 mod talk;
 mod usage;
 
-pub use chat::{ShareView, SuggestionView};
-pub use host::{Change, ChatLine, ChatRef, Host};
+pub use chat::{plain_text, ShareView, SuggestionView};
+pub use host::{Change, ChatLine, ChatRef, Host, Unconfirmed};
 pub use repo::ProposalView;
 pub use usage::{clean_usage, FriendUsage};
 pub use assist::{AssistStatus, LogEntry as AssistLogEntry};
@@ -48,7 +48,7 @@ use iroh::endpoint::{presets, Connection};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -147,6 +147,18 @@ struct Inner {
     assist: assist::Hub,
     /// One partner link log write at a time.
     partner: Mutex<()>,
+    /// Guest messages on their way (waiting for their turn or being typed), so two clicks never
+    /// send one twice.
+    queued: Mutex<HashSet<String>>,
+    /// The ones being typed into a chat right now: too late to call them off.
+    sending: Mutex<HashSet<String>>,
+    /// Auto-accepted messages kept back behind an unconfirmed one, in order. They go when it is
+    /// found in the chat.
+    held: Mutex<Vec<String>>,
+    /// One send at a time per chat (see [`Crew::queue_for`]).
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Requests that must take effect once, with their answers, newest last (see [`Crew::once`]).
+    done: Mutex<VecDeque<(String, Arc<tokio::sync::Mutex<Option<Value>>>)>>,
     /// Shared folders: what is known about each copy, and one change at a time.
     folders: folder::Hub,
 }
@@ -158,10 +170,15 @@ fn load_key(dir: &Path) -> Result<SecretKey> {
 /// Reads (or makes, the first time) the endpoint key kept in `dir/name`.
 pub(crate) fn load_key_file(dir: &Path, name: &str) -> Result<SecretKey> {
     let f = dir.join(name);
-    if let Ok(t) = std::fs::read_to_string(&f) {
-        let b = hex::decode(t.trim()).with_context(|| format!("{name} is damaged"))?;
-        let arr: [u8; 32] = b.try_into().map_err(|_| anyhow!("{name} is damaged"))?;
-        return Ok(SecretKey::from_bytes(&arr));
+    match std::fs::read_to_string(&f) {
+        Ok(t) => {
+            let b = hex::decode(t.trim()).with_context(|| format!("{name} is damaged"))?;
+            let arr: [u8; 32] = b.try_into().map_err(|_| anyhow!("{name} is damaged"))?;
+            return Ok(SecretKey::from_bytes(&arr));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // Making a new key here would end every pairing.
+        Err(e) => return Err(anyhow!("couldn't read {name}: {e}")),
     }
     std::fs::create_dir_all(dir)?;
     let mut b = [0u8; 32];
@@ -197,6 +214,7 @@ impl Crew {
     /// starts answering paired peers. `app` is shown to peers, e.g. "Hangar 0.1.0".
     pub async fn start(dir: &Path, app: &str, host: Arc<dyn Host>, net: Net) -> Result<Crew> {
         let key = load_key(dir)?;
+        let state = store::load(dir).context("couldn't read Crew's settings (crew.json)")?;
         let builder = match net {
             Net::Internet => Endpoint::builder(presets::N0).dns_resolver(dns::resolver()),
             Net::Local => Endpoint::builder(presets::Minimal),
@@ -216,7 +234,7 @@ impl Crew {
                 app: app.to_string(),
                 ep,
                 host,
-                state: Mutex::new(store::load(dir)),
+                state: Mutex::new(state),
                 invites: Mutex::new(Vec::new()),
                 bad_invites: AtomicU32::new(0),
                 conns: tokio::sync::Mutex::new(HashMap::new()),
@@ -224,6 +242,11 @@ impl Crew {
                 talk: Mutex::new(()),
                 assist: assist::Hub::new(host_desk),
                 partner: Mutex::new(()),
+                queued: Mutex::new(HashSet::new()),
+                sending: Mutex::new(HashSet::new()),
+                held: Mutex::new(Vec::new()),
+                turns: Mutex::new(HashMap::new()),
+                done: Mutex::new(VecDeque::new()),
                 folders: folder::Hub::load(dir),
             }),
         };
@@ -420,6 +443,44 @@ impl Crew {
         Ok(out)
     }
 
+    /// Waits for this caller's turn with `key`, in the order they asked. Two messages typed into one
+    /// chat at the same moment would end up glued together or lost.
+    async fn queue_for(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let m = {
+            let mut t = self.inner.turns.lock().unwrap_or_else(|e| e.into_inner());
+            t.retain(|k, m| k == key || Arc::strong_count(m) > 1);
+            t.entry(key.to_string()).or_default().clone()
+        };
+        m.lock_owned().await
+    }
+
+    /// Runs `f` once for `key`. A second request with the same key (the sender's connection dropped
+    /// before our answer reached it, and it asked again) waits for the first and gets its answer.
+    /// Only a success is kept: after a refusal the sender may try again.
+    async fn once(&self, key: String, f: impl std::future::Future<Output = Result<Value>>) -> Result<Value> {
+        let slot = {
+            let mut done = self.inner.done.lock().unwrap_or_else(|e| e.into_inner());
+            match done.iter().find(|(k, _)| *k == key) {
+                Some((_, s)) => s.clone(),
+                None => {
+                    let s = Arc::new(tokio::sync::Mutex::new(None));
+                    done.push_back((key, s.clone()));
+                    if done.len() > 500 {
+                        done.pop_front();
+                    }
+                    s
+                }
+            }
+        };
+        let mut answer = slot.lock().await;
+        if let Some(v) = &*answer {
+            return Ok(v.clone());
+        }
+        let v = f.await?;
+        *answer = Some(v.clone());
+        Ok(v)
+    }
+
     fn peer(&self, id: &str) -> Option<Peer> {
         self.lock().peers.iter().find(|p| p.id == id).cloned()
     }
@@ -580,7 +641,8 @@ impl Crew {
             Request::Hello { .. } => unreachable!(),
             Request::Shares => Ok((self.shares_for(remote), Vec::new())),
             Request::ChatRead { share, after } => self.serve_chat_read(remote, &share, after).await.map(|v| (v, Vec::new())),
-            Request::Suggest { share, text } => self.serve_suggest(remote, &share, &text).await.map(|v| (v, Vec::new())),
+            Request::Suggest { share, text, key } if !key.is_empty() => self.once(format!("suggest {remote} {key}"), self.serve_suggest(remote, &share, &text)).await.map(|v| (v, Vec::new())),
+            Request::Suggest { share, text, .. } => self.serve_suggest(remote, &share, &text).await.map(|v| (v, Vec::new())),
             Request::RepoFetch { share, have } => self.serve_repo_fetch(remote, &share, have).await,
             Request::RepoPropose { share, title, branch, base } => {
                 self.serve_repo_propose(remote, &share, &title, &branch, &base, blob).await.map(|v| (v, Vec::new()))
@@ -592,7 +654,10 @@ impl Crew {
             }
             Request::Usage => self.serve_usage(remote).await.map(|v| (v, Vec::new())),
             Request::TalkRead { share, after } => self.serve_talk_read(remote, &share, after).map(|v| (v, Vec::new())),
-            Request::TalkPost { share, text, picture } => self.serve_talk_post(remote, &share, &text, picture.as_deref(), blob).map(|v| (v, Vec::new())),
+            Request::TalkPost { share, text, picture, key } if !key.is_empty() => {
+                self.once(format!("talk {remote} {key}"), async { self.serve_talk_post(remote, &share, &text, picture.as_deref(), blob) }).await.map(|v| (v, Vec::new()))
+            }
+            Request::TalkPost { share, text, picture, .. } => self.serve_talk_post(remote, &share, &text, picture.as_deref(), blob).map(|v| (v, Vec::new())),
             Request::TalkPicture { share, file } => self.serve_talk_picture(remote, &share, &file),
             Request::AssistAsk { id, kind, reason } => self.serve_assist_ask(remote, &id, kind, &reason).await.map(|v| (v, Vec::new())),
             Request::AssistWatch { .. } => bail!("unexpected"),
@@ -600,8 +665,8 @@ impl Crew {
             Request::AssistScreen { id, screen } => self.serve_assist_screen(remote, &id, screen).map(|v| (v, Vec::new())),
             Request::AssistStop { id } => self.serve_assist_stop(remote, &id).map(|v| (v, Vec::new())),
             Request::PartnerJoin { share, v } => self.serve_partner_join(remote, &share, v).await.map(|v| (v, Vec::new())),
-            Request::PartnerSay { msg, humans } => self.serve_partner_say(remote, msg, humans).await.map(|v| (v, Vec::new())),
-            Request::PartnerDeliver { msg } => self.serve_partner_deliver(remote, msg).await.map(|v| (v, Vec::new())),
+            Request::PartnerSay { msg, humans } => self.once(format!("say {remote} {} {} {}", msg.link, msg.seq, msg.ts), self.serve_partner_say(remote, msg, humans)).await.map(|v| (v, Vec::new())),
+            Request::PartnerDeliver { msg } => self.once(format!("deliver {remote} {} {} {}", msg.link, msg.seq, msg.ts), self.serve_partner_deliver(remote, msg)).await.map(|v| (v, Vec::new())),
             Request::PartnerRead { share, after } => self.serve_partner_read(remote, &share, after).map(|v| (v, Vec::new())),
             Request::PartnerControl { link, action } => self.serve_partner_control(remote, &link, action).map(|v| (v, Vec::new())),
             Request::FolderList { share } => self.serve_folder_list(remote, &share).await.map(|v| (v, Vec::new())),

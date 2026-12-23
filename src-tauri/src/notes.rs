@@ -149,12 +149,11 @@ impl Notes {
         if let Some(d) = self.file.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        let tmp = self.file.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(f).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec_pretty(f).map_err(|e| e.to_string())?;
         if self.file.exists() {
             let _ = std::fs::copy(&self.file, self.file.with_extension("json.bak"));
         }
-        std::fs::rename(&tmp, &self.file).map_err(|e| e.to_string())
+        crate::fsx::write_atomic(&self.file, &bytes).map_err(|e| e.to_string())
     }
 
     fn edit<T>(&self, f: impl FnOnce(&mut File) -> Result<T, String>) -> Result<T, String> {

@@ -144,7 +144,7 @@ export function RemoteCard() {
                 </div>
                 <div className="font-mono text-[34px] tracking-[0.25em] text-gold my-1">{st.pairing.code}</div>
                 <div className="text-[12.5px] text-faint">
-                  Works for {left} more min, on several devices. Safari and a Home Screen icon each pair once.
+                  Works once, for {left} more min. Every phone needs its own code, and so does a Home Screen icon next to Safari.
                 </div>
                 <button onClick={() => void run(api.remotePairCancel())} className="mt-2 h-7 px-2.5 rounded-md text-dim hover:text-moon hover:bg-raise text-[13px]">
                   Done pairing

@@ -94,7 +94,7 @@ pub async fn panel_settings_set(app: AppHandle, settings: PanelSettings) -> Resu
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    std::fs::write(&path, serde_json::to_string_pretty(&s).unwrap_or_default()).map_err(|e| e.to_string())?;
+    crate::fsx::write_atomic(&path, serde_json::to_string_pretty(&s).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
     let on = !s.hotkey.is_empty();
     with(&app, |i| i.settings = s);
     if on {

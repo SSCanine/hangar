@@ -1,5 +1,7 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { skipUnchanged } from "./persistSkip";
+import { safeStorage } from "./safeStorage";
 import type { ClaudeChatRef, Conversation, GpuStats, OutItem, Registry, RolesConfig, SysStats, Tool, ToolStatus, View } from "./types";
 import type { InboxItem } from "./api";
 import type { Brief } from "./brief";
@@ -251,6 +253,15 @@ export const useStore = create<State>()(
     {
       name: "hangar",
       version: 1,
+      // Polls change the store every few seconds; only a change to a saved field is written.
+      // A full storage must not break every later change; see safeStorage.ts.
+      storage: skipUnchanged(
+        createJSONStorage<Persisted>(() =>
+          safeStorage(localStorage, () =>
+            setTimeout(() => useStore.getState().toast("Hangar couldn't save its settings: the storage is full. Delete some old assistant chats.", "bad")),
+          ),
+        ),
+      ),
       partialize: (s): Persisted => ({
         view: s.view,
         openTools: s.openTools,
@@ -285,4 +296,4 @@ export const useStore = create<State>()(
   ),
 );
 
-export const toolById = (s: State, id: string): Tool | undefined => s.registry?.tools.find((t) => t.id === id);
+export const toolById = (s: Pick<State, "registry">, id: string): Tool | undefined => s.registry?.tools.find((t) => t.id === id);

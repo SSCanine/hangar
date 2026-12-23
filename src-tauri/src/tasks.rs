@@ -171,34 +171,71 @@ fn clean(s: Option<String>) -> String {
     s.unwrap_or_default().trim().to_string()
 }
 
-/// Keeps other Hangar processes (the app and a `task` command) from writing at the same moment.
-struct FileLock(PathBuf);
+/// A lock older than this was left behind by a crash.
+const LOCK_STALE: Duration = Duration::from_secs(10);
+
+/// Keeps other Hangar processes (the app and a `task` command) from writing at the same moment:
+/// the lock file's path and the token written in it. Dropping it removes the lock file while it
+/// still holds that token.
+struct FileLock(PathBuf, String);
 
 impl FileLock {
     fn take(file: &Path) -> FileLock {
         let lock = file.with_extension("json.lock");
+        let mut b = [0u8; 8];
+        let _ = getrandom::fill(&mut b);
+        let token = format!("{}-{:016x}", std::process::id(), u64::from_le_bytes(b));
         let start = Instant::now();
         loop {
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
-                Ok(_) => break,
+                Ok(mut f) => {
+                    let _ = std::io::Write::write_all(&mut f, token.as_bytes());
+                    break;
+                }
                 Err(_) if start.elapsed() < Duration::from_secs(3) => {
-                    // A lock left behind by a crash is stale after a few seconds.
-                    let old = std::fs::metadata(&lock).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-                    if old.is_some_and(|d| d > Duration::from_secs(10)) {
-                        let _ = std::fs::remove_file(&lock);
+                    if stale(&lock) {
+                        break_stale(&lock);
                     }
                     std::thread::sleep(Duration::from_millis(40));
                 }
                 Err(_) => break, // go ahead rather than hang
             }
         }
-        FileLock(lock)
+        FileLock(lock, token)
     }
 }
 
 impl Drop for FileLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        // This one may never have got the lock (see `take`), or had it broken: leave another writer's.
+        if std::fs::read_to_string(&self.0).is_ok_and(|t| t == self.1) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
+/// Whether the file is older than LOCK_STALE. A missing file is not stale.
+fn stale(path: &Path) -> bool {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > LOCK_STALE)
+}
+
+/// Removes a stale lock. Writers that find the same stale lock at once take turns under
+/// `<lock>.break` and look again under it, so none removes the fresh lock another has just taken
+/// in its place. A break lock left by a crash is itself broken once stale.
+fn break_stale(path: &Path) {
+    let guard = path.with_extension("lock.break");
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&guard) {
+        Ok(f) => {
+            drop(f);
+            if stale(path) {
+                let _ = std::fs::remove_file(path);
+            }
+            let _ = std::fs::remove_file(&guard);
+        }
+        Err(_) if stale(&guard) => {
+            let _ = std::fs::remove_file(&guard);
+        }
+        Err(_) => {}
     }
 }
 
@@ -225,23 +262,12 @@ impl Tasks {
         if let Some(d) = self.file.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        let tmp = self.file.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(f).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec_pretty(f).map_err(|e| e.to_string())?;
         if self.file.exists() {
             let _ = std::fs::copy(&self.file, self.file.with_extension("json.bak"));
         }
-        // A reader can hold the file for a moment; try again briefly.
-        let mut tries = 0;
-        loop {
-            match std::fs::rename(&tmp, &self.file) {
-                Ok(()) => return Ok(()),
-                Err(_) if tries < 20 => {
-                    tries += 1;
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                Err(e) => return Err(e.to_string()),
-            }
-        }
+        // Tried again for a moment when a reader holds the file.
+        crate::fsx::write_atomic(&self.file, &bytes).map_err(|e| e.to_string())
     }
 
     fn edit<T>(&self, f: impl FnOnce(&mut File) -> Result<T, String>) -> Result<T, String> {
@@ -819,5 +845,53 @@ mod tests {
         assert!(s.contains("-w me") && s.contains("-w claude"));
         assert!(!s.contains('\u{2014}') && !s.contains(';'), "no em dashes, and no semicolons for Windows Terminal");
         assert!(s.len() < 1000, "kept short");
+    }
+
+    #[test]
+    fn a_lock_held_by_another_writer_is_left_to_it() {
+        let s = temp();
+        let dir = s.path().parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let mine = FileLock::take(s.path());
+        let lock = mine.0.clone();
+        // Held too long: another writer broke it and holds a lock of its own now.
+        std::fs::write(&lock, "another writer").unwrap();
+        drop(mine);
+        assert!(lock.exists(), "dropping a lock never removes another writer's lock");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_one_writer_at_a_time_when_several_break_a_stale_lock() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+        for round in 0..20 {
+            let s = temp();
+            let dir = s.path().parent().unwrap().to_path_buf();
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = std::fs::File::create(s.path().with_extension("json.lock")).unwrap();
+            f.set_modified(std::time::SystemTime::now() - Duration::from_secs(11)).unwrap();
+            drop(f);
+            let (inside, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            let start = Arc::new(Barrier::new(6));
+            let writers: Vec<_> = (0..6)
+                .map(|_| {
+                    let (file, inside, most, start) = (s.path().to_path_buf(), inside.clone(), most.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        let lock = FileLock::take(&file);
+                        most.fetch_max(inside.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(5));
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                        drop(lock);
+                    })
+                })
+                .collect();
+            for w in writers {
+                w.join().unwrap();
+            }
+            assert_eq!(most.load(Ordering::SeqCst), 1, "round {round}: two writers held the lock at once");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
