@@ -126,8 +126,16 @@ function TermPane({ c, visible, onExit }: { c: ChatSession; visible: boolean; on
       phone: setPhone,
       exit: () => setEnded(true),
     });
+    // xterm.js can turn the wheel into arrow keys, in the same event. They still go to Claude, but
+    // don't count as someone typing.
+    let wheel = false;
+    t.attachCustomWheelEventHandler(() => {
+      wheel = true;
+      setTimeout(() => (wheel = false), 0);
+      return true;
+    });
     const sub = t.onData((d) => {
-      if (replaying === 0) void api.ptyWrite(key, d).catch(() => {});
+      if (replaying === 0) void api.ptyWrite(key, d, wheel).catch(() => {});
     });
     const { args } = launch(c);
     void api.ptyOpen(key, "claude", args, c.cwd, t.cols, t.rows).catch((e) => t.write(`\r\n${errText(e)}\r\n`));

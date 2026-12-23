@@ -522,13 +522,15 @@ async function api(path, body, method) {
 // fetch with Hangar's error handling: a JSON reply, or an Error with Hangar's message.
 async function request(path, opt) {
   let r;
-  try { r = await fetch(path, opt); } catch (e) { setConn(false); throw new Error("Can't reach Hangar. Is the PC on and Phone remote switched on?"); }
+  // `lost`: no answer from Hangar itself, so it may have done what was asked all the same.
+  const offline = navigator.onLine === false;
+  try { r = await fetch(path, opt); } catch (e) { setConn(false); throw Object.assign(new Error("Can't reach Hangar. Is the PC on and Phone remote switched on?"), { lost: !offline }); }
   if (r.status === 401 && path !== "/api/pair") { setConn(true); logout(); throw new Error("This phone isn't paired anymore."); }
   const data = await r.json().catch(() => ({}));
   // A 5xx or 403 without Hangar's own error: something between the phone and Hangar answered instead.
   if (!data.error && (r.status >= 500 || r.status === 403)) {
     setConn(false);
-    throw new Error("Hangar isn't answering: the PC may be off, Hangar closed, or this phone is off the home Wi-Fi.");
+    throw Object.assign(new Error("Hangar isn't answering: the PC may be off, Hangar closed, or this phone is off the home Wi-Fi."), { lost: r.status >= 500 });
   }
   setConn(true);
   if (!r.ok) { const e = new Error(data.error || ("Error " + r.status)); e.status = r.status; e.data = data; throw e; }
@@ -1073,7 +1075,7 @@ async function sendChat() {
     loadChat(false);
   } catch (e) {
     // It may have arrived all the same: with the text back in the box, Send would deliver it twice.
-    const unsure = !!(e.data && e.data.unconfirmed);
+    const unsure = !!(e.lost || (e.data && e.data.unconfirmed));
     p.state = (unsure ? "Not confirmed: " : "Not sent: ") + e.message;
     // A dialog is open: the answer goes in the Terminal. The text stays in the box for after.
     p.dialog = !!(e.data && e.data.dialog);

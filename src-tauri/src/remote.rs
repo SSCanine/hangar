@@ -130,11 +130,13 @@ impl Ctx {
     /// What remote.json says: nothing yet when there is no such file, an error when there is one
     /// that can't be read or understood.
     fn read(&self) -> Result<Config, String> {
+        // Held from the read to the note, so an older version never replaces a newer one in `last`.
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         let mut tries = 0;
         let bytes = loop {
             match std::fs::read(self.path()) {
                 Ok(b) => break b,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(last.insert(Config::default()).clone()),
                 // Held by a backup or a virus scanner for a moment.
                 Err(_) if tries < 5 => tries += 1,
                 Err(e) => return Err(format!("Couldn't read the phone settings (remote.json): {e}")),
@@ -143,7 +145,7 @@ impl Ctx {
         };
         let c: Config = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
             .map_err(|e| format!("The phone settings are damaged ({e}). To start over, rename remote.json in Hangar's data folder; each phone then pairs again."))?;
-        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(c.clone());
+        *last = Some(c.clone());
         Ok(c)
     }
 
@@ -163,6 +165,9 @@ impl Ctx {
         let _ = std::fs::create_dir_all(&self.dir);
         let tmp = self.dir.join("remote.json.tmp");
         std::fs::write(&tmp, serde_json::to_string_pretty(&c).unwrap_or_default()).map_err(|e| e.to_string())?;
+        // Nobody reads between the rename and the note: a phone unpaired here must not get back in
+        // on the old copy when the file is locked right after.
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         let mut tries = 0;
         // A reader holding the file open can make the replace fail for a moment on Windows.
         while let Err(e) = std::fs::rename(&tmp, self.path()) {
@@ -173,6 +178,7 @@ impl Ctx {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        *last = Some(c);
         Ok(out)
     }
 
@@ -1669,9 +1675,18 @@ mod tests {
         assert_eq!(ask().await.unwrap().status(), 503);
         std::fs::write(ctx.path(), &good).unwrap();
         assert_eq!(ask().await.unwrap().status(), 200);
+        // Unpaired, and the file can't be read right after: still unpaired.
+        ctx.edit(|c| c.devices.clear()).unwrap();
+        std::fs::write(ctx.path(), half).unwrap();
+        assert!(ctx.load().devices.is_empty());
+        std::fs::write(ctx.path(), &good).unwrap();
+        assert_eq!(ask().await.unwrap().status(), 200);
         // No file at all is a fresh start.
         std::fs::remove_file(ctx.path()).unwrap();
         assert_eq!(ask().await.unwrap().status(), 401);
+        std::fs::write(ctx.path(), half).unwrap();
+        assert!(ctx.load().devices.is_empty(), "not the phones from before the fresh start");
+        std::fs::remove_file(ctx.path()).unwrap();
         ctx.edit(|c| c.enabled = true).unwrap();
     }
 

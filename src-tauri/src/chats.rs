@@ -824,7 +824,7 @@ pub fn unconfirmed(e: &str) -> bool {
 pub const DIALOG_OPEN: &str = "Claude is waiting on a question. Answer it in the Terminal tab.";
 
 /// Why a message wasn't sent into a terminal someone is writing in.
-const BOX_BUSY: &str = "There is unsent text in this chat's Terminal tab. Send it or clear it there, then send this again.";
+const BOX_BUSY: &str = "There is unsent text in this chat's message box. Open its Terminal tab, press Enter to send it or Ctrl+C (or Esc twice) to clear it, then send this again.";
 /// How long a message waits for whoever is typing in the terminal to finish.
 const BOX_WAIT: Duration = Duration::from_secs(20);
 /// `still` said no.
@@ -840,16 +840,38 @@ fn as_paste(text: &str) -> String {
 /// the terminal: if Claude is mid-task, Claude Code queues the message and reads it after the
 /// current step. Says whether it went into that queue, or that the job can't be started.
 fn send_attached(id: &str, session_id: &str, dir: &str, text: &str, still: &dyn Fn() -> bool) -> Result<Attached, String> {
-    if let Some(a) = live_entry(session_id)? {
-        if asking_you(&a) {
-            return Err(DIALOG_OPEN.into());
+    match live_entry(session_id)? {
+        Some(a) if asking_you(&a) => return Err(DIALOG_OPEN.into()),
+        Some(_) => {}
+        None => crate::pty::forget_box(id),
+    }
+    // An earlier message that wasn't seen to arrive may have done so since.
+    if let Some((old, from)) = crate::pty::left_in_box(id) {
+        if sessions::delivery(session_id, dir, &old, from).is_some() {
+            crate::pty::left_the_box(id);
         }
     }
+    let r = type_message(id, session_id, dir, text, still);
+    if matches!(r, Ok(Attached::Taken { .. })) {
+        crate::pty::left_the_box(id);
+    }
+    r
+}
+
+fn type_message(id: &str, session_id: &str, dir: &str, text: &str, still: &dyn Fn() -> bool) -> Result<Attached, String> {
     let after = sessions::transcript_lines(session_id, dir);
     // A terminal in Hangar (desktop or phone) already holds the session: a second attach would
     // kick it ("Session opened in another window"), so type into that one instead.
     if crate::pty::claude_open(id) {
         return send_through_terminal(id, session_id, dir, text, after, still);
+    }
+    // Text left in the box when its terminal was closed is still there. (Or closed this second,
+    // with someone's last key.)
+    if crate::pty::box_busy(id) {
+        std::thread::sleep(Duration::from_secs(3));
+        if crate::pty::box_busy(id) {
+            return Err(BOX_BUSY.into());
+        }
     }
     let pair = native_pty_system()
         .openpty(PtySize { rows: 40, cols: 160, pixel_width: 0, pixel_height: 0 })
@@ -932,7 +954,10 @@ fn send_attached(id: &str, session_id: &str, dir: &str, text: &str, still: &dyn 
         if !still() {
             return Err(CALLED_OFF.to_string());
         }
-        type_in(as_paste(text).as_bytes())?;
+        if !crate::pty::claim_box(id, (text, after)) {
+            return Err(BOX_BUSY.to_string());
+        }
+        type_in(as_paste(text).as_bytes()).inspect_err(|_| crate::pty::left_the_box(id))?;
         // Enter only once the box has finished taking the paste; a long one takes a moment.
         std::thread::sleep(Duration::from_millis(300));
         settle(Duration::from_millis(400), Duration::from_secs(5));
@@ -1011,7 +1036,7 @@ fn send_through_terminal(id: &str, session_id: &str, dir: &str, text: &str, afte
         if !still() {
             return Err(CALLED_OFF.into());
         }
-        if let Some(at) = crate::pty::paste_if_free(id, as_paste(text).as_bytes())? {
+        if let Some(at) = crate::pty::paste_if_free(id, as_paste(text).as_bytes(), (text, after))? {
             break at;
         }
     };
