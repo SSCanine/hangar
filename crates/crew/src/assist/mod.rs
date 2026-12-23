@@ -511,7 +511,18 @@ impl Crew {
 
     /// Ends the session this PC shares, if any. `retry` = they wait a little before asking again.
     pub(crate) fn end_share(&self, why: &str, retry: bool) {
-        let Some(s) = lock(&self.hub().share).take() else { return };
+        // The reason and the log line are written before the session is gone: whoever sees it gone
+        // (the sharer's window, the helper's screen stream) asks for them right away.
+        let s = {
+            let mut share = lock(&self.hub().share);
+            let Some(s) = share.as_ref() else { return };
+            *lock(&self.hub().last_end) = Some((s.id.clone(), why.to_string()));
+            if s.live {
+                self.log_session(LogEntry { start: s.started, end: now_ms(), name: s.name.clone(), role: "shared".into(), control: s.control_used, how: why.into() });
+            }
+            let Some(s) = share.take() else { return };
+            s
+        };
         if let Some(a) = &s.ask {
             self.answer_waiter(a.serial, Answer::Ended);
         }
@@ -523,9 +534,7 @@ impl Crew {
                 d.unguard();
             }
             self.release_held();
-            self.log_session(LogEntry { start: s.started, end: now_ms(), name: s.name.clone(), role: "shared".into(), control: s.control_used, how: why.into() });
         }
-        *lock(&self.hub().last_end) = Some((s.id.clone(), why.to_string()));
         self.hub().share_note.notify_waiters();
         self.assist_changed();
     }
