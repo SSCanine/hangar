@@ -28,6 +28,8 @@ pub struct PanelSettings {
 #[derive(Default)]
 struct Inner {
     settings: PanelSettings,
+    /// The settings file was in use at the start and hasn't been read yet: nothing is saved over it.
+    unread: bool,
     /// The key Windows gave us, so a change can hand exactly that one back.
     registered: Option<Shortcut>,
     /// Last registration problem, shown in Settings.
@@ -51,8 +53,12 @@ fn settings_path(app: &AppHandle) -> PathBuf {
     app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("hangar")).join("sessions-panel.json")
 }
 
-fn parse_settings(text: &str) -> PanelSettings {
-    serde_json::from_str(text).unwrap_or_default()
+const IN_USE: &str = "Hangar couldn't read the saved Sessions panel settings yet, because another program is using the file. It keeps trying: open this page again in a moment.";
+
+/// The saved settings, or the defaults when there are none. An error when the file is in use: that
+/// says nothing about what is in it.
+fn load_settings(path: &std::path::Path) -> Result<PanelSettings, String> {
+    Ok(crate::fsx::read_json(path)?.unwrap_or_default())
 }
 
 /// Trims the key and checks it is one the shortcut plugin understands. Empty stays empty (off).
@@ -93,6 +99,9 @@ pub async fn panel_settings_set(app: AppHandle, settings: PanelSettings) -> Resu
     let path = settings_path(&app);
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
+    }
+    if with(&app, |i| i.unread) {
+        return Err(IN_USE.into());
     }
     crate::fsx::write_atomic(&path, serde_json::to_string_pretty(&s).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
     let on = !s.hotkey.is_empty();
@@ -139,7 +148,27 @@ fn apply_hotkey(app: &AppHandle) {
 /// window and takes the key. (`PanelState` itself is managed on the builder, so a command that
 /// arrives before setup has finished still finds it.)
 pub fn init(app: &AppHandle) {
-    let settings = std::fs::read_to_string(settings_path(app)).map(|t| parse_settings(&t)).unwrap_or_default();
+    let path = settings_path(app);
+    match load_settings(&path) {
+        Ok(s) => start(app, s),
+        Err(e) => {
+            eprintln!("panel settings: {e}");
+            with(app, |i| (i.unread, i.error) = (true, Some(IN_USE.into())));
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    if let Ok(s) = load_settings(&path) {
+                        with(&app, |i| (i.unread, i.error) = (false, None));
+                        return start(&app, s);
+                    }
+                }
+            });
+        }
+    }
+}
+
+fn start(app: &AppHandle, settings: PanelSettings) {
     let on = !settings.hotkey.is_empty();
     with(app, |i| i.settings = settings);
     if on {
@@ -316,6 +345,29 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_settings(text: &str) -> PanelSettings {
+        let d = std::env::temp_dir().join(format!("hangar-panel-{}-{}", std::process::id(), text.len()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("s.json"), text).unwrap();
+        let s = load_settings(&d.join("s.json")).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        s
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_settings_file_in_use_is_not_an_empty_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let p = std::env::temp_dir().join(format!("hangar-panel-held-{}.json", std::process::id()));
+        assert_eq!(load_settings(&p).unwrap(), PanelSettings::default(), "none saved yet");
+        std::fs::write(&p, r#"{"hotkey":"Ctrl+Alt+K"}"#).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+        assert!(load_settings(&p).is_err());
+        drop(held);
+        assert_eq!(load_settings(&p).unwrap().hotkey, "Ctrl+Alt+K");
+        let _ = std::fs::remove_file(&p);
+    }
 
     #[test]
     fn off_by_default_and_old_files_still_load() {

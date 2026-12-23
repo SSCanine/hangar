@@ -1,3 +1,4 @@
+import { wheelTypesArrows } from "../lib/termWheel";
 import clsx from "clsx";
 import { Archive, Code2, Eraser, Columns2, Copy, ExternalLink, FileText, FolderKanban, FolderOpen, Image as ImageIcon, Sparkles, ImagePlus, LayoutGrid, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Users, Wrench, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
@@ -126,16 +127,9 @@ function TermPane({ c, visible, onExit }: { c: ChatSession; visible: boolean; on
       phone: setPhone,
       exit: () => setEnded(true),
     });
-    // xterm.js can turn the wheel into arrow keys, in the same event. They still go to Claude, but
-    // don't count as someone typing.
-    let wheel = false;
-    t.attachCustomWheelEventHandler(() => {
-      wheel = true;
-      setTimeout(() => (wheel = false), 0);
-      return true;
-    });
+    t.attachCustomWheelEventHandler(() => !wheelTypesArrows(t.buffer.active.type, t.modes.mouseTrackingMode));
     const sub = t.onData((d) => {
-      if (replaying === 0) void api.ptyWrite(key, d, wheel).catch(() => {});
+      if (replaying === 0) void api.ptyWrite(key, d).catch(() => {});
     });
     const { args } = launch(c);
     void api.ptyOpen(key, "claude", args, c.cwd, t.cols, t.rows).catch((e) => t.write(`\r\n${errText(e)}\r\n`));

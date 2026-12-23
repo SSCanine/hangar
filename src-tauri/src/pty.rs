@@ -250,17 +250,28 @@ struct Keys {
     esc: Option<Instant>,
     /// A message Hangar pasted and hasn't seen arrive, with where the transcript ended then.
     left: Option<(String, usize)>,
+    /// Someone deleted something from that message, so it may not be in the transcript as it was.
+    cut: bool,
 }
 
 impl Keys {
     /// The box is empty as far as typed text goes.
     fn clear(&mut self) {
-        *self = Keys { last: self.last, left: self.left.take(), ..Default::default() };
+        *self = Keys { last: self.last, left: self.left.take(), cut: self.cut, ..Default::default() };
     }
 
     /// Sent or thrown away, with whatever else was in the box.
     fn done(&mut self) {
         *self = Keys { last: self.last, ..Default::default() };
+    }
+
+    /// Enter. With nothing typed it may only have picked from a menu, so a message Hangar left in the
+    /// box stays on record: if this did send it, the transcript shows that before the next one.
+    fn enter(&mut self) {
+        let menu = !self.cut && (self.count == 0 || (self.count == 1 && self.lone));
+        let left = self.left.take().filter(|_| menu);
+        self.done();
+        self.left = left;
     }
 
     fn put(&mut self, c: char, now: Instant) {
@@ -357,12 +368,14 @@ impl Keys {
                 continue;
             }
             pressed = true;
+            // Backspace, Ctrl+U, Ctrl+W, Ctrl+K.
+            self.cut |= self.count == 0 && self.left.is_some() && matches!(k, '\x7f' | '\x08' | '\x15' | '\x17' | '\x0b');
             match k {
                 '\x03' => self.done(),
                 _ if self.pasting => self.put(k, now),
                 // A backslash before Enter makes a new line.
                 '\r' if self.prev == '\\' => self.put('\n', now),
-                '\r' => self.done(),
+                '\r' => self.enter(),
                 '\n' => self.put(k, now),
                 '\x7f' | '\x08' if !self.moved => {
                     self.count = self.count.saturating_sub(1);
@@ -426,14 +439,11 @@ pub fn pty_open(app: tauri::AppHandle, key: String, program: String, args: Vec<S
     Ok(true)
 }
 
-/// `wheel`: the mouse wheel, which xterm.js turns into arrow keys; nobody is typing.
 #[tauri::command]
-pub fn pty_write(key: String, data: String, wheel: Option<bool>) -> Result<(), String> {
+pub fn pty_write(key: String, data: String) -> Result<(), String> {
     let map = terms();
     let t = map.get(&key).ok_or("That terminal is closed")?;
-    if wheel != Some(true) {
-        keys().entry(key.clone()).or_default().note(&data, Instant::now());
-    }
+    keys().entry(key.clone()).or_default().note(&data, Instant::now());
     t.write(data.as_bytes())
 }
 
@@ -603,9 +613,13 @@ pub fn box_busy(id: &str) -> bool {
     keys().get(id).is_some_and(|k| k.busy(Instant::now()))
 }
 
-/// The session isn't running, so its message box is gone.
+/// The session isn't running, so its message box is gone. Not while a terminal is open on it: that
+/// one is waking the session, and what is typed there now is for the new box.
 pub fn forget_box(id: &str) {
-    keys().remove(id);
+    let map = terms();
+    if !map.get(id).is_some_and(|t| t.program == "claude" && t.alive()) {
+        keys().remove(id);
+    }
 }
 
 /// The message Hangar last pasted there without seeing it arrive, for one more look at the
@@ -732,11 +746,11 @@ mod tests {
                 *l -= TYPING;
             }
         };
-        pty_write(key.clone(), "half a sen".into(), None).unwrap();
+        pty_write(key.clone(), "half a sen".into()).unwrap();
         pause();
         assert!(box_busy(&key));
         assert!(paste_if_free(&key, b"guest", ("guest", 7)).unwrap().is_none());
-        pty_write(key.clone(), "\r".into(), None).unwrap();
+        pty_write(key.clone(), "\r".into()).unwrap();
         assert!(paste_if_free(&key, b"guest", ("guest", 7)).unwrap().is_none(), "still typing, for all we know");
         pause();
         let at = paste_if_free(&key, b"guest", ("guest", 7)).unwrap().expect("free");
@@ -744,19 +758,35 @@ mod tests {
         // Not seen to arrive: the box stays taken until it is, or until someone deals with it there.
         assert!(paste_if_free(&key, b"guest", ("guest", 7)).unwrap().is_none());
         assert_eq!(left_in_box(&key), Some(("guest".to_string(), 7)));
-        pty_write(key.clone(), "\x1b[A\x1b[A".into(), Some(true)).unwrap();
+        // Enter in a menu, or on the message itself: the transcript tells which.
+        for menu in ["\r", "\x1b[B\r", "2\r"] {
+            pty_write(key.clone(), menu.into()).unwrap();
+            assert!(left_in_box(&key).is_some(), "{menu:?}");
+        }
+        pause();
         left_the_box(&key);
-        assert!(!box_busy(&key), "the wheel is not a key");
+        assert!(!box_busy(&key));
+        // With words of their own, or a part deleted, Enter sent it.
+        for own in ["and more\r", "\x7f\r", "\x03"] {
+            keys().get_mut(&key).unwrap().left = Some(("guest".into(), 7));
+            pty_write(key.clone(), own.into()).unwrap();
+            assert!(left_in_box(&key).is_none(), "{own:?}");
+        }
+        pause();
         assert!(claim_box(&key, ("guest", 7)) && !claim_box(&key, ("other", 8)));
-        pty_write(key.clone(), "\x03".into(), None).unwrap();
+        pty_write(key.clone(), "\x03".into()).unwrap();
         // A key between the paste and Enter: Enter is theirs.
         pause();
         let at = paste_if_free(&key, b"guest", ("guest", 7)).unwrap().expect("free");
-        pty_write(key.clone(), "x".into(), None).unwrap();
+        pty_write(key.clone(), "x".into()).unwrap();
         assert!(!enter_if_untouched(&key, at).unwrap());
         // Closing the console only detaches: what is in the box counts for the next one, and for a
         // message sent without one.
-        pty_write(key.clone(), "\rhalf a sen".into(), None).unwrap();
+        pty_write(key.clone(), "\rhalf a sen".into()).unwrap();
+        // The session is only waking up under this open terminal.
+        forget_box(&key);
+        pause();
+        assert!(box_busy(&key));
         pty_close(key.clone());
         pause();
         assert!(!claude_open(&key) && !claim_box(&key, ("guest", 7)));

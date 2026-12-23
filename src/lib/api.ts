@@ -242,7 +242,7 @@ export const api = {
   remoteRevoke: (id: string): Promise<RemoteStatus> => invoke("remote_revoke", { id }),
   ptyOpen: (key: string, program: string, args: string[], cwd: string, cols: number, rows: number): Promise<boolean> =>
     inTauri ? invoke("pty_open", { key, program, args, cwd, cols, rows }) : Promise.resolve(false),
-  ptyWrite: (key: string, data: string, wheel = false): Promise<void> => (inTauri ? invoke("pty_write", { key, data, wheel }) : Promise.resolve()),
+  ptyWrite: (key: string, data: string): Promise<void> => (inTauri ? invoke("pty_write", { key, data }) : Promise.resolve()),
   ptyResize: (key: string, cols: number, rows: number): Promise<void> =>
     inTauri ? invoke("pty_resize", { key, cols, rows }) : Promise.resolve(),
   ptyClose: (key: string): Promise<void> => (inTauri ? invoke("pty_close", { key }) : Promise.resolve()),

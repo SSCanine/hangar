@@ -168,6 +168,8 @@ impl Machine {
 struct Inner {
     m: Machine,
     settings: VoiceSettings,
+    /// The settings file was in use at the start and hasn't been read yet: nothing is saved over it.
+    unread: bool,
     /// The key Windows gave us, so a change can hand exactly that one back.
     registered: Option<Shortcut>,
     /// Last registration problem, shown in Settings.
@@ -201,8 +203,12 @@ fn settings_path(app: &AppHandle) -> PathBuf {
     app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("hangar")).join("voice.json")
 }
 
-fn parse_settings(text: &str) -> VoiceSettings {
-    serde_json::from_str(text).unwrap_or_default()
+const IN_USE: &str = "Hangar couldn't read the saved voice settings yet, because another program is using the file. It keeps trying: open this page again in a moment.";
+
+/// The saved settings, or the defaults when there are none. An error when the file is in use: that
+/// says nothing about what is in it.
+fn load_settings(path: &std::path::Path) -> Result<VoiceSettings, String> {
+    Ok(crate::fsx::read_json(path)?.unwrap_or_default())
 }
 
 /// Checks and tidies settings before they are saved.
@@ -261,6 +267,9 @@ pub async fn voice_settings_set(app: AppHandle, settings: VoiceSettings) -> Resu
     let path = settings_path(&app);
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
+    }
+    if with(&app, |i| i.unread) {
+        return Err(IN_USE.into());
     }
     crate::fsx::write_atomic(&path, serde_json::to_string_pretty(&s).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
     let on = s.enabled;
@@ -333,7 +342,27 @@ fn apply_hotkey(app: &AppHandle) {
 /// Called from lib.rs setup: loads the settings and, only when the voice hotkey is on, takes
 /// the key and wakes the speech server. (`VoiceState` is managed on the builder.)
 pub fn init(app: &AppHandle) {
-    let settings = std::fs::read_to_string(settings_path(app)).map(|t| parse_settings(&t)).unwrap_or_default();
+    let path = settings_path(app);
+    match load_settings(&path) {
+        Ok(s) => start(app, s),
+        Err(e) => {
+            eprintln!("voice settings: {e}");
+            with(app, |i| (i.unread, i.error) = (true, Some(IN_USE.into())));
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    if let Ok(s) = load_settings(&path) {
+                        with(&app, |i| (i.unread, i.error) = (false, None));
+                        return start(&app, s);
+                    }
+                }
+            });
+        }
+    }
+}
+
+fn start(app: &AppHandle, settings: VoiceSettings) {
     let on = settings.enabled;
     with(app, |i| i.settings = settings);
     if on {
@@ -878,6 +907,29 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_settings(text: &str) -> VoiceSettings {
+        let d = std::env::temp_dir().join(format!("hangar-voice-{}-{}", std::process::id(), text.len()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("s.json"), text).unwrap();
+        let s = load_settings(&d.join("s.json")).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        s
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_settings_file_in_use_is_not_an_empty_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let p = std::env::temp_dir().join(format!("hangar-voice-held-{}.json", std::process::id()));
+        assert_eq!(load_settings(&p).unwrap(), VoiceSettings::default(), "none saved yet");
+        std::fs::write(&p, r#"{"hotkey":"Ctrl+Alt+K"}"#).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+        assert!(load_settings(&p).is_err());
+        drop(held);
+        assert_eq!(load_settings(&p).unwrap().hotkey, "Ctrl+Alt+K");
+        let _ = std::fs::remove_file(&p);
+    }
 
     fn cand(sid: &str, project: &str) -> Candidate {
         Candidate { session_id: sid.into(), project: project.into(), ..Default::default() }

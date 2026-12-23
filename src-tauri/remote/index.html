@@ -759,7 +759,12 @@ function chatSheet() {
   $("#chatBack").onclick = closeChat;
   $("#chatTitle").onclick = renameChat;
   $("#chatModes").onclick = e => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); };
-  el.addEventListener("click", e => { if (e.target.closest("[data-open-term]")) setMode("term"); });
+  el.addEventListener("click", e => {
+    if (e.target.closest("[data-open-term]")) setMode("term");
+    const cp = e.target.closest("[data-copy-pend]");
+    const p = cp && S.chat && S.chat.pending[+cp.dataset.copyPend];
+    if (p) copyText(p.copy).then(ok => toast(ok ? "Copied" : "Couldn't copy. Hold the text to select it.", !ok));
+  });
   wireTerm(el);
   const ta = $("#chatIn");
   ta.addEventListener("input", () => { sizeInput(); canSendReply(); });
@@ -986,6 +991,19 @@ function syncList(animate) {
   list.append(frag);
   return added;
 }
+// On the home Wi-Fi the page is plain http, where browsers offer no clipboard: select and copy there.
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* the old way */ }
+  const t = Object.assign(document.createElement("textarea"), { value: text, readOnly: true });
+  t.style.cssText = "position:fixed;top:0;left:0;opacity:0;font-size:16px";
+  document.body.append(t);
+  t.select();
+  t.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { /* not allowed */ }
+  t.remove();
+  return ok;
+}
 function paintMsgs(forceBottom) {
   const ch = S.chat;
   if (!ch || !$("#msgs")) return;
@@ -996,8 +1014,9 @@ function paintMsgs(forceBottom) {
     const note = !ch.session_id ? "Starting the session…" : !ch.messages ? "Loading…"
       : (!ch.messages.length && !ch.pending.length) ? "No messages yet." : "";
     setHTML($("#msgNote"), note ? `<div class="empty">${esc(note)}</div>` : "");
-    setHTML($("#msgPend"), ch.pending.map(p => `<div class="msg user pending"><div class="md">${bodyHtml({ role: "user", text: p.text })}</div><div class="t">${esc(p.state)}</div>`
-      + `${p.dialog ? `<button class="btn small gold" data-open-term>Answer in Terminal</button>` : ""}</div>`).join(""));
+    setHTML($("#msgPend"), ch.pending.map((p, i) => `<div class="msg user pending"><div class="md">${bodyHtml({ role: "user", text: p.text })}</div><div class="t">${esc(p.state)}</div>`
+      + `${p.dialog ? `<button class="btn small gold" data-open-term>Answer in Terminal</button>` : ""}`
+      + `${p.copy ? `<button class="btn small" data-copy-pend="${i}">Copy text</button>` : ""}</div>`).join(""));
     hydratePics($("#msgPend"));
     // Trim the oldest once there are lots, but only while following the bottom (nothing up there is in view).
     const list = $("#msgList");
@@ -1079,6 +1098,8 @@ async function sendChat() {
     p.state = (unsure ? "Not confirmed: " : "Not sent: ") + e.message;
     // A dialog is open: the answer goes in the Terminal. The text stays in the box for after.
     p.dialog = !!(e.data && e.data.dialog);
+    // This bubble is the only place the text is left.
+    if (unsure) p.copy = text;
     paintMsgs(true);
     if (unsure) clearAttach("reply", files);
     else restore();

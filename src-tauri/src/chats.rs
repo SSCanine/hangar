@@ -836,6 +836,16 @@ fn as_paste(text: &str) -> String {
     format!("\x1b[200~{}\x1b[201~", crew::plain_text(text))
 }
 
+/// Presses Enter only when the session surely takes a message right now: a question may have opened
+/// since the paste, and Enter would answer it (even approve something). Not being able to tell counts
+/// as a question. Says whether it pressed.
+fn enter_if_ready(live: Result<Option<Value>, String>, press: impl FnOnce() -> Result<(), String>) -> Result<bool, String> {
+    if !live.is_ok_and(|a| ready(a.as_ref()) == Ready::Yes) {
+        return Ok(false);
+    }
+    press().map(|_| true)
+}
+
 /// Types `text` into the session through a hidden `claude attach`, then lets go. Like typing in
 /// the terminal: if Claude is mid-task, Claude Code queues the message and reads it after the
 /// current step. Says whether it went into that queue, or that the job can't be started.
@@ -961,7 +971,10 @@ fn type_message(id: &str, session_id: &str, dir: &str, text: &str, still: &dyn F
         // Enter only once the box has finished taking the paste; a long one takes a moment.
         std::thread::sleep(Duration::from_millis(300));
         settle(Duration::from_millis(400), Duration::from_secs(5));
-        type_in(b"\r").map_err(|_| TYPED_NOT_TAKEN.to_string())?;
+        // Otherwise the text stays on record as left in the box: nothing is pasted behind it.
+        if enter_if_ready(live_entry(session_id), || type_in(b"\r")) != Ok(true) {
+            return Err(TYPED_NOT_TAKEN.to_string());
+        }
         let t0 = Instant::now();
         let mut retried = false;
         loop {
@@ -969,12 +982,9 @@ fn type_message(id: &str, session_id: &str, dir: &str, text: &str, still: &dyn F
                 return Ok(Attached::Taken { queued: d == sessions::Delivery::Queued });
             }
             // The Enter can land while the box is still redrawing: press it once more.
-            // Not when a question opened meanwhile: Enter would answer it.
             if !retried && t0.elapsed() > Duration::from_secs(6) {
                 retried = true;
-                if live_entry(session_id).is_ok_and(|a| ready(a.as_ref()) == Ready::Yes) {
-                    let _ = type_in(b"\r");
-                }
+                let _ = enter_if_ready(live_entry(session_id), || type_in(b"\r"));
             }
             if t0.elapsed() > Duration::from_secs(25) {
                 return Err(TYPED_NOT_TAKEN.to_string());
@@ -1044,7 +1054,10 @@ fn send_through_terminal(id: &str, session_id: &str, dir: &str, text: &str, afte
     settle(Duration::from_millis(400), Duration::from_secs(5));
     // When a key was pressed there since the paste, Enter is theirs to press: the box may hold
     // their words too, or show something else.
-    crate::pty::enter_if_untouched(id, pasted).map_err(|_| TYPED_NOT_TAKEN.to_string())?;
+    let enter = || crate::pty::enter_if_untouched(id, pasted).map(|_| ());
+    if enter_if_ready(live_entry(session_id), enter) != Ok(true) {
+        return Err(TYPED_NOT_TAKEN.to_string());
+    }
     let t0 = Instant::now();
     let mut retried = false;
     loop {
@@ -1053,9 +1066,7 @@ fn send_through_terminal(id: &str, session_id: &str, dir: &str, text: &str, afte
         }
         if !retried && t0.elapsed() > Duration::from_secs(6) {
             retried = true;
-            if live_entry(session_id).is_ok_and(|a| ready(a.as_ref()) == Ready::Yes) {
-                let _ = crate::pty::enter_if_untouched(id, pasted);
-            }
+            let _ = enter_if_ready(live_entry(session_id), enter);
         }
         if t0.elapsed() > Duration::from_secs(25) {
             return Err(TYPED_NOT_TAKEN.to_string());
@@ -1115,6 +1126,24 @@ mod tests {
     }
 
     use serde_json::json;
+
+    #[test]
+    fn enter_never_answers_a_question_that_opened_after_the_paste() {
+        let pressed = |live: Result<Option<Value>, String>| {
+            let mut n = 0;
+            let r = enter_if_ready(live, || {
+                n += 1;
+                Ok(())
+            });
+            assert_eq!(r, Ok(n == 1));
+            n
+        };
+        assert_eq!(pressed(Ok(Some(json!({"status": "waiting"})))), 0);
+        assert_eq!(pressed(Ok(None)), 0);
+        assert_eq!(pressed(Err("claude didn't answer".into())), 0);
+        assert_eq!(pressed(Ok(Some(json!({"status": "idle"})))), 1);
+        assert_eq!(pressed(Ok(Some(json!({"status": "busy"})))), 1, "Claude queues it");
+    }
 
     #[test]
     fn a_message_cannot_end_its_own_paste() {
