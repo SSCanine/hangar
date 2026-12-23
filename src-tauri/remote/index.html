@@ -557,7 +557,7 @@ async function doPair(code) {
     $("#pair").classList.add("hidden");
     history.replaceState(null, "", "/");
     if (!standalone && /iPhone|iPad/.test(navigator.userAgent)) {
-      await confirmBox({ title: "Paired", body: "Tip: tap Share, then Add to Home Screen, to get a Hangar icon.\n\nThe Home Screen app keeps its own login, so open it once and type the same code (it works for 10 minutes).", yes: "Got it" });
+      await confirmBox({ title: "Paired", body: "Tip: tap Share, then Add to Home Screen, to get a Hangar icon.\n\nThe Home Screen app keeps its own login, so it needs a new code: in Hangar, press Pair a phone again, open the icon and type that code.", yes: "Got it" });
     } else toast("Paired. Welcome home.");
     start();
     runPendingLink();
@@ -1072,11 +1072,14 @@ async function sendChat() {
     paintMsgs(true);
     loadChat(false);
   } catch (e) {
-    p.state = "Not sent: " + e.message;
+    // It may have arrived all the same: with the text back in the box, Send would deliver it twice.
+    const unsure = !!(e.data && e.data.unconfirmed);
+    p.state = (unsure ? "Not confirmed: " : "Not sent: ") + e.message;
     // A dialog is open: the answer goes in the Terminal. The text stays in the box for after.
     p.dialog = !!(e.data && e.data.dialog);
     paintMsgs(true);
-    restore();
+    if (unsure) clearAttach("reply", files);
+    else restore();
     if (!p.dialog) toast(e.message, true);
   } finally {
     replyBusy = false;

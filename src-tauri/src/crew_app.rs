@@ -53,7 +53,11 @@ impl crew::Host for HangarHost {
     }
 
     fn chat_send(&self, chat: &ChatRef, text: &str) -> anyhow::Result<ChatRef> {
-        let sent = crate::chats::send_blocking(&chat.id, &chat.session_id, &chat.cwd, &chat.name, text).map_err(|e| {
+        self.chat_send_if(chat, text, &|| true)
+    }
+
+    fn chat_send_if(&self, chat: &ChatRef, text: &str, still: &dyn Fn() -> bool) -> anyhow::Result<ChatRef> {
+        let sent = crate::chats::send_if(&chat.id, &chat.session_id, &chat.cwd, &chat.name, text, still).map_err(|e| {
             if crate::chats::unconfirmed(&e) {
                 anyhow::Error::new(crew::Unconfirmed(e))
             } else {

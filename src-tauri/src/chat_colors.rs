@@ -21,9 +21,14 @@ fn key_ok(k: &str) -> bool {
 }
 
 /// The saved colors, or None when nothing was ever saved (the desktop then hands over its own).
+fn load(dir: &Path) -> Result<Option<Colors>, String> {
+    let map: Option<Colors> = crate::fsx::read_json(&dir.join(FILE))?;
+    Ok(map.map(|m| m.into_iter().filter(|(k, v)| key_ok(k) && COLORS.contains(&v.as_str())).collect()))
+}
+
+/// The saved colors to show; None too when they can't be read right now.
 pub fn read(dir: &Path) -> Option<Colors> {
-    let map: Colors = crate::fsx::read_json(&dir.join(FILE))?;
-    Some(map.into_iter().filter(|(k, v)| key_ok(k) && COLORS.contains(&v.as_str())).collect())
+    load(dir).unwrap_or_default()
 }
 
 fn write(dir: &Path, map: &Colors) -> Result<(), String> {
@@ -46,7 +51,7 @@ pub fn set(dir: &Path, id: &str, session_id: &str, color: Option<&str>) -> Resul
         }
     }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut map = read(dir).unwrap_or_default();
+    let mut map = load(dir)?.unwrap_or_default();
     map.remove(id);
     map.remove(session_id);
     if let Some(c) = color {
@@ -59,7 +64,7 @@ pub fn set(dir: &Path, id: &str, session_id: &str, color: Option<&str>) -> Resul
 /// Takes over colors the desktop saved before this file existed. Only when there is no file yet.
 pub fn import(dir: &Path, colors: Colors) -> Result<Colors, String> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(have) = read(dir) {
+    if let Some(have) = load(dir)? {
         return Ok(have);
     }
     let map: Colors = colors.into_iter().filter(|(k, v)| key_ok(k) && COLORS.contains(&v.as_str())).collect();
@@ -73,7 +78,7 @@ fn dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
 
 #[tauri::command]
 pub fn chat_colors_get(app: tauri::AppHandle) -> Result<Option<Colors>, String> {
-    Ok(read(&dir(&app)?))
+    load(&dir(&app)?)
 }
 
 #[tauri::command]

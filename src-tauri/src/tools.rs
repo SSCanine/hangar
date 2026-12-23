@@ -407,13 +407,15 @@ fn parse_netstat(text: &str, port: u16) -> Vec<u32> {
 
 /// Why Stop needs a yes first, or `None`. Stop kills whatever listens on the port, so a
 /// tool that shares its port with one marked not safe to stop asks too: the listener may
-/// be that other tool. A port-mate with the same start command is the same server.
+/// be that other tool. A port-mate with the same start command in the same folder is the same server
+/// ("npm run dev" in two folders is two).
 pub(crate) fn stop_needs_yes(tool: &Tool, all: &[Tool]) -> Option<String> {
     if !tool.stoppable {
         return Some(format!("{} is marked as not safe to stop from Hangar", tool.name));
     }
     let port = tool.port?;
-    let same_server = |t: &Tool| t.start.is_some() && t.start.as_ref().map(|s| &s.cmd) == tool.start.as_ref().map(|s| &s.cmd);
+    let folder = |s: &crate::registry::StartSpec| s.cwd.as_deref().unwrap_or("").replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let same_server = |t: &Tool| matches!((&t.start, &tool.start), (Some(a), Some(b)) if a.cmd == b.cmd && folder(a) == folder(b));
     all.iter()
         .find(|t| t.id != tool.id && t.port == Some(port) && !t.stoppable && !same_server(t))
         .map(|t| format!("{} shares port {port} with {}, which is marked as not safe to stop", tool.name, t.name))
@@ -561,6 +563,15 @@ mod tests {
         let one = on_port("one", 8100, true, Some("server.exe"));
         let two = on_port("two", 8100, false, Some("server.exe"));
         assert_eq!(stop_needs_yes(&one, &[one.clone(), two]), None);
+        // The same command in another folder is another server.
+        let dev = |id: &str, stoppable, cwd: &str| {
+            let mut t = on_port(id, 8100, stoppable, Some("npm"));
+            t.start.as_mut().unwrap().cwd = Some(cwd.into());
+            t
+        };
+        let site = dev("site", true, "C:\\work\\site");
+        assert!(stop_needs_yes(&site, &[site.clone(), dev("engine", false, "C:\\work\\engine")]).unwrap().contains("engine"));
+        assert_eq!(stop_needs_yes(&site, &[site.clone(), dev("again", false, "c:/work/site/")]), None);
         // A port of its own: nothing to ask.
         let solo = on_port("solo", 8110, true, Some("python.exe"));
         assert_eq!(stop_needs_yes(&solo, &[solo.clone(), page, engine]), None);

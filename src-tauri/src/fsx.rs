@@ -49,32 +49,32 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// Reads the JSON file at `path` (a UTF-8 byte order mark is fine). A missing file gives None. A
-/// file that is there but cannot be read or parsed also gives None, after it is renamed to
-/// `<name>.broken-<ms>` (copied there when it cannot be moved), so the caller's next save starts
-/// afresh without writing over what was in it.
-pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+/// Reads the JSON file at `path` (a UTF-8 byte order mark is fine). A missing file gives None. One
+/// that does not parse also gives None, after it is renamed to `<name>.broken-<ms>` (copied there
+/// when it cannot be moved), so the caller's next save starts afresh without writing over it.
+///
+/// An error means the file is there and could not be read (another program holds it) or set aside.
+/// It may be perfectly good, so whoever wants to change it must not save.
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut tries = 0;
     let bytes = loop {
         match std::fs::read(path) {
             Ok(bytes) => break bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             // Held by a backup or a virus scanner for a moment: that is not a damaged file.
             Err(_) if tries < 5 => tries += 1,
-            Err(_) => break Vec::new(),
+            Err(e) => return Err(format!("Couldn't read {name}, so nothing was changed. Another program may be using it: {e}")),
         }
         std::thread::sleep(Duration::from_millis(40));
     };
     let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     if let Ok(value) = serde_json::from_slice(text) {
-        return Some(value);
+        return Ok(Some(value));
     }
-    if let Some(to) = broken_name(path) {
-        if std::fs::rename(path, &to).is_err() && !bytes.is_empty() {
-            let _ = std::fs::write(&to, &bytes);
-        }
-    }
-    None
+    let to = broken_name(path).ok_or_else(|| format!("{name} is damaged and couldn't be set aside"))?;
+    std::fs::rename(path, &to).or_else(|_| std::fs::write(&to, &bytes)).map_err(|e| format!("{name} is damaged and couldn't be set aside: {e}"))?;
+    Ok(None)
 }
 
 /// `<name>.broken-<ms>`, with `-1`, `-2` and so on when that is taken.
@@ -149,11 +149,11 @@ mod tests {
     fn a_damaged_file_is_set_aside_not_lost() {
         let d = scratch("read");
         let f = d.join("names.json");
-        assert_eq!(read_json::<BTreeMap<String, String>>(&f), None, "missing");
+        assert_eq!(read_json::<BTreeMap<String, String>>(&f), Ok(None), "missing");
         std::fs::write(&f, b"\xEF\xBB\xBF{\"a\":\"b\"}").unwrap();
-        assert_eq!(read_json::<BTreeMap<String, String>>(&f).unwrap()["a"], "b", "a BOM is fine");
+        assert_eq!(read_json::<BTreeMap<String, String>>(&f).unwrap().unwrap()["a"], "b", "a BOM is fine");
         std::fs::write(&f, b"{\"a\":\"b\", \"half").unwrap();
-        assert_eq!(read_json::<BTreeMap<String, String>>(&f), None);
+        assert_eq!(read_json::<BTreeMap<String, String>>(&f), Ok(None));
         let kept = names(&d);
         assert_eq!(kept.len(), 1);
         assert!(kept[0].starts_with("names.json.broken-"), "{kept:?}");
@@ -161,6 +161,28 @@ mod tests {
         // The next save starts afresh beside it.
         write_atomic(&f, b"{}").unwrap();
         assert_eq!(names(&d).len(), 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Another program holds the file so it can be moved but not read, for longer than the retries.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_use_is_neither_damaged_nor_saved_over() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = scratch("held");
+        let good = b"{\"sess-1\":\"My name\"}";
+        std::fs::write(d.join("chat-names.json"), good).unwrap();
+        std::fs::write(d.join("chat-colors.json"), b"{\"sess-1\":\"red\"}").unwrap();
+        const FILE_SHARE_DELETE: u32 = 4;
+        let hold = |n: &str| std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE).open(d.join(n)).unwrap();
+        let held = (hold("chat-names.json"), hold("chat-colors.json"));
+        assert!(crate::chat_names::set(&d, "job2", "sess-2", "Other").is_err());
+        assert!(crate::chat_colors::set(&d, "job2", "sess-2", Some("purple")).is_err());
+        assert!(crate::chat_colors::import(&d, Default::default()).is_err(), "not a first start");
+        drop(held);
+        assert_eq!(names(&d), ["chat-colors.json", "chat-names.json"]);
+        assert_eq!(std::fs::read(d.join("chat-names.json")).unwrap(), good);
+        assert_eq!(crate::chat_names::set(&d, "job2", "sess-2", "Other").unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

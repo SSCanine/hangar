@@ -155,9 +155,9 @@ fn detect(transcript: &Path, projects: &[Project]) -> String {
     winner(&count(lines, projects)).map(|i| projects[i].name.clone()).unwrap_or_default()
 }
 
-fn load(dir: &Path) -> Saved {
-    let s: Saved = crate::fsx::read_json(&dir.join(FILE)).unwrap_or_default();
-    s.into_iter().filter(|(k, _)| crate::chats::valid(k)).collect()
+fn load(dir: &Path) -> Result<Saved, String> {
+    let s: Saved = crate::fsx::read_json(&dir.join(FILE))?.unwrap_or_default();
+    Ok(s.into_iter().filter(|(k, _)| crate::chats::valid(k)).collect())
 }
 
 fn store(dir: &Path, s: &Saved) -> Result<(), String> {
@@ -178,7 +178,8 @@ fn assigned(projects: &[Project], name: &str, manual: bool) -> Option<Assigned> 
 /// Each chat's project (key: session id, or the job id of a chat without one). Chats with none are left out.
 pub fn resolve(dir: &Path, chats: &[ChatRef], projects: &[Project], transcript: impl Fn(&str, &str) -> Option<std::path::PathBuf>) -> BTreeMap<String, Assigned> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut saved = load(dir);
+    // Not readable right now: worked out afresh for this answer, but never saved over the file.
+    let (mut saved, readable) = load(dir).map_or_else(|_| (Saved::default(), false), |s| (s, true));
     let (mut out, mut changed) = (BTreeMap::new(), false);
     for c in chats {
         let key = if c.session_id.is_empty() { &c.id } else { &c.session_id };
@@ -207,7 +208,7 @@ pub fn resolve(dir: &Path, chats: &[ChatRef], projects: &[Project], transcript: 
             out.insert(key.clone(), a);
         }
     }
-    if changed {
+    if changed && readable {
         let _ = store(dir, &saved);
     }
     out
@@ -219,7 +220,7 @@ pub fn set(dir: &Path, key: &str, project: Option<&str>) -> Result<(), String> {
         return Err("Not a chat id".into());
     }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut saved = load(dir);
+    let mut saved = load(dir)?;
     match project {
         Some(name) => {
             saved.insert(key.to_string(), Entry { project: name.chars().take(120).collect(), size: 0, manual: true });
@@ -236,7 +237,7 @@ pub fn known(dir: &Path, projects: &[Project], id: &str, session_id: &str, cwd: 
     if let Some(p) = project_of_folder(projects, cwd) {
         return Some(p.clone());
     }
-    let saved = load(dir);
+    let saved = load(dir).unwrap_or_default();
     let e = saved.get(session_id).filter(|_| !session_id.is_empty()).or_else(|| saved.get(id))?;
     projects.iter().find(|p| p.name == e.project).cloned()
 }

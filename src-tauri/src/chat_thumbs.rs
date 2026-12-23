@@ -51,11 +51,11 @@ fn file_ok(name: &str) -> bool {
     }
 }
 
-fn load(dir: &Path) -> Saved {
-    let mut s: Saved = crate::fsx::read_json(&dir.join(FILE)).unwrap_or_default();
+fn load(dir: &Path) -> Result<Saved, String> {
+    let mut s: Saved = crate::fsx::read_json(&dir.join(FILE))?.unwrap_or_default();
     s.chats.retain(|k, v| crate::chats::valid(k) && file_ok(v));
     s.projects.retain(|k, v| !k.is_empty() && k.len() <= MAX_KEY && file_ok(v));
-    s
+    Ok(s)
 }
 
 fn store(dir: &Path, s: &Saved) -> Result<(), String> {
@@ -69,12 +69,12 @@ fn with_paths(dir: &Path, s: &Saved) -> Thumbs {
 }
 
 pub fn read(dir: &Path) -> Thumbs {
-    with_paths(dir, &load(dir))
+    with_paths(dir, &saved(dir))
 }
 
 /// The saved list as it is (file names), for the phone page's chat list.
 pub fn saved(dir: &Path) -> Saved {
-    load(dir)
+    load(dir).unwrap_or_default()
 }
 
 impl Saved {
@@ -140,7 +140,7 @@ fn set_with(dir: &Path, scope: &str, key: &str, bytes: Option<&[u8]>, remove: im
     };
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let folder = dir.join(FOLDER);
-    let mut s = load(dir);
+    let mut s = load(dir)?;
     let map = if scope == "chat" { &mut s.chats } else { &mut s.projects };
     let old = map.remove(&key);
     if let (Some(b), Some(ext)) = (bytes, ext) {

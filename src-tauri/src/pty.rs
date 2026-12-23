@@ -96,6 +96,7 @@ struct Term {
     desk_size: Option<(u16, u16)>,
     size: (u16, u16),
     started: Instant,
+    keys: Keys,
 }
 
 impl Term {
@@ -207,7 +208,144 @@ fn spawn(key: &str, program: &str, args: &[String], cwd: &str, cols: u16, rows: 
         drop(o);
         emit(&key2, "exit", String::new());
     });
-    Ok(Term { serial: next_serial(), master: pair.master, writer, child, program: program.to_string(), out, desktop: false, desk_size: None, size: (cols, rows), started: Instant::now() })
+    Ok(Term { serial: next_serial(), master: pair.master, writer, child, program: program.to_string(), out, desktop: false, desk_size: None, size: (cols, rows), started: Instant::now(), keys: Keys::default() })
+}
+
+/// How long after the last key someone still counts as typing.
+const TYPING: Duration = Duration::from_secs(3);
+/// A digit alone this long was the answer to a question, not the start of a message.
+const DIGIT: Duration = Duration::from_secs(2);
+
+/// What the keys typed into a console say about the message box: is there text nobody sent yet?
+/// A guess from the keys alone. When in doubt it says yes, and Enter or Ctrl+C clears it.
+#[derive(Default)]
+struct Keys {
+    last: Option<Instant>,
+    /// Characters in the box, and the last one.
+    count: usize,
+    prev: char,
+    digit: bool,
+    /// Something other than spaces.
+    ink: bool,
+    /// The cursor moved, or there are several lines: deleting no longer says when the box is empty.
+    moved: bool,
+    lines: bool,
+    /// Up or down in an empty box brings back an earlier message.
+    recalled: bool,
+    pasting: bool,
+}
+
+impl Keys {
+    fn clear(&mut self) {
+        *self = Keys { last: self.last, ..Default::default() };
+    }
+
+    fn put(&mut self, c: char, now: Instant) {
+        if self.count == 1 && self.digit && self.last.is_some_and(|l| now.duration_since(l) >= DIGIT) {
+            self.clear();
+        }
+        self.digit = self.count == 0 && c.is_ascii_digit();
+        self.count += 1;
+        self.prev = c;
+        self.ink |= !c.is_whitespace();
+        self.lines |= matches!(c, '\r' | '\n');
+    }
+
+    fn arrow(&mut self, last: char) {
+        if self.count > 0 {
+            self.moved = true;
+        } else if matches!(last, 'A' | 'B') {
+            self.recalled = true;
+        }
+    }
+
+    /// Notes keys sent to the console. Answers a terminal gives by itself (where the cursor is, its
+    /// colors, focus, the mouse) are not keys.
+    fn note(&mut self, data: &str, now: Instant) {
+        let c: Vec<char> = data.chars().collect();
+        let (mut i, mut pressed) = (0, false);
+        while i < c.len() {
+            let k = c[i];
+            i += 1;
+            if k == '\x1b' {
+                match c.get(i) {
+                    Some('[') => {
+                        let from = i + 1;
+                        i = from;
+                        while i < c.len() && !('\x40'..='\x7e').contains(&c[i]) {
+                            i += 1;
+                        }
+                        let (args, last) = (c[from..i].iter().collect::<String>(), c.get(i).copied().unwrap_or(' '));
+                        i += 1;
+                        match (args.as_str(), last) {
+                            ("200", '~') => self.pasting = true,
+                            ("201", '~') => self.pasting = false,
+                            (_, 'R' | 'c' | 'I' | 'O' | 'M' | 'm' | 'n' | 't' | 'y') => continue,
+                            // Shift+Enter, where the terminal tells it apart.
+                            (a, 'u') if a.starts_with("13;") => self.put('\n', now),
+                            (_, l) => self.arrow(l),
+                        }
+                    }
+                    Some('O') => {
+                        self.arrow(c.get(i + 1).copied().unwrap_or(' '));
+                        i += 2;
+                    }
+                    Some(']' | 'P' | '_') => {
+                        while i < c.len() && c[i] != '\x07' && !(c[i] == '\\' && c[i - 1] == '\x1b') {
+                            i += 1;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    // Alt+Enter starts a new line; Alt with another key moves or deletes by word.
+                    Some('\r' | '\n') => {
+                        self.put('\n', now);
+                        i += 1;
+                    }
+                    Some(x) if *x != '\x1b' => {
+                        self.arrow(' ');
+                        i += 1;
+                    }
+                    // Esc alone.
+                    _ if self.count == 0 => self.recalled = false,
+                    _ => {}
+                }
+                pressed = true;
+                continue;
+            }
+            pressed = true;
+            match k {
+                _ if self.pasting => self.put(k, now),
+                // A backslash before Enter makes a new line.
+                '\r' if self.prev == '\\' => self.put('\n', now),
+                '\r' | '\x03' => self.clear(),
+                '\n' => self.put(k, now),
+                '\x7f' | '\x08' if !self.moved => {
+                    self.count = self.count.saturating_sub(1);
+                    self.prev = ' ';
+                    if self.count == 0 {
+                        self.clear();
+                    }
+                }
+                // Ctrl+U deletes the line.
+                '\x15' if !self.moved && !self.lines => self.clear(),
+                '\x10' => self.arrow('A'),
+                '\x0e' => self.arrow('B'),
+                '\t' => {}
+                k if k.is_control() => self.arrow(' '),
+                k => self.put(k, now),
+            }
+        }
+        if pressed {
+            self.last = Some(now);
+        }
+    }
+
+    /// Someone is typing right now, or left text they have not sent.
+    fn busy(&self, now: Instant) -> bool {
+        let recent = self.last.is_some_and(|l| now.duration_since(l) < TYPING);
+        recent || self.recalled || (self.ink && !(self.count == 1 && self.digit))
+    }
 }
 
 // ---------- Desktop (Tauri commands) ----------
@@ -245,8 +383,10 @@ pub fn pty_open(app: tauri::AppHandle, key: String, program: String, args: Vec<S
 
 #[tauri::command]
 pub fn pty_write(key: String, data: String) -> Result<(), String> {
-    let map = terms();
-    map.get(&key).ok_or("That terminal is closed")?.write(data.as_bytes())
+    let mut map = terms();
+    let t = map.get_mut(&key).ok_or("That terminal is closed")?;
+    t.keys.note(&data, Instant::now());
+    t.write(data.as_bytes())
 }
 
 #[tauri::command]
@@ -376,9 +516,12 @@ pub fn phone_leave(id: &str, serial: u64, sub: u64) {
 
 /// Keys from the phone. Only into a Claude console a phone is watching.
 pub fn phone_write(id: &str, data: &str) -> Result<(), String> {
-    let map = terms();
-    match map.get(id) {
-        Some(t) if t.program == "claude" && t.alive() && t.phones() > 0 => t.write(data.as_bytes()),
+    let mut map = terms();
+    match map.get_mut(id) {
+        Some(t) if t.program == "claude" && t.alive() && t.phones() > 0 => {
+            t.keys.note(data, Instant::now());
+            t.write(data.as_bytes())
+        }
         _ => Err("The terminal isn't open. Open it again.".into()),
     }
 }
@@ -406,11 +549,39 @@ pub fn claude_open(id: &str) -> bool {
     terms().get(id).is_some_and(|t| t.program == "claude" && t.alive())
 }
 
-/// Types into that console (a chat message sent while a terminal holds the session).
-pub fn type_into(id: &str, bytes: &[u8]) -> Result<(), String> {
+/// Someone is typing in that console, or left text there they have not sent.
+pub fn box_busy(id: &str) -> bool {
+    terms().get(id).is_some_and(|t| t.keys.busy(Instant::now()))
+}
+
+/// Pastes a chat message into that console, unless its message box is in use (None). The keys and
+/// the paste take the same lock, so neither lands in the middle of the other. Gives the moment, for
+/// `enter_if_untouched`.
+pub fn paste_if_free(id: &str, bytes: &[u8]) -> Result<Option<Instant>, String> {
     let map = terms();
     match map.get(id) {
-        Some(t) if t.program == "claude" && t.alive() => t.write(bytes),
+        Some(t) if t.program == "claude" && t.alive() => {
+            if t.keys.busy(Instant::now()) {
+                return Ok(None);
+            }
+            t.write(bytes)?;
+            Ok(Some(Instant::now()))
+        }
+        _ => Err("The terminal closed.".into()),
+    }
+}
+
+/// Presses Enter after a paste, unless a key was pressed there since. Says whether it did.
+pub fn enter_if_untouched(id: &str, since: Instant) -> Result<bool, String> {
+    let map = terms();
+    match map.get(id) {
+        Some(t) if t.program == "claude" && t.alive() => {
+            let touched = t.keys.last.is_some_and(|l| l >= since);
+            if !touched {
+                t.write(b"\r")?;
+            }
+            Ok(!touched)
+        }
         _ => Err("The terminal closed.".into()),
     }
 }
@@ -429,6 +600,62 @@ mod tests {
         assert_eq!(strip_cursor_queries(b"a\x1b[6nb\x1b[6n"), b"ab".to_vec());
         assert_eq!(strip_cursor_queries(b"\x1b[6"), b"\x1b[6".to_vec());
         assert_eq!(strip_cursor_queries(b"\x1b[2J\x1b[H"), b"\x1b[2J\x1b[H".to_vec());
+    }
+
+    #[test]
+    fn keys_tell_whether_unsent_text_is_in_the_box() {
+        let t0 = Instant::now();
+        // Typed a moment ago, looked at after the pause.
+        let left = |parts: &[&str]| {
+            let mut k = Keys::default();
+            for (n, p) in parts.iter().enumerate() {
+                k.note(p, t0 + Duration::from_secs(5 * n as u64));
+            }
+            k.busy(t0 + Duration::from_secs(5 * parts.len() as u64 + 5))
+        };
+        for text in [&["half a sen"][..], &["a", "b"], &["ab\x7f"], &["\x1b[200~pasted\r\nlines\x1b[201~"], &["one\x1b\rtwo"], &["one\\\r"], &["\x1b[A"], &["ab\x1b[D\x7f\x7f"], &["7 things"], &["one\ntwo\x15"]] {
+            assert!(left(text), "{text:?}");
+        }
+        for text in [&[][..], &["done\r"], &["never mind\x03"], &["ab\x7f\x7f"], &["ab\x15"], &["\x1b[B\x1b[B\r"], &["\x1b[A", "\x1b"], &["2"], &["1", "3"], &["  "], &["\x1b[1;1R\x1b[I\x1b[O\x1b[<0;5;5M\x1b]11;rgb:00/00/00\x07"]] {
+            assert!(!left(text), "{text:?}");
+        }
+        // Any key counts for a moment, an answer from the terminal itself doesn't.
+        let mut k = Keys::default();
+        k.note("\x1b[?1;2c", t0);
+        assert!(!k.busy(t0));
+        k.note("go\r", t0);
+        assert!(k.busy(t0 + Duration::from_secs(1)) && !k.busy(t0 + TYPING));
+    }
+
+    /// A message goes into a console only between what its people type.
+    #[test]
+    fn a_message_never_joins_half_typed_text() {
+        let key = format!("test-typing-{}", std::process::id());
+        let mut t = spawn(&key, "cmd.exe", &["/q".into(), "/k".into(), "echo READY".into()], "", 80, 24, true, None).unwrap();
+        t.program = "claude".into();
+        terms().insert(key.clone(), t);
+        let pause = || {
+            if let Some(l) = terms().get_mut(&key).unwrap().keys.last.as_mut() {
+                *l -= TYPING;
+            }
+        };
+        pty_write(key.clone(), "half a sen".into()).unwrap();
+        pause();
+        assert!(box_busy(&key));
+        assert!(paste_if_free(&key, b"guest").unwrap().is_none());
+        pty_write(key.clone(), "\r".into()).unwrap();
+        assert!(paste_if_free(&key, b"guest").unwrap().is_none(), "still typing, for all we know");
+        pause();
+        let at = paste_if_free(&key, b"guest").unwrap().expect("free");
+        assert!(enter_if_untouched(&key, at).unwrap());
+        // A key between the paste and Enter: Enter is theirs.
+        pause();
+        let at = paste_if_free(&key, b"guest").unwrap().expect("free");
+        pty_write(key.clone(), "x".into()).unwrap();
+        assert!(!enter_if_untouched(&key, at).unwrap());
+        if let Some(t) = terms().remove(&key) {
+            t.kill();
+        }
     }
 
     /// A real console shared by "desktop" and "phone": the phone joins, sees the replay, types,

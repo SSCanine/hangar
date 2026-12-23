@@ -21,9 +21,14 @@ pub fn tidy(name: &str) -> String {
     one_line.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_CHARS).collect::<String>().trim().to_string()
 }
 
+fn load(dir: &Path) -> Result<Names, String> {
+    let map: Names = crate::fsx::read_json(&dir.join(FILE))?.unwrap_or_default();
+    Ok(map.into_iter().filter(|(k, v)| crate::chats::valid(k) && !v.is_empty()).collect())
+}
+
+/// The saved names to show; none when they can't be read right now.
 pub fn read(dir: &Path) -> Names {
-    let map: Names = crate::fsx::read_json(&dir.join(FILE)).unwrap_or_default();
-    map.into_iter().filter(|(k, v)| crate::chats::valid(k) && !v.is_empty()).collect()
+    load(dir).unwrap_or_default()
 }
 
 /// A chat's own name, when it was renamed: saved under its session id, or its job id while it has none.
@@ -38,7 +43,7 @@ pub fn set(dir: &Path, id: &str, session_id: &str, name: &str) -> Result<Names, 
     }
     let name = tidy(name);
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut map = read(dir);
+    let mut map = load(dir)?;
     map.remove(id);
     map.remove(session_id);
     if !name.is_empty() {
@@ -54,7 +59,7 @@ fn dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
 
 #[tauri::command]
 pub fn chat_names_get(app: tauri::AppHandle) -> Result<Names, String> {
-    Ok(read(&dir(&app)?))
+    load(&dir(&app)?)
 }
 
 #[tauri::command]

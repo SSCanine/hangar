@@ -62,7 +62,7 @@ struct Device {
     last_ip: String,
 }
 
-#[derive(Serialize, Deserialize, Default, Debug)]
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
 struct Config {
     enabled: bool,
     #[serde(default)]
@@ -98,6 +98,8 @@ pub struct Ctx {
     pair: Mutex<Option<Pairing>>,
     /// Serializes remote.json read-modify-write.
     file: Mutex<()>,
+    /// remote.json as it was last read, for when it can't be read any more.
+    last: Mutex<Option<Config>>,
     /// Registry file to read instead of the default (tests point this at their own file).
     registry: Option<PathBuf>,
     /// Cookie sessions for `/t/` tool pages (memory only).
@@ -106,12 +108,12 @@ pub struct Ctx {
 
 impl Ctx {
     pub fn new(dir: PathBuf) -> Arc<Ctx> {
-        Arc::new(Ctx { dir, pair: Mutex::new(None), file: Mutex::new(()), registry: None, tools: toolproxy::ToolSessions::new() })
+        Arc::new(Ctx { dir, pair: Mutex::new(None), file: Mutex::new(()), last: Mutex::new(None), registry: None, tools: toolproxy::ToolSessions::new() })
     }
 
     #[cfg(test)]
     pub(crate) fn with_registry(dir: PathBuf, registry: PathBuf) -> Arc<Ctx> {
-        Arc::new(Ctx { dir, pair: Mutex::new(None), file: Mutex::new(()), registry: Some(registry), tools: toolproxy::ToolSessions::new() })
+        Arc::new(Ctx { dir, pair: Mutex::new(None), file: Mutex::new(()), last: Mutex::new(None), registry: Some(registry), tools: toolproxy::ToolSessions::new() })
     }
 
     fn registry(&self) -> Result<registry::Registry, String> {
@@ -125,15 +127,38 @@ impl Ctx {
         self.dir.join("remote.json")
     }
 
+    /// What remote.json says: nothing yet when there is no such file, an error when there is one
+    /// that can't be read or understood.
+    fn read(&self) -> Result<Config, String> {
+        let mut tries = 0;
+        let bytes = loop {
+            match std::fs::read(self.path()) {
+                Ok(b) => break b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+                // Held by a backup or a virus scanner for a moment.
+                Err(_) if tries < 5 => tries += 1,
+                Err(e) => return Err(format!("Couldn't read the phone settings (remote.json): {e}")),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let c: Config = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
+            .map_err(|e| format!("The phone settings are damaged ({e}). To start over, rename remote.json in Hangar's data folder; each phone then pairs again."))?;
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(c.clone());
+        Ok(c)
+    }
+
+    /// The settings to go by. While the file can't be read, the ones it held last: a locked file
+    /// must not sign every phone out.
     fn load(&self) -> Config {
-        std::fs::read_to_string(self.path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        self.read().unwrap_or_else(|_| self.last.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default())
     }
 
     /// Read-modify-write of remote.json. The new file is written aside and renamed over the old
-    /// one, so a `load()` running at the same time (a burst of proxied requests) never sees half a file.
+    /// one, so a `load()` running at the same time (a burst of proxied requests) never sees half a
+    /// file. Changes nothing when the file can't be read: saving would unpair every phone.
     fn edit<T>(&self, f: impl FnOnce(&mut Config) -> T) -> Result<T, String> {
         let _g = self.file.lock().unwrap_or_else(|e| e.into_inner());
-        let mut c = self.load();
+        let mut c = self.read()?;
         let out = f(&mut c);
         let _ = std::fs::create_dir_all(&self.dir);
         let tmp = self.dir.join("remote.json.tmp");
@@ -295,6 +320,15 @@ fn bearer(headers: &HeaderMap) -> String {
         .to_string()
 }
 
+/// A 401 makes the phone forget its pairing, so not while Hangar can't tell who is paired.
+fn not_paired(ctx: &Ctx) -> Response {
+    match ctx.read() {
+        Ok(_) => ApiErr(StatusCode::UNAUTHORIZED, "This phone isn't paired with Hangar.".into()),
+        Err(e) => ApiErr(StatusCode::SERVICE_UNAVAILABLE, e),
+    }
+    .into_response()
+}
+
 async fn gate(State(ctx): State<Arc<Ctx>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, mut req: Request, next: Next) -> Response {
     let ip = addr.ip();
     if !allowed_ip(ip) {
@@ -312,7 +346,7 @@ async fn gate(State(ctx): State<Arc<Ctx>>, ConnectInfo(addr): ConnectInfo<Socket
             Some(id) => {
                 req.extensions_mut().insert(DeviceId(id));
             }
-            None => return ApiErr(StatusCode::UNAUTHORIZED, "This phone isn't paired with Hangar.".into()).into_response(),
+            None => return not_paired(&ctx),
         }
     } else if path.starts_with("/t/") {
         let token = bearer(req.headers());
@@ -338,7 +372,7 @@ async fn gate(State(ctx): State<Arc<Ctx>>, ConnectInfo(addr): ConnectInfo<Socket
                 if toolproxy::is_navigation(req.method(), req.headers()) {
                     return open_redirect(&req);
                 }
-                return ApiErr(StatusCode::UNAUTHORIZED, "This phone isn't paired with Hangar.".into()).into_response();
+                return not_paired(&ctx);
             }
         }
     }
@@ -870,10 +904,20 @@ struct SendBody {
 async fn chat_send(Json(b): Json<SendBody>) -> Response {
     match chats::chats_send(b.id, b.session_id, b.cwd, b.name, b.text).await {
         Ok(sent) => Json(to_json(sent)).into_response(),
-        // A dialog is open: the page offers its Terminal instead of a dead end.
-        Err(e) if e == chats::DIALOG_OPEN => (StatusCode::CONFLICT, Json(json!({ "error": "Claude is asking you something. Answer it in the Terminal.", "dialog": true }))).into_response(),
-        Err(e) => ApiErr::from(e).into_response(),
+        Err(e) => send_failed(e),
     }
+}
+
+fn send_failed(e: String) -> Response {
+    if e == chats::DIALOG_OPEN {
+        // A dialog is open: the page offers its Terminal instead of a dead end.
+        return (StatusCode::CONFLICT, Json(json!({ "error": "Claude is asking you something. Answer it in the Terminal.", "dialog": true }))).into_response();
+    }
+    if chats::unconfirmed(&e) {
+        // It may have arrived: the page must not offer the text for sending again.
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e, "unconfirmed": true }))).into_response();
+    }
+    ApiErr::from(e).into_response()
 }
 
 // ---------- Terminal (a chat's live console, shared with the desktop window) ----------
@@ -1296,7 +1340,7 @@ fn view(st: &RemoteState) -> RemoteView {
                 last_ip: d.last_ip,
             })
             .collect(),
-        error: st.error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        error: st.ctx.read().err().unwrap_or_else(|| st.error.lock().unwrap_or_else(|e| e.into_inner()).clone()),
         pairing,
         away: c.away,
         away_running: link.is_some(),
@@ -1603,6 +1647,43 @@ mod tests {
         let r = c.post(format!("{base}/api/pair")).json(&json!({"code":"424242","name":"Second"})).send().await.unwrap();
         assert_eq!(r.status(), 401, "the same code can't pair a second phone");
         assert_eq!(ctx.load().devices.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_damaged_remote_json_unpairs_nobody() {
+        let ctx = test_ctx("damaged");
+        let token = pair_test_device(&ctx, "d1");
+        let base = serve_test(ctx.clone()).await;
+        let c = test_client();
+        let ask = || c.post(format!("{base}/api/tool-session")).header("Authorization", format!("Bearer {token}")).send();
+        assert_eq!(ask().await.unwrap().status(), 200);
+        let good = std::fs::read(ctx.path()).unwrap();
+        let half = &good[..good.len() / 2];
+        std::fs::write(ctx.path(), half).unwrap();
+        assert!(ctx.edit(|c| c.enabled = true).unwrap_err().contains("damaged"));
+        assert_eq!(std::fs::read(ctx.path()).unwrap(), half, "never saved over");
+        assert_eq!(ask().await.unwrap().status(), 200, "a phone that was paired stays so");
+        // Hangar started with the damaged file: it can't tell who is paired. A 401 would make the
+        // phone forget its pairing.
+        *ctx.last.lock().unwrap() = None;
+        assert_eq!(ask().await.unwrap().status(), 503);
+        std::fs::write(ctx.path(), &good).unwrap();
+        assert_eq!(ask().await.unwrap().status(), 200);
+        // No file at all is a fresh start.
+        std::fs::remove_file(ctx.path()).unwrap();
+        assert_eq!(ask().await.unwrap().status(), 401);
+        ctx.edit(|c| c.enabled = true).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_send_says_so() {
+        let said = |e: &str| {
+            let r = send_failed(e.to_string());
+            async move { serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 10_000).await.unwrap()).unwrap() }
+        };
+        assert_eq!(said("Started, but couldn't read its id").await["unconfirmed"], true);
+        assert_eq!(said("The terminal closed before the message was sent.").await["unconfirmed"], Value::Null);
+        assert_eq!(said(chats::DIALOG_OPEN).await["dialog"], true);
     }
 
     #[tokio::test(flavor = "multi_thread")]
