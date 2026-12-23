@@ -11,6 +11,9 @@
 //!   their own Claude, and propose them back. A proposal merges on your machine once the others
 //!   approve (everyone, or any one, as you set). Anyone can branch off and keep their own copy.
 //!
+//! - **Shared folders.** You pick a folder and who's in. They keep a copy that can update by itself,
+//!   and, where you allow it, send their changes back. Nothing is overwritten without a kept copy.
+//!
 //! Connections are iroh QUIC: direct between the two machines when possible, otherwise through a
 //! public relay that only forwards encrypted bytes. Each machine is known by its public key.
 
@@ -26,6 +29,7 @@ pub mod store;
 pub mod wire;
 
 mod chat;
+pub mod folder;
 mod repo;
 mod talk;
 mod usage;
@@ -143,6 +147,8 @@ struct Inner {
     assist: assist::Hub,
     /// One partner link log write at a time.
     partner: Mutex<()>,
+    /// Shared folders: what is known about each copy, and one change at a time.
+    folders: folder::Hub,
 }
 
 fn load_key(dir: &Path) -> Result<SecretKey> {
@@ -211,6 +217,7 @@ impl Crew {
                 talk: Mutex::new(()),
                 assist: assist::Hub::new(host_desk),
                 partner: Mutex::new(()),
+                folders: folder::Hub::default(),
             }),
         };
         let c = crew.clone();
@@ -231,6 +238,18 @@ impl Crew {
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 let Some(inner) = weak.upgrade() else { break };
                 Crew { inner }.outbox_tick().await;
+            }
+        });
+        // Copies of friends' shared folders.
+        let weak = Arc::downgrade(&crew.inner);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let Some(inner) = weak.upgrade() else { break };
+                if inner.ep.is_closed() {
+                    break;
+                }
+                Crew { inner }.folder_tick();
             }
         });
         if net == Net::Internet {
@@ -359,6 +378,10 @@ impl Crew {
             for s in st.shares.iter_mut() {
                 s.members.retain(|m| m.peer != peer);
             }
+            for f in st.folders.iter_mut() {
+                f.members.retain(|m| m.peer != peer);
+            }
+            st.follows.retain(|f| f.peer != peer);
             st.suggestions.retain(|s| !(s.peer == peer && s.state == store::SuggestionState::Waiting));
             Ok(())
         })?;
@@ -370,6 +393,7 @@ impl Crew {
         }
         self.inner.host.changed(Change::Peers);
         self.inner.host.changed(Change::Shares);
+        self.inner.host.changed(Change::Folders);
         Ok(())
     }
 
@@ -404,13 +428,18 @@ impl Crew {
     /// Sends a request to a confirmed peer and returns the reply, reconnecting once if the cached
     /// connection went stale.
     async fn call(&self, peer: &str, req: &Request, blob: &[u8]) -> Result<(Value, Vec<u8>)> {
+        self.call_max(peer, req, blob, wire::MAX_BLOB).await
+    }
+
+    /// [`Crew::call`], refusing a reply whose attachment is over `max` bytes before reading it.
+    async fn call_max(&self, peer: &str, req: &Request, blob: &[u8], max: u64) -> Result<(Value, Vec<u8>)> {
         let p = self.peer(peer).ok_or_else(|| anyhow!("Not paired with them"))?;
         if !p.confirmed {
             bail!("Check the security code with {} first", p.name);
         }
         for attempt in 0..2 {
             let conn = self.connection(&p).await?;
-            match exchange(&conn, req, blob).await {
+            match exchange_max(&conn, req, blob, max).await {
                 Ok(r) => {
                     self.seen(peer);
                     return Ok(r);
@@ -425,9 +454,14 @@ impl Crew {
         unreachable!()
     }
 
+    /// The connection to `peer` is still up.
+    async fn connected(&self, peer: &str) -> bool {
+        self.inner.conns.lock().await.get(peer).is_some_and(|c| c.close_reason().is_none())
+    }
+
     async fn connection(&self, p: &Peer) -> Result<Connection> {
-        let mut conns = self.inner.conns.lock().await;
-        if let Some(c) = conns.get(&p.id) {
+        // Not held while connecting: one unreachable friend must not hold up the others.
+        if let Some(c) = self.inner.conns.lock().await.get(&p.id) {
             if c.close_reason().is_none() {
                 return Ok(c.clone());
             }
@@ -445,7 +479,7 @@ impl Crew {
         if !v["confirmed"].as_bool().unwrap_or(false) {
             bail!("{} hasn't confirmed the security code yet", p.name);
         }
-        conns.insert(p.id.clone(), conn.clone());
+        self.inner.conns.lock().await.insert(p.id.clone(), conn.clone());
         Ok(conn)
     }
 
@@ -467,10 +501,17 @@ impl Crew {
             let conn = conn.clone();
             tokio::spawn(async move {
                 let fail = |e: anyhow::Error| (json!({"ok": false, "error": e.to_string()}), Vec::new());
+                // Held until the reply is written.
+                let mut _slot = None;
                 let (reply, blob) = match wire::read_head::<Request>(&mut recv).await {
                     Ok((req, n)) => match c.admit(&remote, &req, n) {
                         // Only a confirmed peer's proposal gets its attachment read.
-                        Ok(()) => match wire::read_blob(&mut recv, n).await {
+                        Ok(()) => match {
+                            if matches!(req, Request::FolderList { .. } | Request::FolderGet { .. } | Request::FolderPut { .. }) {
+                                _slot = c.inner.folders.slot(&remote).await;
+                            }
+                            wire::read_blob(&mut recv, n).await
+                        } {
                             // The remote help screen stream answers with many frames.
                             Ok(_) if matches!(req, Request::AssistWatch { .. }) => {
                                 if let Request::AssistWatch { id } = req {
@@ -491,10 +532,10 @@ impl Crew {
     }
 
     /// Whether a request may go on to be read in full: anything but a hello needs a confirmed
-    /// peer, and only a proposal or a room picture may carry an attachment.
+    /// peer, and only a proposal, a room picture or a folder's file may carry an attachment.
     fn admit(&self, remote: &str, req: &Request, attachment: u64) -> Result<()> {
         let carries = match req {
-            Request::RepoPropose { .. } => true,
+            Request::RepoPropose { .. } | Request::FolderPut { hash: Some(_), .. } => true,
             Request::TalkPost { picture: Some(_), .. } => {
                 if attachment > talk::MAX_PICTURE {
                     bail!("That picture is too big (10 MB at most)");
@@ -512,7 +553,10 @@ impl Crew {
         match self.peer(remote) {
             None => bail!("not paired"),
             Some(p) if !p.confirmed => bail!("{} hasn't confirmed the security code yet", self.lock().name),
-            Some(_) => Ok(()),
+            Some(_) => match req {
+                Request::FolderPut { share, path, .. } => self.admit_folder_put(remote, share, path, attachment),
+                _ => Ok(()),
+            },
         }
     }
 
@@ -553,6 +597,9 @@ impl Crew {
             Request::PartnerDeliver { msg } => self.serve_partner_deliver(remote, msg).await.map(|v| (v, Vec::new())),
             Request::PartnerRead { share, after } => self.serve_partner_read(remote, &share, after).map(|v| (v, Vec::new())),
             Request::PartnerControl { link, action } => self.serve_partner_control(remote, &link, action).map(|v| (v, Vec::new())),
+            Request::FolderList { share } => self.serve_folder_list(remote, &share).await.map(|v| (v, Vec::new())),
+            Request::FolderGet { share, path, hash } => self.serve_folder_get(remote, &share, &path, &hash).await,
+            Request::FolderPut { share, path, base, hash } => self.serve_folder_put(remote, &share, &path, base, hash, blob).await.map(|v| (v, Vec::new())),
         }
     }
 
@@ -629,9 +676,17 @@ impl Crew {
 
 /// One request and its reply on a fresh stream of `conn`.
 async fn exchange(conn: &Connection, req: &Request, blob: &[u8]) -> Result<(Value, Vec<u8>)> {
+    exchange_max(conn, req, blob, wire::MAX_BLOB).await
+}
+
+async fn exchange_max(conn: &Connection, req: &Request, blob: &[u8], max: u64) -> Result<(Value, Vec<u8>)> {
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| anyhow!("connection lost: {e}"))?;
     wire::write_frame(&mut send, req, blob).await?;
-    let (v, blob): (Value, Vec<u8>) = wire::read_frame(&mut recv).await?;
+    let (v, n): (Value, u64) = wire::read_head(&mut recv).await?;
+    if n > max {
+        bail!("the other side sent more than it said");
+    }
+    let blob = wire::read_blob(&mut recv, n).await?;
     if v["ok"].as_bool() != Some(true) {
         bail!("{}", v["error"].as_str().unwrap_or("the other side refused"));
     }

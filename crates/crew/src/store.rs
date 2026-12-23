@@ -39,6 +39,43 @@ pub struct State {
     /// Partner Claude links this machine joined, on chats someone else shares.
     #[serde(default)]
     pub joined: Vec<Joined>,
+    /// Folders this machine shares. Kept apart from `shares` so an older app can still read this file.
+    #[serde(default)]
+    pub folders: Vec<FolderShare>,
+    /// This machine's copies of folders others share.
+    #[serde(default)]
+    pub follows: Vec<Follow>,
+    /// Where new shared folders and copies go. Empty = `Crew` in the home folder.
+    #[serde(default)]
+    pub folder_home: String,
+}
+
+/// A folder this machine shares.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct FolderShare {
+    pub id: String,
+    pub title: String,
+    /// The folder on this machine. Never sent to anyone.
+    pub path: String,
+    /// `auto` = they may change files in it, not only read them.
+    pub members: Vec<Member>,
+    pub created: i64,
+}
+
+/// This machine's copy of a folder `peer` shares.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Follow {
+    pub peer: String,
+    pub share: String,
+    pub title: String,
+    pub path: String,
+    /// Get updates by itself.
+    #[serde(default)]
+    pub auto: bool,
+    /// Send my changes by itself too.
+    #[serde(default)]
+    pub auto_send: bool,
+    pub created: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -97,7 +134,7 @@ pub struct RepoShare {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Member {
     pub peer: String,
-    /// Chats only: their messages go straight in without waiting for approval.
+    /// Chats: their messages go straight in without waiting for approval. Folders: they may change files.
     #[serde(default)]
     pub auto: bool,
 }

@@ -35,6 +35,8 @@ pub enum Change {
     Assist,
     /// Partner Claudes: a link starting, a message between the Claudes, a pause or an end.
     Partner,
+    /// Shared folders: one shared or followed, files that moved, a comparison done.
+    Folders,
 }
 
 pub trait Host: Send + Sync + 'static {
@@ -57,6 +59,11 @@ pub trait Host: Send + Sync + 'static {
     /// the link and the text: the app's own program and `crew say`, quoted for any shell.
     fn partner_command(&self) -> String {
         "crew say".into()
+    }
+    /// Moves a file Crew no longer needs to the Recycle Bin. False when it couldn't: Crew then
+    /// keeps the file. Default: keep everything.
+    fn recycle(&self, _path: &std::path::Path) -> bool {
+        false
     }
     /// The desktop remote help shares (screens, capture, input). Default: this computer's own,
     /// where supported. Tests give a fake.

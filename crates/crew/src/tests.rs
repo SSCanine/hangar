@@ -809,3 +809,223 @@ async fn crew_say_from_the_command_line_goes_through_the_running_app() {
     assert_eq!(code, 1);
     assert!(text.contains("no Crew link"), "{text}");
 }
+
+// ---- shared folders ----
+
+/// Ana shares a folder with Ben; both folders are inside the test's own temp folder.
+async fn shared_folder(can_send: bool) -> (Side, Side, String, String, std::path::PathBuf, std::path::PathBuf, tempfile::TempDir) {
+    let (a, b) = (side("Ana").await, side("Ben").await);
+    let (aid, bid) = pair(&a, &b).await;
+    let d = tempfile::tempdir().unwrap();
+    let (ours, theirs) = (d.path().join("ana/BagMod"), d.path().join("ben/BagMod"));
+    std::fs::create_dir_all(ours.join("art")).unwrap();
+    std::fs::write(ours.join("Bag.lua"), "v1").unwrap();
+    std::fs::write(ours.join("art/icon.tga"), "pic").unwrap();
+    let id = a.crew.share_folder("BagMod", &ours.to_string_lossy(), std::slice::from_ref(&bid)).unwrap();
+    a.crew.folder_can_send(&id, &bid, can_send).unwrap();
+    b.crew.folder_follow(&aid, &id, &theirs.to_string_lossy(), false).await.unwrap();
+    b.crew.folder_sync(&aid, &id, folder::Do::First, &[]).await.unwrap();
+    (a, b, aid, id, ours, theirs, d)
+}
+
+fn text(p: std::path::PathBuf) -> String {
+    std::fs::read_to_string(p).unwrap_or_else(|_| "(none)".into())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_copies_updates_and_keeps_old_versions() {
+    let (a, b, aid, id, ours, theirs, _d) = shared_folder(false).await;
+    assert_eq!(text(theirs.join("Bag.lua")), "v1");
+    assert_eq!(text(theirs.join("art/icon.tga")), "pic");
+    assert!(!a.crew.remote_shares(&b.crew.id()).await.unwrap().to_string().contains("BagMod"));
+
+    // A change, a new file, a deletion and a program.
+    std::fs::write(ours.join("Bag.lua"), "version 2").unwrap();
+    std::fs::write(ours.join("New.lua"), "new").unwrap();
+    std::fs::write(ours.join("helper.exe"), "MZ").unwrap();
+    std::fs::remove_file(ours.join("art/icon.tga")).unwrap();
+    b.crew.folder_sync(&aid, &id, folder::Do::Check, &[]).await.unwrap();
+    assert_eq!(b.crew.folders().copies[0].items.len(), 4);
+    assert_eq!(text(theirs.join("Bag.lua")), "v1", "only compared");
+    assert_eq!(b.crew.folder_sync(&aid, &id, folder::Do::Auto, &[]).await.unwrap(), 3);
+    assert_eq!(text(theirs.join("Bag.lua")), "version 2");
+    assert_eq!(text(theirs.join("New.lua")), "new");
+    assert!(!theirs.join("art").exists());
+    let v = b.crew.folders().copies.remove(0);
+    assert!(!theirs.join("helper.exe").exists() && v.items.len() == 1 && v.items[0].needs_ok, "a program waits for a click");
+    assert_eq!(std::fs::read_dir(&v.old).unwrap().count(), 2);
+    // Not approved, or approved in another version: it stays away.
+    let yes = |h: &str| [folder::Approved { path: "helper.exe".into(), hash: h.into() }];
+    b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap();
+    b.crew.folder_sync(&aid, &id, folder::Do::Get, &yes("other")).await.unwrap();
+    assert!(!theirs.join("helper.exe").exists());
+    b.crew.folder_sync(&aid, &id, folder::Do::Get, &yes(&v.items[0].hash)).await.unwrap();
+    assert!(theirs.join("helper.exe").exists());
+
+    // Read only: Ben's own change stays here and is never sent, whatever his app asks.
+    std::fs::write(theirs.join("Bag.lua"), "ben's").unwrap();
+    b.crew.folder_sync(&aid, &id, folder::Do::Send, &[]).await.unwrap();
+    assert_eq!(text(ours.join("Bag.lua")), "version 2");
+    let h = folder::files::hash(b"x");
+    let req = Request::FolderPut { share: id.clone(), path: "x.lua".into(), base: None, hash: Some(h) };
+    assert!(b.crew.call(&aid, &req, b"x").await.unwrap_err().to_string().contains("hasn't let you"));
+
+    // Both changed: neither is touched until Ben picks.
+    std::fs::write(ours.join("Bag.lua"), "version 3").unwrap();
+    b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap();
+    assert_eq!(text(theirs.join("Bag.lua")), "ben's");
+    assert_eq!(b.crew.folders().copies[0].items[0].what, folder::files::What::Clash);
+    b.crew.folder_pick(&aid, &id, "Bag.lua", true).await.unwrap();
+    assert_eq!(text(theirs.join("Bag.lua")), "version 3");
+    assert!(b.crew.folders().copies[0].items.is_empty());
+
+    // The owner's folder disappears (unplugged drive): an error, not a deletion.
+    std::fs::rename(&ours, ours.with_extension("away")).unwrap();
+    let e = b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap_err().to_string();
+    assert!(e.contains("can't be read") && !e.contains("ana"), "{e}");
+    assert_eq!(text(theirs.join("Bag.lua")), "version 3");
+    std::fs::rename(ours.with_extension("away"), &ours).unwrap();
+
+    // Unshared: no more reading.
+    a.crew.unshare_folder(&id).unwrap();
+    assert!(b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.is_err());
+    assert_eq!(text(theirs.join("Bag.lua")), "version 3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_friend_allowed_to_can_send_changes_back() {
+    let (a, b, aid, id, ours, theirs, _d) = shared_folder(true).await;
+    std::fs::write(theirs.join("Bag.lua"), "ben's better one").unwrap();
+    std::fs::create_dir_all(theirs.join("Libs")).unwrap();
+    std::fs::write(theirs.join("Libs/x.lua"), "lib").unwrap();
+    std::fs::write(theirs.join("empty.lua"), "").unwrap();
+    std::fs::remove_file(theirs.join("art/icon.tga")).unwrap();
+    std::fs::write(theirs.join("run.bat"), "echo").unwrap();
+    assert_eq!(b.crew.folder_sync(&aid, &id, folder::Do::Send, &[]).await.unwrap(), 4);
+    assert_eq!(text(ours.join("Bag.lua")), "ben's better one");
+    assert_eq!(text(ours.join("Libs/x.lua")), "lib");
+    assert_eq!(text(ours.join("empty.lua")), "");
+    assert!(!ours.join("art").exists() && !ours.join("run.bat").exists());
+    let f = a.crew.folders();
+    assert_eq!(std::fs::read_dir(&f.mine[0].old).unwrap().count(), 2, "Ana keeps what was replaced and deleted");
+    assert_eq!((f.log[0].who.as_str(), f.log[0].kind.as_str(), f.log[0].count), ("Ben", "from", 4));
+
+    // Refused by Ana's app, whatever Ben's app sends: odd paths, programs, stale versions.
+    for p in ["../out.lua", "C:/out.lua", ".git/hooks/x", "GIT~1/hooks/x", "a.lua:b", "x.exe", "CLAUDE.md"] {
+        let req = Request::FolderPut { share: id.clone(), path: p.into(), base: None, hash: Some(folder::files::hash(b"x")) };
+        assert!(b.crew.call(&aid, &req, b"x").await.is_err(), "{p}");
+        let req = Request::FolderGet { share: id.clone(), path: p.into(), hash: String::new() };
+        assert!(b.crew.call(&aid, &req, &[]).await.is_err(), "{p}");
+    }
+    let req = Request::FolderPut { share: id.clone(), path: "Bag.lua".into(), base: Some(folder::files::hash(b"v1")), hash: Some(folder::files::hash(b"x")) };
+    assert!(b.crew.call(&aid, &req, b"x").await.unwrap_err().to_string().contains("changed in the meantime"));
+
+    // Keeping my version of a clash makes it my change, which can then be sent.
+    std::fs::write(ours.join("Bag.lua"), "ana's").unwrap();
+    std::fs::write(theirs.join("Bag.lua"), "ben again").unwrap();
+    b.crew.folder_sync(&aid, &id, folder::Do::Send, &[]).await.unwrap();
+    assert_eq!(text(ours.join("Bag.lua")), "ana's");
+    b.crew.folder_pick(&aid, &id, "Bag.lua", false).await.unwrap();
+    b.crew.folder_sync(&aid, &id, folder::Do::Send, &[]).await.unwrap();
+    assert_eq!(text(ours.join("Bag.lua")), "ben again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_updates_by_itself_when_asked_to() {
+    let (_a, b, aid, id, ours, theirs, _d) = shared_folder(false).await;
+    std::fs::write(ours.join("Bag.lua"), "fresh").unwrap();
+    b.crew.folder_auto(&aid, &id, true).unwrap();
+    for _ in 0..100 {
+        if text(theirs.join("Bag.lua")) == "fresh" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(text(theirs.join("Bag.lua")), "fresh");
+
+    // Nearly everything deleted at once waits for a click.
+    for i in 0..8 {
+        std::fs::write(ours.join(format!("{i}.lua")), "x").unwrap();
+    }
+    b.crew.folder_sync(&aid, &id, folder::Do::Auto, &[]).await.unwrap();
+    for i in 0..8 {
+        std::fs::remove_file(ours.join(format!("{i}.lua"))).unwrap();
+    }
+    b.crew.folder_sync(&aid, &id, folder::Do::Auto, &[]).await.unwrap();
+    assert!(theirs.join("7.lua").exists());
+    assert!(b.crew.folders().copies[0].note.contains("deleted on their side"));
+    b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap();
+    assert!(!theirs.join("7.lua").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folders_that_must_not_be_shared_are_refused() {
+    let a = side("Ana").await;
+    let d = tempfile::tempdir().unwrap();
+    let ok = d.path().join("mod");
+    let no = |p: &std::path::Path| a.crew.share_folder("", &p.to_string_lossy(), &[]).is_err();
+    assert!(no(a._dir.path()), "Crew's own data holds its key");
+    assert!(no(a._dir.path().parent().unwrap()));
+    assert!(no(std::path::Path::new("C:\\")));
+    assert!(no(&d.path().join(".ssh")));
+    a.crew.share_folder("", &ok.to_string_lossy(), &[]).unwrap();
+    assert!(no(&ok) && no(&ok.join("inner")), "one folder, one share");
+    // A name alone makes a folder in the place set for it.
+    a.crew.set_folder_home(&d.path().join("home").to_string_lossy()).unwrap();
+    a.crew.share_folder("My / mod?", "", &[]).unwrap();
+    assert!(d.path().join("home").join("My   mod").is_dir());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn my_files_go_to_the_owner_by_themselves_only_when_i_say_so() {
+    let (a, b, aid, id, ours, theirs, _d) = shared_folder(true).await;
+    std::fs::write(theirs.join("private.txt"), "was here before").unwrap();
+    b.crew.folder_sync(&aid, &id, folder::Do::Auto, &[]).await.unwrap();
+    assert!(!ours.join("private.txt").exists());
+    b.crew.folder_auto_send(&aid, &id, true).unwrap();
+    b.crew.folder_sync(&aid, &id, folder::Do::Auto, &[]).await.unwrap();
+    assert!(ours.join("private.txt").exists());
+    // Taken away and given back: off again.
+    a.crew.folder_can_send(&id, &b.crew.id(), false).unwrap();
+    b.crew.folder_sync(&aid, &id, folder::Do::Check, &[]).await.unwrap();
+    assert!(!b.crew.folders().copies[0].auto_send && b.crew.folder_auto_send(&aid, &id, true).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn following_again_elsewhere_never_looks_like_deleting_everything() {
+    let (_a, b, aid, id, ours, theirs, d) = shared_folder(true).await;
+    b.crew.folder_unfollow(&aid, &id).unwrap();
+    b.crew.folder_follow(&aid, &id, &d.path().join("ben/second").to_string_lossy(), false).await.unwrap();
+    b.crew.folder_sync(&aid, &id, folder::Do::Send, &[]).await.unwrap();
+    assert!(ours.join("Bag.lua").exists() && theirs.join("Bag.lua").exists());
+    b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap();
+    assert_eq!(text(d.path().join("ben/second/Bag.lua")), "v1");
+    // The usual place never reuses a folder that has something in it.
+    b.crew.folder_unfollow(&aid, &id).unwrap();
+    b.crew.set_folder_home(&d.path().join("ben").to_string_lossy()).unwrap();
+    let p = b.crew.folder_follow(&aid, &id, "", false).await.unwrap();
+    assert!(p.ends_with("BagMod 2"), "{p}");
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn busy_files_do_not_hold_up_the_others() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_a, b, aid, id, ours, theirs, _d) = shared_folder(false).await;
+    for i in 0..6 {
+        std::fs::write(ours.join(format!("f{i}.lua")), "1").unwrap();
+    }
+    b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap();
+    for i in 0..6 {
+        std::fs::write(ours.join(format!("f{i}.lua")), "22").unwrap();
+    }
+    // Four files open with reading shared but not replacing, as many programs do.
+    let open: Vec<_> = (0..4).map(|i| std::fs::OpenOptions::new().read(true).share_mode(1).open(theirs.join(format!("f{i}.lua"))).unwrap()).collect();
+    assert!(b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.is_err());
+    assert_eq!((text(theirs.join("f0.lua")), text(theirs.join("f5.lua"))), ("1".into(), "22".into()));
+    drop(open);
+    b.crew.folder_sync(&aid, &id, folder::Do::Get, &[]).await.unwrap();
+    assert_eq!(text(theirs.join("f0.lua")), "22");
+    let left: Vec<_> = std::fs::read_dir(&theirs).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| n.starts_with(".crew-")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}

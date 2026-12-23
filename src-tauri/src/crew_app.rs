@@ -71,6 +71,10 @@ impl crew::Host for HangarHost {
         crate::usage::share_summary(&self.app.path().app_data_dir().ok()?)
     }
 
+    fn recycle(&self, path: &std::path::Path) -> bool {
+        trash::delete(path).is_ok()
+    }
+
     fn partner_command(&self) -> String {
         format!("\"{}\" crew say", crate::tasks::exe_path())
     }
@@ -151,9 +155,13 @@ pub async fn crew_enable(app: tauri::AppHandle, on: bool) -> Result<CrewStatus, 
     std::fs::write(settings_file(&dir), serde_json::to_string(&Settings { enabled: on }).unwrap_or_default()).map_err(|e| e.to_string())?;
     if on {
         start(&app).await?;
-    } else if let Some(c) = app.state::<CrewState>().crew.lock().await.take() {
-        c.shutdown().await;
-        assist_windows(&app).await;
+    } else {
+        // A statement of its own, so the lock is free again before `assist_windows` asks for it.
+        let taken = app.state::<CrewState>().crew.lock().await.take();
+        if let Some(c) = taken {
+            c.shutdown().await;
+            assist_windows(&app).await;
+        }
     }
     crew_status(app).await
 }
@@ -399,6 +407,84 @@ pub async fn crew_branches(path: String) -> Result<Vec<String>, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+// ---- shared folders: the rules live in the crate (`crew::folder`) ----
+
+#[tauri::command]
+pub async fn crew_folders(app: tauri::AppHandle) -> Result<crew::folder::Folders, String> {
+    Ok(get(&app).await?.folders())
+}
+
+/// Where new shared folders and copies go.
+#[tauri::command]
+pub async fn crew_folder_home(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    get(&app).await?.set_folder_home(&path).map_err(e)
+}
+
+#[tauri::command]
+pub async fn crew_folder_share(app: tauri::AppHandle, title: String, path: String, peers: Vec<String>) -> Result<String, String> {
+    get(&app).await?.share_folder(&title, &path, &peers).map_err(e)
+}
+
+#[tauri::command]
+pub async fn crew_folder_members(app: tauri::AppHandle, share: String, peers: Vec<String>) -> Result<(), String> {
+    get(&app).await?.folder_members(&share, &peers).map_err(e)
+}
+
+#[tauri::command]
+pub async fn crew_folder_can_send(app: tauri::AppHandle, share: String, peer: String, on: bool) -> Result<(), String> {
+    get(&app).await?.folder_can_send(&share, &peer, on).map_err(e)
+}
+
+#[tauri::command]
+pub async fn crew_folder_unshare(app: tauri::AppHandle, share: String) -> Result<(), String> {
+    get(&app).await?.unshare_folder(&share).map_err(e)
+}
+
+/// Starts my copy of a friend's folder. Returns where it is; the files follow in the background.
+#[tauri::command]
+pub async fn crew_folder_follow(app: tauri::AppHandle, peer: String, share: String, dest: String, auto: bool) -> Result<String, String> {
+    get(&app).await?.folder_follow(&peer, &share, &dest, auto).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn crew_folder_auto(app: tauri::AppHandle, peer: String, share: String, on: bool) -> Result<(), String> {
+    get(&app).await?.folder_auto(&peer, &share, on).map_err(e)
+}
+
+/// Sends my changes to the owner by themselves too.
+#[tauri::command]
+pub async fn crew_folder_auto_send(app: tauri::AppHandle, peer: String, share: String, on: bool) -> Result<(), String> {
+    get(&app).await?.folder_auto_send(&peer, &share, on).map_err(e)
+}
+
+#[tauri::command]
+pub async fn crew_folder_unfollow(app: tauri::AppHandle, peer: String, share: String) -> Result<(), String> {
+    get(&app).await?.folder_unfollow(&peer, &share).map_err(e)
+}
+
+/// Compares my copy now ("check"), and gets every update ("get") or sends my changes ("send").
+#[tauri::command]
+pub async fn crew_folder_sync(app: tauri::AppHandle, peer: String, share: String, what: String, approved: Vec<crew::folder::Approved>) -> Result<usize, String> {
+    let what = match what.as_str() {
+        "get" => crew::folder::Do::Get,
+        "send" => crew::folder::Do::Send,
+        _ => crew::folder::Do::Check,
+    };
+    get(&app).await?.folder_sync(&peer, &share, what, &approved).await.map_err(e)
+}
+
+/// A file changed on both sides: take theirs, or keep mine.
+#[tauri::command]
+pub async fn crew_folder_pick(app: tauri::AppHandle, peer: String, share: String, path: String, theirs: bool) -> Result<(), String> {
+    get(&app).await?.folder_pick(&peer, &share, &path, theirs).await.map_err(e)
+}
+
+/// Copies files the user picked into a shared folder (`peer` = none: one I share).
+#[tauri::command]
+pub async fn crew_folder_add(app: tauri::AppHandle, peer: Option<String>, share: String, files: Vec<PathBuf>) -> Result<usize, String> {
+    get(&app).await?.folder_add(peer.as_deref(), &share, files).await.map_err(e)
 }
 
 // ---- remote help: one paired person sees (and, if allowed, controls) the other's screen ----

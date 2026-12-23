@@ -305,7 +305,7 @@ impl Crew {
                 }))
             })
             .collect();
-        json!({"ok": true, "owner": st.name, "shares": list, "partner": st.partner_allowed})
+        json!({"ok": true, "owner": st.name, "shares": list, "folders": Crew::folders_for(&st, peer), "partner": st.partner_allowed})
     }
 
     pub(crate) async fn serve_chat_read(&self, peer: &str, share: &str, after: usize) -> Result<Value> {

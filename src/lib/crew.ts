@@ -2,6 +2,7 @@
 // page can be previewed in a browser.
 import { invoke } from "@tauri-apps/api/core";
 import { inTauri } from "./api";
+import type { CrewFolders, FolderCopy, FolderItem } from "./crewFolders";
 
 export interface CrewStatus {
   enabled: boolean;
@@ -150,6 +151,13 @@ export interface RemoteShare {
   branch: string | null;
   rule: Rule | null;
   members: string[];
+}
+
+/** A folder a peer shares with me. */
+export interface RemoteFolder {
+  id: string;
+  title: string;
+  can_send: boolean;
 }
 
 /** Linked Claudes: each person's own Claude, linked to a shared chat. */
@@ -346,6 +354,57 @@ mock.crew_partner_links = () => ({ owned: [], joined: mockJoined });
 if (partnerStart) (mock.crew_shares as CrewShare[])[0].chat = { id: "a1b2c3d4", session_id: "a1b2c3d4-0000-4000-8000-000000000001", cwd: "", name: "notes app search" };
 mock.crew_partner_intro = () => "[Crew: link started] Crew link: this Claude chat is linked with Sam's Claude, for the shared chat \"Website redesign\".";
 (mock.crew_remote_shares as { partner?: boolean }).partner = mockPartner.allowed;
+// Shared folders in a plain browser: one I share, one copy with a bit of everything, one on offer.
+const mockCopy = (o: Partial<FolderCopy>): FolderCopy => ({
+  peer: "a1", owner: "Riley", share: "f1", title: "Bag addon", path: "C:\\Games\\AddOns\\BagAddon", auto: true, auto_send: false, can_send: true, checked: Date.now(), error: "", note: "", items: [], more: 0, files: 42, total: 3_400_000, moving: null, old: "C:\\old", ...o,
+});
+const mockFolders: CrewFolders = {
+  home: "C:\\Users\\you\\Crew",
+  mine: [{ id: "m1", title: "Jam assets", path: "C:\\Users\\you\\Crew\\Jam assets", there: true, members: [{ peer: "a1", name: "Riley", can_send: true }], old: "" }],
+  copies: [
+    mockCopy({}),
+    mockCopy({
+      share: "f2", title: "Map tools", auto: false,
+      items: [
+        { path: "Core.lua", what: "clash", size: 900, hash: "", needs_ok: false },
+        { path: "Locale/enUS.lua", what: "get", size: 900, hash: "", needs_ok: false },
+        { path: "tools/build.ps1", what: "get", size: 900, hash: "", needs_ok: true },
+        { path: "Options.lua", what: "send", size: 900, hash: "", needs_ok: false },
+      ],
+    }),
+  ],
+  log: [
+    { at: Date.now() - 6e4, share: "f1", title: "Bag addon", who: "Riley", kind: "got", count: 3, files: ["Bag.lua", "Bag.toc", "art/icon.tga"] },
+    { at: Date.now() - 9e6, share: "m1", title: "Jam assets", who: "Riley", kind: "from", count: 1, files: ["jump.wav"] },
+  ],
+};
+mock.crew_folders = () => structuredClone(mockFolders);
+mock.crew_folder_auto = (a?: Record<string, unknown>) => {
+  const c = mockFolders.copies.find((x) => x.share === a?.share);
+  if (c) c.auto = !!a?.on;
+  return null;
+};
+mock.crew_folder_auto_send = (a?: Record<string, unknown>) => {
+  const c = mockFolders.copies.find((x) => x.share === a?.share);
+  if (c) c.auto_send = !!a?.on;
+  return null;
+};
+mock.crew_folder_pick = (a?: Record<string, unknown>) => {
+  const c = mockFolders.copies.find((x) => x.share === a?.share);
+  if (c) c.items = a?.theirs ? c.items.filter((i) => i.path !== a?.path) : c.items.map((i) => (i.path === a?.path ? { ...i, what: "send" as const } : i));
+  return null;
+};
+mock.crew_folder_sync = (a?: Record<string, unknown>) => {
+  const c = mockFolders.copies.find((x) => x.share === a?.share);
+  if (c && a?.what !== "check") c.items = c.items.filter((i) => (a?.what === "get" ? i.what !== "get" && i.what !== "remove" : !i.what.startsWith("send")));
+  return 1;
+};
+mock.crew_folder_follow = (a?: Record<string, unknown>) => {
+  const path = String(a?.dest || `${mockFolders.home}\\Fonts`);
+  mockFolders.copies.push(mockCopy({ share: String(a?.share), title: "Fonts", path, auto: !!a?.auto, can_send: false, old: "" }));
+  return path;
+};
+(mock.crew_remote_shares as { folders?: RemoteFolder[] }).folders = [{ id: "f3", title: "Fonts", can_send: false }];
 if (import.meta.env.DEV && typeof window !== "undefined") (window as unknown as { __crewMock: typeof mock }).__crewMock = mock;
 
 function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -375,7 +434,7 @@ export const crew = {
   suggestions: () => call<CrewSuggestion[]>("crew_suggestions"),
   decide: (id: string, approve: boolean, text?: string) => call<void>("crew_decide", { id, approve, text: text ?? null }),
 
-  remoteShares: (peer: string) => call<{ owner: string; shares: RemoteShare[]; partner?: boolean }>("crew_remote_shares", { peer }),
+  remoteShares: (peer: string) => call<{ owner: string; shares: RemoteShare[]; folders?: RemoteFolder[]; partner?: boolean }>("crew_remote_shares", { peer }),
   remoteChat: (peer: string, share: string, after: number) => call<RemoteChat>("crew_remote_chat", { peer, share, after }),
   remoteSuggest: (peer: string, share: string, text: string) => call<{ id: string; state: SuggestionState; note?: string }>("crew_remote_suggest", { peer, share, text }),
 
@@ -393,6 +452,25 @@ export const crew = {
   partnerJoin: (peer: string, share: string, cwd: string) => call<{ link: string; chat: string }>("crew_partner_join", { peer, share, cwd }),
   partnerControl: (link: string, action: "pause" | "resume" | "end") => call<void>("crew_partner_control", { link, action }),
   partnerIntro: (link: string) => call<string>("crew_partner_intro", { link }),
+
+  // Shared folders. `peer` = the friend who shares the folder.
+  folders: () => call<CrewFolders>("crew_folders"),
+  folderHome: (path: string) => call<void>("crew_folder_home", { path }),
+  folderShare: (title: string, path: string, peers: string[]) => call<string>("crew_folder_share", { title, path, peers }),
+  folderMembers: (share: string, peers: string[]) => call<void>("crew_folder_members", { share, peers }),
+  folderCanSend: (share: string, peer: string, on: boolean) => call<void>("crew_folder_can_send", { share, peer, on }),
+  folderUnshare: (share: string) => call<void>("crew_folder_unshare", { share }),
+  folderFollow: (peer: string, share: string, dest: string, auto: boolean) => call<string>("crew_folder_follow", { peer, share, dest, auto }),
+  folderAuto: (peer: string, share: string, on: boolean) => call<void>("crew_folder_auto", { peer, share, on }),
+  folderUnfollow: (peer: string, share: string) => call<void>("crew_folder_unfollow", { peer, share }),
+  /** Sends my changes by themselves too. */
+  folderAutoSend: (peer: string, share: string, on: boolean) => call<void>("crew_folder_auto_send", { peer, share, on }),
+  /** `approved`: the programs and scripts on screen, so a click never brings one that wasn't. */
+  folderSync: (peer: string, share: string, what: "check" | "get" | "send", approved: FolderItem[]) =>
+    call<number>("crew_folder_sync", { peer, share, what, approved: approved.map((i) => ({ path: i.path, hash: i.hash })) }),
+  folderPick: (peer: string, share: string, path: string, theirs: boolean) => call<void>("crew_folder_pick", { peer, share, path, theirs }),
+  /** Copies files into a folder; `peer` null = one I share. */
+  folderAdd: (peer: string | null, share: string, files: string[]) => call<number>("crew_folder_add", { peer, share, files }),
 
   shareRepo: (path: string, peers: string[], rule: Rule) => call<string>("crew_share_repo", { path, peers, ruleName: rule }),
   setRule: (share: string, rule: Rule) => call<void>("crew_set_rule", { share, ruleName: rule }),

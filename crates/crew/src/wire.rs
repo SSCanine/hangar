@@ -70,6 +70,13 @@ pub enum Request {
     PartnerRead { share: String, after: usize },
     /// Partner Claudes: pause, resume or end a link (either side).
     PartnerControl { link: String, action: PartnerAction },
+    /// Shared folders: the files in a folder you share with me. Older apps answer with an error.
+    FolderList { share: String },
+    /// Shared folders: one file (sent back as the attachment), in the version with this `hash`.
+    FolderGet { share: String, path: String, hash: String },
+    /// Shared folders: my change to one file, replacing the version `base` (none = a new file).
+    /// The attachment is the file with this `hash`; without `hash` the file is to be deleted.
+    FolderPut { share: String, path: String, base: Option<String>, hash: Option<String> },
 }
 
 /// The partner Claude messages' version. Bump it for a change an older app cannot follow.

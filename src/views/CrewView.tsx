@@ -32,6 +32,8 @@ import type { ChatSession } from "../lib/types";
 import { assist, lasted, type AssistLogEntry, type AssistStatus } from "../lib/assist";
 import { Bot as BotIcon } from "lucide-react";
 import type { PartnerSettings } from "../lib/crew";
+import { CrewFolders, FolderOffer, useCrewFolders } from "../components/CrewFolders";
+import { card, ghost, PeerPicker, primary, Section, useRun } from "../components/crewUi";
 import { AskScreenButton } from "../components/AssistRequest";
 import { useAssistStatus } from "../components/AssistViewer";
 import {
@@ -43,72 +45,11 @@ import {
   type CrewStatus,
   type CrewSuggestion,
   type RemoteChat,
+  type RemoteFolder,
   type RemoteShare,
   type RepoClone,
   type Rule,
 } from "../lib/crew";
-
-const btn = "h-8 px-3 rounded-md text-[13.5px] inline-flex items-center gap-1.5 disabled:opacity-40";
-const primary = clsx(btn, "bg-gold text-night font-medium");
-const ghost = clsx(btn, "text-dim hover:text-moon hover:bg-raise");
-const card = "rounded-2xl border border-line bg-panel/50 p-5";
-
-function useRun() {
-  const toast = useStore((s) => s.toast);
-  const [busy, setBusy] = useState<string | null>(null);
-  const run = useCallback(
-    async <T,>(key: string, p: () => Promise<T>, done?: string): Promise<T | undefined> => {
-      setBusy(key);
-      try {
-        const r = await p();
-        if (done) toast(done);
-        return r;
-      } catch (e) {
-        toast(errText(e), "bad");
-      } finally {
-        setBusy(null);
-      }
-    },
-    [toast],
-  );
-  return { busy, run };
-}
-
-function Section({ title, hint, children, actions }: { title: string; hint?: string; children: React.ReactNode; actions?: React.ReactNode }) {
-  return (
-    <section className="mb-7">
-      <div className="flex items-end gap-3 mb-2.5">
-        <div className="flex-1">
-          <h2 className="text-[15px] font-semibold">{title}</h2>
-          {hint && <p className="text-[12.5px] text-faint mt-0.5">{hint}</p>}
-        </div>
-        {actions}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function PeerPicker({ peers, chosen, onChange }: { peers: CrewPeer[]; chosen: string[]; onChange: (v: string[]) => void }) {
-  const ok = peers.filter((p) => p.confirmed);
-  if (!ok.length) return <p className="text-[13px] text-faint">Pair with someone first.</p>;
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {ok.map((p) => {
-        const on = chosen.includes(p.id);
-        return (
-          <button
-            key={p.id}
-            onClick={() => onChange(on ? chosen.filter((x) => x !== p.id) : [...chosen, p.id])}
-            className={clsx("h-7 px-2.5 rounded-full border text-[13px] inline-flex items-center gap-1", on ? "border-gold bg-gold/15 text-moon" : "border-line text-dim hover:text-moon")}
-          >
-            {on && <Check size={12} />} {p.name}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 /* ---------------- people ---------------- */
 
@@ -992,9 +933,9 @@ function RemoteRepo({ peer, owner, share, clone, reload }: { peer: string; owner
   );
 }
 
-function SharedWithMe({ peers, clones, reload }: { peers: CrewPeer[]; clones: RepoClone[]; reload: () => void }) {
+function SharedWithMe({ peers, clones, copies, home, reload }: { peers: CrewPeer[]; clones: RepoClone[]; copies: { peer: string; share: string }[]; home: string; reload: () => void }) {
   const ok = useMemo(() => peers.filter((p) => p.confirmed), [peers]);
-  const [lists, setLists] = useState<Record<string, { owner: string; shares: RemoteShare[] } | { error: string }>>({});
+  const [lists, setLists] = useState<Record<string, { owner: string; shares: RemoteShare[]; folders?: RemoteFolder[] } | { error: string }>>({});
   const [chat, setChat] = useState<{ peer: string; owner: string; share: RemoteShare } | null>(null);
   const key = ok.map((p) => p.id).join(",");
   const load = useCallback(() => {
@@ -1026,12 +967,14 @@ function SharedWithMe({ peers, clones, reload }: { peers: CrewPeer[]; clones: Re
       <div className="space-y-4">
         {ok.map((p) => {
           const l = lists[p.id];
+          // Folders I already have a copy of are under Shared folders.
+          const offers = l && "shares" in l ? (l.folders ?? []).filter((f) => !copies.some((c) => c.peer === p.id && c.share === f.id)) : [];
           return (
             <div key={p.id}>
               <div className="text-[12px] uppercase tracking-wider text-faint mb-1.5">{p.name}</div>
               {!l && <p className="text-[13px] text-faint">Asking…</p>}
               {l && "error" in l && <p className="text-[13px] text-faint">{l.error}</p>}
-              {l && "shares" in l && l.shares.length === 0 && <p className="text-[13px] text-faint">Nothing shared with you yet.</p>}
+              {l && "shares" in l && l.shares.length === 0 && offers.length === 0 && <p className="text-[13px] text-faint">Nothing shared with you yet.</p>}
               {l && "shares" in l && (
                 <div className="grid gap-1.5">
                   {l.shares.map((s) =>
@@ -1049,6 +992,9 @@ function SharedWithMe({ peers, clones, reload }: { peers: CrewPeer[]; clones: Re
                       <RemoteRepo key={s.id} peer={p.id} owner={l.owner || p.name} share={s} clone={clones.find((c) => c.peer === p.id && c.share === s.id)} reload={reload} />
                     ),
                   )}
+                  {offers.map((f) => (
+                    <FolderOffer key={f.id} peer={p.id} owner={l.owner || p.name} share={f.id} title={f.title} canSend={f.can_send} home={home} reload={reload} />
+                  ))}
                 </div>
               )}
             </div>
@@ -1072,6 +1018,7 @@ function Off({ onOn, busy }: { onOn: () => void; busy: boolean }) {
         <li>Pair with friends who use Hangar (or another app built on Crew), at home or anywhere else. Each pairing is checked with a code you compare together.</li>
         <li>Share a Claude chat: they read it live and suggest messages. You approve each one, or let a person straight in.</li>
         <li>Share a git repo: everyone works on their own copy with their own Claude. Changes come back as proposals and go in once everyone approves.</li>
+        <li>Share a folder: they keep a copy that can update by itself, and send changes back if you let them.</li>
         <li>Remote help: see a paired person's screen to help them sign in to something, and (if they allow it) use their mouse and keyboard. Every step needs their Allow.</li>
         <li>Nothing else on this computer is visible to them: no other chats, files or history.</li>
       </ul>
@@ -1095,6 +1042,7 @@ export function CrewView() {
   const [clones, setClones] = useState<RepoClone[]>([]);
   const [adding, setAdding] = useState<"chat" | "repo" | null>(null);
   const [name, setName] = useState("");
+  const [folders, loadFolders] = useCrewFolders(peers);
 
   const reload = useCallback(async () => {
     const st = await crew.status().catch(() => null);
@@ -1192,6 +1140,7 @@ export function CrewView() {
 
             <People status={status} peers={peers} reload={() => void reload()} />
 
+            <CrewFolders data={folders} peers={peers} reload={loadFolders} />
             <LinkedClaudes />
             <RemoteHelp paired={peers.some((p) => p.confirmed)} />
 
@@ -1227,7 +1176,7 @@ export function CrewView() {
               )}
             </Section>
 
-            <SharedWithMe peers={peers} clones={clones} reload={() => void reload()} />
+            <SharedWithMe peers={peers} clones={clones} copies={folders?.copies ?? []} home={folders?.home ?? ""} reload={() => (loadFolders(), void reload())} />
           </>
         )}
       </div>
