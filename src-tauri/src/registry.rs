@@ -353,10 +353,8 @@ fn expand_tool(t: &mut Tool, root: &str) {
 
 fn save(reg: &Registry) -> Result<(), String> {
     let path = registry_path();
-    let tmp = path.with_extension("json.tmp");
     let text = serde_json::to_string_pretty(reg).map_err(|e| e.to_string())? + "\n";
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    crate::fsx::write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Problems with `part_of` links: a tool that is part of itself, of an id that isn't in

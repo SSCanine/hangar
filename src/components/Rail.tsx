@@ -2,6 +2,7 @@ import clsx from "clsx";
 import { FolderKanban, House, ListTodo, MessagesSquare, Plus, Settings, Star, StickyNote, Users, X } from "lucide-react";
 import { openMenu } from "./ContextMenu";
 import { useStore, toolById } from "../lib/store";
+import { useShallow } from "zustand/react/shallow";
 import { themeIcon } from "../lib/icons";
 import { listedTools } from "../lib/partof";
 import { waitingOnYou } from "../lib/tasks";
@@ -26,7 +27,8 @@ function RailButton({ active, onClick, children }: { active: boolean; onClick: (
 }
 
 export function Rail() {
-  const s = useStore();
+  // Only what the side menu shows: the whole store changes every few seconds (CPU, GPU, status polls).
+  const s = useStore(useShallow((st) => ({ registry: st.registry, status: st.status, starting: st.starting, view: st.view, openTools: st.openTools, go: st.go, closeTab: st.closeTab, tasks: st.tasks, chatsWaiting: st.chatsWaiting, crewWaiting: st.crewWaiting, pinned: st.pinned, togglePin: st.togglePin, set: st.set })));
   const { registry, status, starting, view, openTools, go, closeTab } = s;
   const themes = registry?.themes ?? [];
   // Tools merged into a hub (part_of) count once, as the hub.

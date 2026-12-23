@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, errText } from "../lib/api";
 import { openInBrowser, requestStart, stopTool, toolUrl } from "../lib/actions";
 import { useStore, toolById } from "../lib/store";
+import { useShallow } from "zustand/react/shallow";
 import type { Tool } from "../lib/types";
 
 /** One embedded tool. Stays mounted while hidden so its page keeps its state. */
@@ -131,7 +132,7 @@ function Frame({ tool, visible }: { tool: Tool; visible: boolean }) {
 }
 
 export function ToolHost() {
-  const s = useStore();
+  const s = useStore(useShallow((st) => ({ view: st.view, openTools: st.openTools, registry: st.registry })));
   const activeId = s.view.type === "tool" ? s.view.id : null;
   return (
     <div className={clsx("absolute inset-0", !activeId && "invisible pointer-events-none")}>

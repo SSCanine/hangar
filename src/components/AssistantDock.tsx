@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { Copy, History, Mic, Plus, Send, Settings2, Square, Trash2, Volume2, VolumeX } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { mdComponents } from "../lib/markdown";
@@ -68,7 +68,9 @@ function ActionChips({ text }: { text: string }) {
   );
 }
 
-function Bubble({ m, id }: { m: ChatMessage; id: string }) {
+// Memoized: every streamed token renders the dock again, and markdown is parsed again on every render.
+// Saved messages keep their objects, so only the reply being streamed draws again.
+const Bubble = memo(function Bubble({ m, id }: { m: ChatMessage; id: string }) {
   if (m.role === "user") {
     return (
       <div className="flex justify-end">
@@ -95,7 +97,7 @@ function Bubble({ m, id }: { m: ChatMessage; id: string }) {
       )}
     </div>
   );
-}
+});
 
 export function AssistantDock() {
   const s = useStore();

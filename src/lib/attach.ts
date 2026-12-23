@@ -63,7 +63,7 @@ const hasFiles = (e: React.DragEvent | DragEvent) => !!e.dataTransfer && Array.f
 /** Attachments for one message box: drop target props, paste and Alt+V handlers, the list.
  * With `draftKey`, the list is saved with that box's draft (lib/drafts.ts) and comes back with it. */
 export function useAttachments(draftKey?: string) {
-  const { toast } = useStore();
+  const toast = useStore((s) => s.toast);
   const [files, setFiles] = useState<string[]>(() => (draftKey ? (draftOf(draftKey)?.files ?? []) : []));
   useEffect(() => {
     if (draftKey) putDraft(draftKey, { files });

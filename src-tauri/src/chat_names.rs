@@ -22,7 +22,7 @@ pub fn tidy(name: &str) -> String {
 }
 
 pub fn read(dir: &Path) -> Names {
-    let map: Names = std::fs::read_to_string(dir.join(FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let map: Names = crate::fsx::read_json(&dir.join(FILE)).unwrap_or_default();
     map.into_iter().filter(|(k, v)| crate::chats::valid(k) && !v.is_empty()).collect()
 }
 
@@ -44,10 +44,7 @@ pub fn set(dir: &Path, id: &str, session_id: &str, name: &str) -> Result<Names, 
     if !name.is_empty() {
         map.insert(if session_id.is_empty() { id } else { session_id }.to_string(), name);
     }
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, serde_json::to_string_pretty(&map).unwrap_or_default()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, dir.join(FILE)).map_err(|e| e.to_string())?;
+    crate::fsx::write_atomic(&dir.join(FILE), serde_json::to_string_pretty(&map).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
     Ok(map)
 }
 
@@ -105,6 +102,21 @@ mod tests {
         assert_eq!(m["sess-1"].chars().count(), 80);
         assert!(set(&d, "../x", "", "name").is_err());
         assert!(set(&d, "job1", "a b", "name").is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_aside_not_saved_over() {
+        let d = std::env::temp_dir().join(format!("hangar-names-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let half = b"{\"sess-1\": \"Alpha\", \"sess-2\": \"Beta";
+        std::fs::write(d.join(FILE), half).unwrap();
+        set(&d, "job3", "sess-3", "New").unwrap();
+        let kept: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".broken-")).collect();
+        assert_eq!(kept.len(), 1, "the damaged names are kept to recover by hand");
+        assert_eq!(std::fs::read(d.join(&kept[0])).unwrap(), half);
+        assert_eq!(read(&d).len(), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

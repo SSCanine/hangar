@@ -31,6 +31,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const PORT: u16 = 3622;
 const PAIR_MINUTES: u64 = 10;
 const PAIR_TRIES: u32 = 5;
+/// A paired phone that hasn't called Hangar for this long has to pair again.
+const DEVICE_IDLE_DAYS: i64 = 30;
 const OLLAMA: &str = "http://127.0.0.1:11434";
 
 const PAGE: &str = include_str!("../remote/index.html");
@@ -155,6 +157,13 @@ impl Ctx {
         let c = self.load();
         let d = c.devices.iter().find(|d| d.hash == hash)?;
         let now = now_ms();
+        // A phone not used for DEVICE_IDLE_DAYS is unpaired: a lost or forgotten phone's token stops working.
+        if now - d.last_seen.max(d.created) > DEVICE_IDLE_DAYS * 86_400_000 {
+            let id = d.id.clone();
+            let _ = self.edit(|c| c.devices.retain(|d| d.hash != hash));
+            self.tools.drop_device(&id);
+            return None;
+        }
         if now - d.last_seen > 60_000 || d.last_ip != seen_from {
             let _ = self.edit(|c| {
                 if let Some(d) = c.devices.iter_mut().find(|d| d.hash == hash) {
@@ -456,7 +465,11 @@ async fn pair(State(ctx): State<Arc<Ctx>>, Json(b): Json<PairBody>) -> ApiResult
                 *slot = None;
                 return Err(ApiErr(StatusCode::UNAUTHORIZED, "That code ran out. Make a new one in Hangar.".into()));
             }
-            Some(p) if p.code == b.code.trim() => true,
+            // One code pairs one phone: a photo of the QR or a forwarded link is dead once used.
+            Some(p) if p.code == b.code.trim() => {
+                *slot = None;
+                true
+            }
             Some(p) => {
                 p.fails += 1;
                 if p.fails >= PAIR_TRIES {
@@ -554,7 +567,8 @@ async fn tools_list(State(ctx): State<Arc<Ctx>>) -> ApiResult {
                 "kind": t.kind,
                 "description": t.description,
                 "gpu": t.gpu,
-                "stoppable": t.stoppable,
+                // False also when a port-mate is not safe to stop, so the phone asks first.
+                "stoppable": tools::stop_needs_yes(t, &reg.tools).is_none(),
                 "notes": t.notes,
                 "can_start": t.start.is_some() || t.exe.is_some(),
                 "can_stop": t.port.is_some(),
@@ -1575,6 +1589,40 @@ mod tests {
         }
         assert!(!sc.contains("Secure"), "{sc}");
         assert_eq!(r.json::<Value>().await.unwrap(), json!({"ok": true}));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pair_code_works_once() {
+        let ctx = test_ctx("paironce");
+        let base = serve_test(ctx.clone()).await;
+        let c = test_client();
+        *ctx.pair.lock().unwrap() = Some(Pairing { code: "424242".into(), until: Instant::now() + Duration::from_secs(600), expires_ms: 0, fails: 0 });
+        let r = c.post(format!("{base}/api/pair")).json(&json!({"code":"424242","name":"First"})).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert!(ctx.pair.lock().unwrap().is_none(), "the pairing window closes once a phone pairs");
+        let r = c.post(format!("{base}/api/pair")).json(&json!({"code":"424242","name":"Second"})).send().await.unwrap();
+        assert_eq!(r.status(), 401, "the same code can't pair a second phone");
+        assert_eq!(ctx.load().devices.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn idle_device_is_unpaired() {
+        let ctx = test_ctx("idle");
+        let fresh = pair_test_device(&ctx, "fresh");
+        let old = pair_test_device(&ctx, "old");
+        let long_ago = now_ms() - (DEVICE_IDLE_DAYS + 1) * 86_400_000;
+        ctx.edit(|c| {
+            let d = c.devices.iter_mut().find(|d| d.id == "old").unwrap();
+            d.created = long_ago;
+            d.last_seen = long_ago;
+        })
+        .unwrap();
+        let base = serve_test(ctx.clone()).await;
+        let c = test_client();
+        assert_eq!(c.post(format!("{base}/api/tool-session")).header("Authorization", format!("Bearer {fresh}")).send().await.unwrap().status(), 200);
+        assert_eq!(c.post(format!("{base}/api/tool-session")).header("Authorization", format!("Bearer {old}")).send().await.unwrap().status(), 401);
+        let ids: Vec<String> = ctx.load().devices.into_iter().map(|d| d.id).collect();
+        assert_eq!(ids, vec!["fresh".to_string()], "the idle phone is removed from the list");
     }
 
     #[tokio::test(flavor = "multi_thread")]

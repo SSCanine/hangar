@@ -156,15 +156,13 @@ fn detect(transcript: &Path, projects: &[Project]) -> String {
 }
 
 fn load(dir: &Path) -> Saved {
-    let s: Saved = std::fs::read_to_string(dir.join(FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let s: Saved = crate::fsx::read_json(&dir.join(FILE)).unwrap_or_default();
     s.into_iter().filter(|(k, _)| crate::chats::valid(k)).collect()
 }
 
 fn store(dir: &Path, s: &Saved) -> Result<(), String> {
     let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, text).map_err(|e| format!("Couldn't save chat projects: {e}"))?;
-    std::fs::rename(&tmp, dir.join(FILE)).map_err(|e| format!("Couldn't save chat projects: {e}"))
+    crate::fsx::write_atomic(&dir.join(FILE), text.as_bytes()).map_err(|e| format!("Couldn't save chat projects: {e}"))
 }
 
 /// Worth reading the transcript again: it grew by a quarter and at least 256 KB.

@@ -1,4 +1,5 @@
 import { useStore, toolById } from "../lib/store";
+import { useShallow } from "zustand/react/shallow";
 import { ToolRow } from "../components/ToolRow";
 import { themeIcon } from "../lib/icons";
 import { listedTools } from "../lib/partof";
@@ -30,7 +31,7 @@ function greeting() {
 }
 
 export function HomeView() {
-  const s = useStore();
+  const s = useStore(useShallow((st) => ({ registry: st.registry, status: st.status, pinned: st.pinned, recent: st.recent, go: st.go })));
   const { registry, status, pinned, recent, go } = s;
   if (!registry) return null;
   const listed = listedTools(registry.tools);

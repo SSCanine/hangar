@@ -3,6 +3,8 @@
 import { api, errText } from "./api";
 import { useStore, toolById } from "./store";
 import { freeGpu } from "./roles";
+import { unsafePortMate } from "./stopGuard";
+import { keepSameRecord, keepSameStatus } from "./statusMerge";
 import type { Tool } from "./types";
 
 const st = () => useStore.getState();
@@ -47,7 +49,8 @@ export async function refreshStatus() {
     for (const id of Object.keys(starting)) {
       if (status[id]?.running || Date.now() - starting[id] > 120_000) delete starting[id];
     }
-    st().set({ status, starting });
+    // Unchanged entries keep their objects, so a quiet poll redraws nothing.
+    st().set({ status: keepSameStatus(prev, status), starting: keepSameRecord(st().starting, starting) });
   } catch {
     /* registry error is shown elsewhere */
   }
@@ -101,11 +104,15 @@ export function requestStart(tool: Tool) {
 }
 
 export function stopTool(tool: Tool) {
-  if (tool.stoppable) return void doStop(tool, false);
+  const mate = unsafePortMate(tool, st().registry?.tools ?? []);
+  if (tool.stoppable && !mate) return void doStop(tool, false);
+  const why = tool.stoppable && mate
+    ? `${tool.name} shares port ${tool.port} with ${mate.name}, which is marked as not safe to stop. Stop ends whatever listens there now.${mate.notes ? ` ${mate.notes}` : ""}`
+    : `${tool.name} is marked as not safe to stop.${tool.notes ? ` ${tool.notes}` : ""}`;
   st().set({
     confirm: {
       title: `Stop ${tool.name}?`,
-      body: `${tool.name} is marked as not safe to stop.${tool.notes ? ` ${tool.notes}` : ""}`,
+      body: why,
       action: "Stop it",
       onYes: () => void doStop(tool, true),
     },

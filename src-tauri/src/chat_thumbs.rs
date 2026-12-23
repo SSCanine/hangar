@@ -52,17 +52,14 @@ fn file_ok(name: &str) -> bool {
 }
 
 fn load(dir: &Path) -> Saved {
-    let mut s: Saved = std::fs::read_to_string(dir.join(FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut s: Saved = crate::fsx::read_json(&dir.join(FILE)).unwrap_or_default();
     s.chats.retain(|k, v| crate::chats::valid(k) && file_ok(v));
     s.projects.retain(|k, v| !k.is_empty() && k.len() <= MAX_KEY && file_ok(v));
     s
 }
 
 fn store(dir: &Path, s: &Saved) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, serde_json::to_string_pretty(s).unwrap_or_default()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, dir.join(FILE)).map_err(|e| e.to_string())
+    crate::fsx::write_atomic(&dir.join(FILE), serde_json::to_string_pretty(s).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())
 }
 
 fn with_paths(dir: &Path, s: &Saved) -> Thumbs {

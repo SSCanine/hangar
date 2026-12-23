@@ -3,8 +3,10 @@
 use crate::procs;
 use crate::registry::{self, Tool};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
@@ -108,11 +110,19 @@ pub(crate) fn log_dir(app: &tauri::AppHandle) -> PathBuf {
     dir
 }
 
-fn quote(arg: &str) -> String {
-    if arg.is_empty() || arg.contains([' ', '\t', '&', '(', ')', '^']) {
-        format!("\"{arg}\"")
+/// One argument of the `cmd /c start` line. cmd acts on `& | < > ( ) ^` and splits on spaces
+/// outside quotes, so those are quoted. A `"` can't be put inside a quoted cmd argument,
+/// a line break ends the command, and `%NAME%` is expanded even inside quotes, so those are
+/// refused instead of being run as a second command or passed on changed. (The tool list's own
+/// `%NAME%` parts are filled in before this; see `registry::expand`.)
+fn quote(arg: &str) -> Result<String, String> {
+    if arg.contains(['"', '%', '\r', '\n']) {
+        return Err(format!("A minimized start can't pass {arg:?} through cmd (it has a \", a % or a line break)"));
+    }
+    if arg.is_empty() || arg.contains([' ', '\t', '&', '|', '<', '>', '(', ')', '^']) {
+        Ok(format!("\"{arg}\""))
     } else {
-        arg.to_string()
+        Ok(arg.to_string())
     }
 }
 
@@ -129,10 +139,6 @@ fn spawn_with_breakaway(mut build: impl FnMut() -> Command, flags: u32) -> std::
 #[cfg(not(windows))]
 fn spawn_with_breakaway(mut build: impl FnMut() -> Command, _flags: u32) -> std::io::Result<()> {
     build().spawn().map(|_| ())
-}
-
-pub fn start_tool(app: &tauri::AppHandle, tool: &Tool) -> Result<(), String> {
-    start_tool_in(&log_dir(app), tool)
 }
 
 /// Starts a tool, writing hidden tools' output to `<logs>/<id>.log`.
@@ -193,7 +199,7 @@ pub fn start_tool_in(logs: &Path, tool: &Tool) -> Result<(), String> {
             CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP,
         ),
         "minimized" => {
-            let line = cmd.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ");
+            let line = cmd.iter().map(|a| quote(a)).collect::<Result<Vec<_>, _>>()?.join(" ");
             spawn_with_breakaway(
                 || {
                     let mut c = base("cmd.exe");
@@ -308,6 +314,24 @@ where
     }
 }
 
+/// How long after Hangar starts a tool that has no port another start of it is skipped. With no
+/// port to watch, a second Turn on (a double click, the phone and the desktop together, Focus
+/// while it opens) would open a second copy.
+const PORTLESS_GRACE: Duration = Duration::from_secs(15);
+
+/// When Hangar last started each tool that has no port.
+static STARTS: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Whether a start of a tool with no port goes ahead: not while its `exe` runs, nor while a
+/// copy Hangar started under `grace` ago may still be opening (otherwise `now` is recorded).
+fn portless_should_start(starts: &mut HashMap<String, Instant>, id: &str, exe_running: bool, now: Instant, grace: Duration) -> bool {
+    if exe_running || starts.get(id).is_some_and(|at| now.saturating_duration_since(*at) < grace) {
+        return false;
+    }
+    starts.insert(id.to_string(), now);
+    true
+}
+
 fn kill_trees(pids: &[u32]) {
     for pid in pids {
         let mut c = Command::new("taskkill");
@@ -330,6 +354,22 @@ pub async fn start_by_id(logs: &Path, id: &str) -> Result<(), String> {
     let port = tool.port.unwrap_or(0);
     match plan_start(&tool, app_pids, || tcp_open(&host, port), STUCK_GRACE, STUCK_POLL).await {
         StartPlan::AlreadyUp => Ok(()),
+        StartPlan::Start if tool.port.is_none() => {
+            let running = match tool.exe.clone() {
+                Some(exe) => !tokio::task::spawn_blocking(move || procs::pids_for_exe_in(&procs::list(), &exe))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .is_empty(),
+                None => false,
+            };
+            let starts = || STARTS.lock().unwrap_or_else(|e| e.into_inner());
+            if !portless_should_start(&mut starts(), &tool.id, running, Instant::now(), PORTLESS_GRACE) {
+                return Ok(());
+            }
+            start_tool_in(logs, &tool).inspect_err(|_| {
+                starts().remove(&tool.id); // a start that failed holds nothing up
+            })
+        }
         StartPlan::Start => start_tool_in(logs, &tool),
         StartPlan::Restart(pids) => {
             tokio::task::spawn_blocking(move || kill_trees(&pids)).await.map_err(|e| e.to_string())?;
@@ -365,28 +405,62 @@ fn parse_netstat(text: &str, port: u16) -> Vec<u32> {
     pids
 }
 
-/// Stops whatever listens on the tool's port. Tools marked not safe to stop
-/// need `confirmed` (the UI asks first and shows the tool's note).
+/// Why Stop needs a yes first, or `None`. Stop kills whatever listens on the port, so a
+/// tool that shares its port with one marked not safe to stop asks too: the listener may
+/// be that other tool. A port-mate with the same start command is the same server.
+pub(crate) fn stop_needs_yes(tool: &Tool, all: &[Tool]) -> Option<String> {
+    if !tool.stoppable {
+        return Some(format!("{} is marked as not safe to stop from Hangar", tool.name));
+    }
+    let port = tool.port?;
+    let same_server = |t: &Tool| t.start.is_some() && t.start.as_ref().map(|s| &s.cmd) == tool.start.as_ref().map(|s| &s.cmd);
+    all.iter()
+        .find(|t| t.id != tool.id && t.port == Some(port) && !t.stoppable && !same_server(t))
+        .map(|t| format!("{} shares port {port} with {}, which is marked as not safe to stop", tool.name, t.name))
+}
+
+/// The listeners Stop may kill. Never Windows' own processes (`monitor::refusal`):
+/// a port in the list can be held by something that isn't the tool at all.
+fn stop_targets(pids: &[u32], procs: &[procs::Proc]) -> Result<Vec<u32>, String> {
+    for pid in pids {
+        if let Some(p) = procs.iter().find(|p| p.pid == *pid) {
+            if let Some(why) = crate::monitor::refusal(&p.name) {
+                return Err(format!("{} holds that port and {why}", p.name));
+            }
+        }
+    }
+    Ok(pids.to_vec())
+}
+
+/// Whether the tool's page is on this PC (no `url`, or one on 127.0.0.1, localhost or ::1).
+fn on_this_pc(tool: &Tool) -> bool {
+    let Some(url) = tool.url.as_deref() else { return true };
+    reqwest::Url::parse(url).map_or(true, |u| matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))
+}
+
+/// Stops whatever listens on the tool's port. Tools marked not safe to stop (or sharing
+/// their port with one) need `confirmed` (the UI asks first and shows the tool's note).
 #[tauri::command]
 pub async fn tool_stop(id: String, confirmed: Option<bool>) -> Result<u32, String> {
-    let tool = registry::find(&id)?;
-    if !tool.stoppable && !confirmed.unwrap_or(false) {
-        return Err(format!("{} is marked as not safe to stop from Hangar", tool.name));
+    let reg = registry::load()?;
+    let tool = reg.tools.iter().find(|t| t.id == id).cloned().ok_or_else(|| format!("No tool with id '{id}' in the tool list"))?;
+    if let Some(why) = stop_needs_yes(&tool, &reg.tools) {
+        if !confirmed.unwrap_or(false) {
+            return Err(why);
+        }
     }
     let port = tool.port.ok_or_else(|| format!("{} has no port to stop", tool.name))?;
+    if !on_this_pc(&tool) {
+        // Its port number on this PC belongs to something else.
+        return Err(format!("{} runs on another machine; Hangar only stops tools on this PC", tool.name));
+    }
     tokio::task::spawn_blocking(move || {
-        let pids = listening_pids(port);
-        for pid in &pids {
-            let mut c = Command::new("taskkill");
-            c.args(["/PID", &pid.to_string(), "/T", "/F"]);
-            #[cfg(windows)]
-            c.creation_flags(CREATE_NO_WINDOW);
-            let _ = c.output();
-        }
-        pids.len() as u32
+        let pids = stop_targets(&listening_pids(port), &procs::list())?;
+        kill_trees(&pids);
+        Ok(pids.len() as u32)
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?
 }
 
 /// Brings a desktop app's window to the front, starting it first if it isn't running.
@@ -404,7 +478,8 @@ pub async fn tool_focus(app: tauri::AppHandle, id: String) -> Result<&'static st
     if !pids.is_empty() {
         return Ok("focused"); // running but windowless (tray); nothing more to do
     }
-    start_tool(&app, &tool)?;
+    // Through `start_by_id`, so two quick Focus clicks (or Focus and Turn on) open one copy.
+    start_by_id(&log_dir(&app), &id).await?;
     Ok("started")
 }
 
@@ -425,10 +500,29 @@ fn log_file(logs: &Path, id: &str) -> Option<PathBuf> {
     ok.then(|| logs.join(format!("{id}.log")))
 }
 
+/// The last `max` bytes of a file, from the first whole line in them (all of it when smaller).
+/// A hidden tool's log grows until its next start, and `tool_log` runs on the UI thread.
+fn read_tail(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let start = f.metadata()?.len().saturating_sub(max);
+    f.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::new();
+    f.take(max).read_to_end(&mut buf)?;
+    if start > 0 {
+        let cut = buf.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
+        buf.drain(..cut);
+    }
+    Ok(buf)
+}
+
+/// Enough for the 300 lines shown, even long ones.
+const LOG_TAIL: u64 = 512 * 1024;
+
 #[tauri::command]
 pub fn tool_log(app: tauri::AppHandle, id: String) -> Result<String, String> {
     let path = log_file(&log_dir(&app), &id).ok_or_else(|| "Not a tool id".to_string())?;
-    let text = std::fs::read(&path).map_err(|_| "Hangar hasn't started this tool yet, so there's no log".to_string())?;
+    let text = read_tail(&path, LOG_TAIL).map_err(|_| "Hangar hasn't started this tool yet, so there's no log".to_string())?;
     let text = String::from_utf8_lossy(&text);
     let lines: Vec<&str> = text.lines().collect();
     Ok(lines[lines.len().saturating_sub(300)..].join("\n"))
@@ -445,6 +539,100 @@ mod tests {
                     \x20 TCP    [::1]:5050        [::]:0       LISTENING    1234\n\
                     \x20 TCP    127.0.0.1:50000   127.0.0.1:5050 ESTABLISHED 77\n";
         assert_eq!(parse_netstat(text, 5050), vec![1234]);
+    }
+
+    fn on_port(id: &str, port: u16, stoppable: bool, cmd: Option<&str>) -> Tool {
+        let mut v = serde_json::json!({ "id": id, "name": id, "theme": "ai", "kind": "service", "port": port, "stoppable": stoppable });
+        if let Some(c) = cmd {
+            v["start"] = serde_json::json!({ "cmd": [c] });
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn stop_asks_when_a_port_mate_is_not_safe_to_stop() {
+        // Two tools on one port, the other one marked not safe to stop (it has no start command).
+        let page = on_port("page", 8090, true, Some("page.exe"));
+        let engine = on_port("engine", 8090, false, None);
+        let all = vec![page.clone(), engine.clone()];
+        assert!(stop_needs_yes(&page, &all).unwrap().contains("engine"));
+        assert!(stop_needs_yes(&engine, &all).unwrap().contains("not safe to stop"));
+        // Same start command on the same port = the same server: no extra question.
+        let one = on_port("one", 8100, true, Some("server.exe"));
+        let two = on_port("two", 8100, false, Some("server.exe"));
+        assert_eq!(stop_needs_yes(&one, &[one.clone(), two]), None);
+        // A port of its own: nothing to ask.
+        let solo = on_port("solo", 8110, true, Some("python.exe"));
+        assert_eq!(stop_needs_yes(&solo, &[solo.clone(), page, engine]), None);
+    }
+
+    #[test]
+    fn stop_only_for_tools_on_this_pc() {
+        let tool = |url: &str| -> Tool {
+            serde_json::from_value(serde_json::json!({ "id": "a", "name": "A", "theme": "ai", "kind": "web", "port": 8120, "url": url })).unwrap()
+        };
+        assert!(on_this_pc(&tool("http://127.0.0.1:8120/")));
+        assert!(on_this_pc(&tool("http://localhost:8120/x")));
+        assert!(on_this_pc(&tool("http://[::1]:8120/")));
+        assert!(!on_this_pc(&tool("http://192.0.2.10:8120/")));
+        assert!(!on_this_pc(&tool("http://server.example.com:8120/")));
+        assert!(on_this_pc(&on_port("svc", 1, true, None)), "no url: a local service");
+    }
+
+    #[test]
+    fn stop_never_kills_windows_processes() {
+        let procs = vec![
+            procs::Proc { pid: 900, name: "svchost.exe".into() },
+            procs::Proc { pid: 1234, name: "python.exe".into() },
+        ];
+        assert_eq!(stop_targets(&[1234], &procs), Ok(vec![1234]));
+        assert!(stop_targets(&[1234, 900], &procs).unwrap_err().contains("svchost.exe"));
+        // A pid that is already gone is left to taskkill (it fails harmlessly).
+        assert_eq!(stop_targets(&[77], &procs), Ok(vec![77]));
+    }
+
+    #[test]
+    fn minimized_line_quotes_cmd_operators_and_refuses_what_cmd_would_change() {
+        assert_eq!(quote(r"C:\Program Files\nodejs\npm.cmd").unwrap(), r#""C:\Program Files\nodejs\npm.cmd""#);
+        assert_eq!(quote("--port").unwrap(), "--port");
+        assert_eq!(quote("").unwrap(), r#""""#);
+        // Pipes and redirects would run or write something else if left bare.
+        for op in ["a|calc", "a>out.txt", "a<in.txt", "a&b", "x^y", "(x)"] {
+            assert_eq!(quote(op).unwrap(), format!("\"{op}\""), "{op}");
+        }
+        for bad in ["say \"hi\"", "%TEMP%\\x", "50%", "a\nb", "a\rb"] {
+            assert!(quote(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn log_tail_reads_only_the_end_from_a_whole_line() {
+        let path = std::env::temp_dir().join(format!("hangar-log-tail-{}.log", std::process::id()));
+        let text: String = (0..10_000).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(&path, &text).unwrap();
+        let tail = String::from_utf8(read_tail(&path, 100).unwrap()).unwrap();
+        let whole = String::from_utf8(read_tail(&path, 1 << 20).unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(tail.len() <= 100 && tail.starts_with("line ") && tail.ends_with("line 9999\n"), "{tail}");
+        assert!(text.ends_with(&tail));
+        assert_eq!(whole, text, "a small log comes back whole");
+        assert!(read_tail(&path, 100).is_err(), "no log yet");
+    }
+
+    #[test]
+    fn portless_tool_starts_once_per_grace_and_never_over_a_running_copy() {
+        let mut starts = HashMap::new();
+        let t0 = Instant::now();
+        let g = Duration::from_secs(15);
+        // Already running: no second copy, and no claim recorded.
+        assert!(!portless_should_start(&mut starts, "app", true, t0, g));
+        assert!(starts.is_empty());
+        // First start goes ahead; a second one moments later (double click, phone) does not.
+        assert!(portless_should_start(&mut starts, "app", false, t0, g));
+        assert!(!portless_should_start(&mut starts, "app", false, t0 + Duration::from_secs(2), g));
+        // Another tool is not held up, and after the grace the same tool can start again.
+        assert!(portless_should_start(&mut starts, "other", false, t0 + Duration::from_secs(2), g));
+        assert!(portless_should_start(&mut starts, "app", false, t0 + g, g));
     }
 
     #[test]

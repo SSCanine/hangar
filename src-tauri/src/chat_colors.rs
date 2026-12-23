@@ -22,16 +22,12 @@ fn key_ok(k: &str) -> bool {
 
 /// The saved colors, or None when nothing was ever saved (the desktop then hands over its own).
 pub fn read(dir: &Path) -> Option<Colors> {
-    let text = std::fs::read_to_string(dir.join(FILE)).ok()?;
-    let map: Colors = serde_json::from_str(&text).ok()?;
+    let map: Colors = crate::fsx::read_json(&dir.join(FILE))?;
     Some(map.into_iter().filter(|(k, v)| key_ok(k) && COLORS.contains(&v.as_str())).collect())
 }
 
 fn write(dir: &Path, map: &Colors) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, serde_json::to_string_pretty(map).unwrap_or_default()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, dir.join(FILE)).map_err(|e| e.to_string())
+    crate::fsx::write_atomic(&dir.join(FILE), serde_json::to_string_pretty(map).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())
 }
 
 /// A chat's color: saved under its session id, or its job id while it has none.
