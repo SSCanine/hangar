@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Bell, CheckCircle2, FolderOpen, MessagesSquare, Play, Plus, Send, Trash2, Volume2, X, XCircle } from "lucide-react";
+import { Bell, BellRing, CheckCircle2, FolderOpen, MessagesSquare, Play, Plus, Send, Trash2, Volume2, X, XCircle } from "lucide-react";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useState } from "react";
 import { api, errText, type ChatMode } from "../lib/api";
@@ -9,6 +9,8 @@ import { RemoteCard } from "../components/RemoteCard";
 import { SessionsPanelCard } from "../components/SessionsPanelCard";
 import { VoiceHotkeyCard } from "../components/VoiceHotkeyCard";
 import { UpdatesCard } from "../components/UpdatesCard";
+import { hookSettings } from "../lib/chatSounds";
+import { ChatSoundsCard } from "../components/ChatSoundsCard";
 import { playChime, speak } from "../lib/speech";
 import { useStore } from "../lib/store";
 import { useDuet } from "../lib/duet";
@@ -198,8 +200,8 @@ export function SettingsView() {
 
   // The hook reads these from notify.json.
   useEffect(() => {
-    void api.notifySettings({ chime: s.chime, chime_waiting: s.chimeWaiting, style: s.chimeStyle, toast: s.popups });
-  }, [s.chime, s.chimeWaiting, s.chimeStyle, s.popups]);
+    void api.notifySettings(hookSettings(s));
+  }, [s.chime, s.chimeWaiting, s.chimeStyle, s.popups, s.colorSounds]);
 
   const [mode, setMode] = useState<ChatMode | null>(null);
   useEffect(() => void api.chatModeGet().then(setMode).catch(() => setMode("default")), []);
@@ -303,6 +305,10 @@ export function SettingsView() {
         <SessionsPanelCard />
         <VoiceHotkeyCard />
 
+        <Card icon={<BellRing size={18} className="text-gold" />} title="Chat sounds">
+          <ChatSoundsCard />
+        </Card>
+
         <Card icon={<Bell size={18} className="text-gold" />} title="Chimes">
           <Toggle on={s.chime} onChange={(v) => set({ chime: v })} label="Chime when Claude finishes" hint="Every Claude Code session (VS Code and background jobs) and Hangar's assistant." />
           <Toggle
@@ -311,7 +317,7 @@ export function SettingsView() {
             label="Show a Windows notification"
             hint="Says which conversation it came from. Click it, or Open conversation, to jump into that chat in Hangar."
           />
-          <Toggle on={s.chimeWaiting} onChange={(v) => set({ chimeWaiting: v })} label="Chime when Claude is waiting for you" hint="A permission prompt or a question. A different, lower chime." />
+          <Toggle on={s.chimeWaiting} onChange={(v) => set({ chimeWaiting: v })} label="Chime when Claude is waiting for you" hint="A permission prompt or a question. A lower chime, or the chat's own sound." />
           <div className="mt-4">
             <div className="text-[13px] text-dim mb-2">Chime style</div>
             <div className="grid grid-cols-3 gap-2">
@@ -392,7 +398,7 @@ export function SettingsView() {
               title={voiceState === "ready" ? undefined : "Needs a voice server (see above)"}
               onClick={() => {
                 set({ ttsProvider: "kokoro" });
-                void speak("settings:preview", "Hi. This is how I'll read your replies. Claude finished the job, and everything checked out.");
+                void speak("settings:preview", "Hi. This is how I'll read your replies. Claude finished the job, and everything checked out.", { label: "Voice preview" });
               }}
               className="h-9 px-4 rounded-lg bg-gold text-night font-medium text-[13px] flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
             >
@@ -437,7 +443,7 @@ export function SettingsView() {
               on={s.autoReadInbox}
               onChange={(v) => set({ autoReadInbox: v })}
               label="Read new Claude Code replies aloud automatically"
-              hint="Off: press play on a message when you want it. With several sessions running this can get busy."
+              hint="Off: press play on a message when you want it. When several finish, they are read one after another."
             />
             <Toggle on={s.autoSpeak} onChange={(v) => set({ autoSpeak: v })} label="Read Hangar assistant replies aloud automatically" />
           </div>

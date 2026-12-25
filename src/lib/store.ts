@@ -1,3 +1,4 @@
+import { DEFAULT_COLOR_SOUNDS } from "./chatSounds";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { skipUnchanged } from "./persistSkip";
@@ -62,6 +63,10 @@ interface Persisted {
   chimeWaiting: boolean;
   popups: boolean;
   chimeStyle: "bell" | "marimba" | "glass";
+  /** The sound of each chat color, and of chats without one as "plain" (lib/chatSounds.ts). */
+  colorSounds: Record<string, string>;
+  /** The sound of each Crew friend's messages, by name. */
+  personSounds: Record<string, string>;
   autoReadInbox: boolean;
   /** Bell cards show the full reply or Claude's short brief of it. */
   inboxView: "full" | "brief";
@@ -160,6 +165,8 @@ export const useStore = create<State>()(
       chimeWaiting: true,
       popups: true,
       chimeStyle: "bell",
+      colorSounds: DEFAULT_COLOR_SOUNDS,
+      personSounds: {},
       autoReadInbox: false,
       inboxView: "full",
       readAloud: "full",
@@ -282,6 +289,8 @@ export const useStore = create<State>()(
         chimeWaiting: s.chimeWaiting,
         popups: s.popups,
         chimeStyle: s.chimeStyle,
+        colorSounds: s.colorSounds,
+        personSounds: s.personSounds,
         autoReadInbox: s.autoReadInbox,
         inboxView: s.inboxView,
         readAloud: s.readAloud,

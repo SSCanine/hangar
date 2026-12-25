@@ -7,7 +7,7 @@
 import { useSyncExternalStore } from "react";
 import { crew } from "./crew";
 import { sharedWithMe } from "../components/ChatSplit";
-import { playChime } from "./speech";
+import { playChime, playSound } from "./speech";
 import { useStore } from "./store";
 
 export interface Room {
@@ -107,7 +107,11 @@ export function notify(room: Room, name: string, text: string, newCount: number)
   const alert: RoomAlert = { room, name, text, at: Date.now(), count: (old?.count ?? 0) + newCount };
   setState({ alerts: [alert, ...state.alerts.filter((a) => a.room.key !== room.key)], toast: alert });
   const s = useStore.getState();
-  if (s.chime) playChime("waiting");
+  if (!s.chime) return;
+  // Their own sound (Settings > Chat sounds), else the chime.
+  const own = s.personSounds[name];
+  if (own) playSound(own);
+  else playChime("waiting");
 }
 
 // ---- polling ----

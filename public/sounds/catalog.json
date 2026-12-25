@@ -1,0 +1,32 @@
+{
+  "sounds": [
+    {"id": "bell", "label": "Bell", "file": "bell-done.wav"},
+    {"id": "marimba", "label": "Marimba", "file": "marimba-done.wav"},
+    {"id": "glass", "label": "Glass", "file": "glass-done.wav"},
+    {"id": "music-box", "label": "Music box", "file": "chat-music-box.wav"},
+    {"id": "kalimba", "label": "Kalimba", "file": "chat-kalimba.wav"},
+    {"id": "harp", "label": "Harp", "file": "chat-harp.wav"},
+    {"id": "vibraphone", "label": "Vibraphone", "file": "chat-vibraphone.wav"},
+    {"id": "celesta", "label": "Celesta", "file": "chat-celesta.wav"},
+    {"id": "steel-drum", "label": "Steel drum", "file": "chat-steel-drum.wav"},
+    {"id": "singing-bowl", "label": "Singing bowl", "file": "chat-singing-bowl.wav"},
+    {"id": "crystal", "label": "Crystal", "file": "chat-crystal.wav"},
+    {"id": "wind-chimes", "label": "Wind chimes", "file": "chat-wind-chimes.wav"},
+    {"id": "temple-gong", "label": "Temple gong", "file": "chat-temple-gong.wav"},
+    {"id": "wood-blocks", "label": "Wood blocks", "file": "chat-wood-blocks.wav"},
+    {"id": "raindrops", "label": "Raindrops", "file": "chat-raindrops.wav"},
+    {"id": "bubbles", "label": "Bubbles", "file": "chat-bubbles.wav"},
+    {"id": "songbird", "label": "Songbird", "file": "chat-songbird.wav"},
+    {"id": "owl", "label": "Owl", "file": "chat-owl.wav"},
+    {"id": "flute", "label": "Flute", "file": "chat-flute.wav"},
+    {"id": "soft-keys", "label": "Soft keys", "file": "chat-soft-keys.wav"},
+    {"id": "sunrise", "label": "Sunrise", "file": "chat-sunrise.wav"},
+    {"id": "pizzicato", "label": "Pizzicato", "file": "chat-pizzicato.wav"},
+    {"id": "guitar", "label": "Guitar", "file": "chat-guitar.wav"},
+    {"id": "pixel", "label": "Pixel", "file": "chat-pixel.wav"},
+    {"id": "coin", "label": "Coin", "file": "chat-coin.wav"},
+    {"id": "twinkle", "label": "Twinkle", "file": "chat-twinkle.wav"},
+    {"id": "heartbeat", "label": "Heartbeat", "file": "chat-heartbeat.wav"}
+  ],
+  "colors": {"red": "steel-drum", "orange": "kalimba", "yellow": "music-box", "green": "raindrops", "blue": "vibraphone", "purple": "singing-bowl", "pink": "harp"}
+}

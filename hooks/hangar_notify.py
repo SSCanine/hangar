@@ -1,7 +1,8 @@
 """Claude Code hook: chime + Hangar inbox.
 
 Runs on Stop (a reply or task finished) and Notification (Claude is waiting for you).
-1. Plays a soft chime (public/sounds/<style>-done.wav or -waiting.wav), unless muted in Hangar.
+1. Plays the sound of the chat's color (Settings > Chat sounds), or a soft chime
+   (public/sounds/<style>-done.wav or -waiting.wav), unless muted in Hangar.
 2. Appends the event with the full reply to Hangar's inbox
    (%APPDATA%/app.hangar.desktop/inbox.jsonl), where the bell shows it with a play button.
 
@@ -142,10 +143,35 @@ def trim_inbox() -> None:
         log(f"trim failed: {e}")
 
 
-def chime(kind: str, style: str) -> None:
+def load(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            got = json.load(fh)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def chat_sound(session_id: str, prefs: dict) -> str | None:
+    """The sound file of this chat's color (Settings > Chat sounds), "" when that is no sound, None
+    when the chat has none of its own and the usual chime plays."""
+    folder = os.path.join(HERE, "public", "sounds")
+    catalog = load(os.path.join(folder, "catalog.json"))
+    chosen = prefs.get("colors", catalog.get("colors", {}))
+    chats = load(os.path.join(DATA, "chat-colors.json"))
+    sound = chosen.get(chats.get(session_id) or chats.get(session_id[:8]) or "plain")
+    if sound == "none":
+        return ""
+    file = next((s["file"] for s in catalog.get("sounds", []) if s["id"] == sound), None)
+    return os.path.join(folder, file) if file else None
+
+
+def chime(kind: str, style: str, own: str | None = None) -> None:
+    if own == "":
+        return
     if style not in ("bell", "marimba", "glass"):
         style = "bell"
-    wav = os.path.join(HERE, "public", "sounds", f"{style}-{kind}.wav")
+    wav = own or os.path.join(HERE, "public", "sounds", f"{style}-{kind}.wav")
     try:
         import winsound
 
@@ -249,7 +275,7 @@ def main() -> None:
     if prefs.get("toast", True):
         toast(item)
     if prefs.get("chime", True) and (kind == "done" or prefs.get("chime_waiting", True)):
-        chime(kind, str(prefs.get("style", "bell")))
+        chime(kind, str(prefs.get("style", "bell")), chat_sound(session_id, prefs))
 
 
 if __name__ == "__main__":

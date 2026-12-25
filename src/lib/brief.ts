@@ -4,7 +4,9 @@
 // model running, a brief is cut from the reply itself.
 import { invoke } from "@tauri-apps/api/core";
 import { inTauri, type InboxItem } from "./api";
+import { chatToOpen } from "./readSource";
 import { speak } from "./speech";
+import type { When } from "./speechCore";
 import { ENDPOINTS, useStore } from "./store";
 import { resolveRole } from "./roles";
 import { speakable } from "./voice";
@@ -148,10 +150,12 @@ export async function getBrief(item: InboxItem): Promise<Brief> {
 }
 
 /** Reads a Claude Code reply aloud: the full text or its brief, per Settings > Read aloud
-    (or `mode`, which overrides it). */
-export async function readInbox(item: InboxItem, mode?: "full" | "brief"): Promise<void> {
+    (or `mode`, which overrides it). "next" is for replies that read themselves: they wait until the
+    ones before them are done. */
+export function readInbox(item: InboxItem, mode?: "full" | "brief", when: When = "now"): void {
   const key = `inbox:${item.id}`;
-  if ((mode ?? useStore.getState().readAloud) !== "brief") return speak(key, item.text);
-  const b = await getBrief(item);
-  return speak(key, b.t);
+  const source = { label: item.title || item.project || "A Claude reply", chat: chatToOpen(item) };
+  if ((mode ?? useStore.getState().readAloud) !== "brief") return speak(key, item.text, source, when);
+  // It takes its place now; the brief is ready by the time it is its turn.
+  speak(key, () => getBrief(item).then((b) => b.t), source, when);
 }

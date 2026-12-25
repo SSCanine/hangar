@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errText, inTauri, type InboxItem } from "../lib/api";
 import { readInbox } from "../lib/brief";
-import { stop as stopSpeech } from "../lib/speech";
+import { speech } from "../lib/speech";
 import { keyAction, rowState, rowWhen, type PanelSession } from "../lib/sessionsPanel";
 
 export function SessionsPanel() {
@@ -32,7 +32,7 @@ export function SessionsPanel() {
   }
 
   function close() {
-    stopSpeech();
+    speech.stop();
     void api.panelClose();
   }
 
@@ -60,7 +60,7 @@ export function SessionsPanel() {
     const item = [...inbox].reverse().find((m) => m.session_id === s.session_id);
     if (!item) return setNote({ text: "Nothing from that session to read yet." });
     setNote({ text: `Reading ${s.label}…` });
-    void readInbox(item).catch((e) => setNote({ text: errText(e), bad: true }));
+    readInbox(item);
   }
 
   useEffect(() => {

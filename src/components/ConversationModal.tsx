@@ -152,7 +152,7 @@ export function ConversationModal() {
                   <div className="text-[11px] text-faint mt-1">{time(m.at)}</div>
                 </div>
                 <div className="shrink-0 pt-0.5">
-                  <SpeakButton id={`conv:${target.sessionId}:${i}`} text={m.text} />
+                  <SpeakButton id={`conv:${target.sessionId}:${i}`} text={m.text} source={{ label: target.title || "Conversation" }} />
                 </div>
               </div>
             ),

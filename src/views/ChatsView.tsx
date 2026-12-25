@@ -23,6 +23,8 @@ import { clearDraft, firstHandover, moveDraft, useDraft } from "../lib/drafts";
 import { ChatAttachments } from "../components/ChatAttachments";
 import { PastChats, gb } from "../components/PastChats";
 import { SpeakButton } from "../components/InboxPanel";
+import { ChatSpeaker } from "../components/Reading";
+import { replyKey, type SpeechSource } from "../lib/speechCore";
 import { CHAT_COLORS, colorOf, withColor, type ChatColor } from "../lib/chatColors";
 import { ChatBoard, ChatThumb, ProjectChip, STAGES, SectionHead, ago, folderName, needsYou, stageOf, type StageId } from "../components/ChatCards";
 import { groupColor, menuSections, projectKeyOf, projectOf, type ChatProject, type ChatProjects, type ProjectRef } from "../lib/chatProjects";
@@ -215,7 +217,7 @@ function Steps({ lines }: { lines: string[] }) {
   );
 }
 
-function Bubble({ m, note, speakId }: { m: ClaudeMessage; note?: string; speakId?: string }) {
+function Bubble({ m, note, speakId, speakSource }: { m: ClaudeMessage; note?: string; speakId?: string; speakSource?: SpeechSource }) {
   if (m.role === "user") {
     // Files sent with the message show as pictures and chips, not as a list of paths.
     const said = splitAttached(stripPasted(m.text));
@@ -235,7 +237,7 @@ function Bubble({ m, note, speakId }: { m: ClaudeMessage; note?: string; speakId
       {speakId && (
         // Read this one reply aloud in the voice picked in Settings; press again to stop.
         <div className="mt-1 -ml-1.5 flex items-center gap-1 text-[12px] text-faint">
-          <SpeakButton id={speakId} text={m.text} size={13} />
+          <SpeakButton id={speakId} text={m.text} size={13} source={speakSource} />
           <span className="opacity-0 group-hover/reply:opacity-100 transition-opacity">Read aloud</span>
         </div>
       )}
@@ -455,7 +457,7 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
           {msgs?.length === 0 && pending.length === 0 && <p className="text-dim text-[13.5px]">No messages yet.</p>}
           <DuetSendContext.Provider value={duetSend}>
             {blocks(msgs ?? []).map((b, i) =>
-              b.kind === "tools" ? <Steps key={i} lines={b.lines} /> : <Bubble key={i} m={b.m} speakId={`chat:${c.id}:${i}`} />,
+              b.kind === "tools" ? <Steps key={i} lines={b.lines} /> : <Bubble key={i} m={b.m} speakId={replyKey(c.id, b.m.at, i)} speakSource={{ label: c.name || c.id, chat: { id: c.id, session_id: c.session_id } }} />,
             )}
           </DuetSendContext.Provider>
           {pending.map((p) => (
@@ -775,6 +777,7 @@ function Row({ c, stage, thumb, project, active, open, color, onClick, menu }: {
           <span className="flex items-center gap-2">
             <span className="truncate text-[13.5px] text-moon" style={color ? { color: color.hex } : undefined}>{c.name || c.id}</span>
             {open && <span className="text-[10.5px] text-gold">open</span>}
+            <ChatSpeaker c={c} />
             <span className="ml-auto text-[11.5px] text-faint num shrink-0">{ago(c.updated)}</span>
           </span>
           <span className="flex items-center gap-1.5 min-w-0">

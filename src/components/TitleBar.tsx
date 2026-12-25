@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { inTauri } from "../lib/api";
 import { useStore } from "../lib/store";
 import { ClaudeMeter } from "./ClaudeMeter";
+import { ReadingNow, useReading } from "./Reading";
 import { RoomBell } from "./RoomAlerts";
 
 const gb = (mb: number, digits = 1) => (mb / 1024).toFixed(digits);
@@ -131,6 +132,7 @@ function InboxBell() {
 }
 
 export function TitleBar() {
+  const isReading = useReading((r) => r.key !== null);
   const set = useStore((s) => s.set);
   const dockOpen = useStore((s) => s.dockOpen);
   const railOpen = useStore((s) => s.railOpen);
@@ -162,9 +164,14 @@ export function TitleBar() {
         <kbd data-advanced className="text-[11px] text-faint">Ctrl K</kbd>
       </button>
 
+      <ReadingNow />
+
       <div data-tauri-drag-region className="flex-1 h-full" />
       <ClaudeMeter />
-      <SystemMeters />
+      {/* The header is full on a narrower window: the meters make room while something is read aloud. */}
+      <div className={clsx(isReading && "max-[1899px]:hidden")}>
+        <SystemMeters />
+      </div>
       <SystemButton />
 
       <RoomBell />

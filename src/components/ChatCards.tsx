@@ -6,6 +6,7 @@ import clsx from "clsx";
 import { BellRing, ChevronDown, CircleCheck, Flame, FolderKanban, ImagePlus, Moon, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ChatColor } from "../lib/chatColors";
+import { ChatSpeaker } from "./Reading";
 import { imageUrl } from "../lib/chatImages";
 import { byProject, groupColor, type ChatProject, type ChatProjects } from "../lib/chatProjects";
 import type { ChatSession } from "../lib/types";
@@ -157,6 +158,7 @@ function Card({ c, stage, thumb, color, project, onOpen, onMenu, onPicture }: { 
         <div className="flex items-center gap-1.5 text-[11.5px]" style={{ color: s.hex }}>
           <Icon size={12} />
           <span className="font-medium">{s.title}</span>
+          <ChatSpeaker c={c} className="ml-1" />
           <span className="ml-auto text-faint num">{ago(c.updated)}</span>
         </div>
         <div className="mt-1 text-[14px] leading-snug font-medium text-moon line-clamp-2" style={color ? { color: color.hex } : undefined}>{c.name || c.id}</div>

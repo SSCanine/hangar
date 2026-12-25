@@ -27,6 +27,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { inTauri } from "./lib/api";
 import { getBrief, readInbox } from "./lib/brief";
+import { hookSettings } from "./lib/chatSounds";
 import { ToolHost } from "./views/ToolHost";
 import { api, errText } from "./lib/api";
 import { refreshRegistry, refreshStatus, refreshTasks } from "./lib/actions";
@@ -103,15 +104,14 @@ function useInbox() {
         // Brief in use: make it while the chime plays, so the bell and the voice have it ready.
         for (const m of res.items) if (m.at > lastAt && m.kind === "done") void getBrief(m);
       }
-      const autoRead = newest && !first && newest.at > lastAt && s.autoReadInbox && newest.kind === "done";
-      if (autoRead) {
-        void readInbox(newest);
-      }
       if (!first) {
-        // A chat you spoke to by voice answered: read its brief (unless auto-read just did).
+        // Every reply that came in is read, one after another. A chat you spoke to by voice is read
+        // as a brief, also with auto-read off.
         for (const m of res.items) {
           if (m.at <= lastAt || m.kind !== "done") continue;
-          if (takeReply(voiceWatch, m.session_id, Date.now()) && !(autoRead && m === newest)) void readInbox(m, "brief");
+          const asked = takeReply(voiceWatch, m.session_id, Date.now());
+          if (s.autoReadInbox) readInbox(m, undefined, "next");
+          else if (asked) readInbox(m, "brief", "next");
         }
       }
       lastAt = newest?.at ?? lastAt;
@@ -126,9 +126,10 @@ function useInbox() {
   const chimeWaiting = useStore((s) => s.chimeWaiting);
   const style = useStore((s) => s.chimeStyle);
   const popups = useStore((s) => s.popups);
+  const colorSounds = useStore((s) => s.colorSounds);
   useEffect(() => {
-    void api.notifySettings({ chime, chime_waiting: chimeWaiting, style, toast: popups }).catch(() => {});
-  }, [chime, chimeWaiting, style, popups]);
+    void api.notifySettings(hookSettings({ chime, chimeWaiting, chimeStyle: style, popups, colorSounds })).catch(() => {});
+  }, [chime, chimeWaiting, style, popups, colorSounds]);
 }
 
 /** Embedded tools ask Hangar to open a Claude chat, or to show the "Close & wipe" dialog for

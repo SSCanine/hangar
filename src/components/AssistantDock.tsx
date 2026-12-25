@@ -10,7 +10,8 @@ import { OLLAMA_HOST, freeGpu, refreshRoles, resolveRole, roleExtra, saveRoles }
 import { useDraft } from "../lib/drafts";
 import { ENDPOINTS, useStore, toolById } from "../lib/store";
 import { STT_URL, STT_TOOL, KOKORO_VOICES } from "../lib/voice";
-import { onSpeech, playChime, speak as speakAloud, stop as stopAloud } from "../lib/speech";
+import { playChime, speak as speakAloud, speech } from "../lib/speech";
+import { useReading } from "./Reading";
 import { SpeakButton } from "./InboxPanel";
 import type { ChatMessage, Conversation, LoadedModel, ModelRole } from "../lib/types";
 
@@ -92,7 +93,7 @@ const Bubble = memo(function Bubble({ m, id }: { m: ChatMessage; id: string }) {
       <ActionChips text={m.content} />
       {clean && m.at > 0 && (
         <div className="mt-1 -ml-1">
-          <SpeakButton id={id} text={clean} size={13} />
+          <SpeakButton id={id} text={clean} size={13} source={{ label: "Assistant" }} />
         </div>
       )}
     </div>
@@ -116,8 +117,7 @@ export function AssistantDock() {
   const [loaded, setLoaded] = useState<LoadedModel[]>([]);
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
-  useEffect(() => onSpeech((key) => setSpeaking(key !== null)), []);
+  const speaking = useReading((r) => r.source?.label === "Assistant");
   const recRef = useRef<MediaRecorder | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const streamRef = useRef(streaming);
@@ -238,7 +238,7 @@ export function AssistantDock() {
 
   async function speak(text: string) {
     if (useStore.getState().ttsProvider === "off" || !inTauri) return;
-    await speakAloud(`chat:${Date.now()}`, text);
+    speakAloud(`chat:${Date.now()}`, text, { label: "Assistant" }, "next");
   }
 
   async function toggleMic() {
@@ -459,7 +459,7 @@ export function AssistantDock() {
             </button>
             <button
               title={speaking ? "Stop speaking" : autoSpeak ? "Talk mode is on: replies are read aloud" : "Talk mode is off"}
-              onClick={() => (speaking ? stopAloud() : set({ autoSpeak: !autoSpeak }))}
+              onClick={() => (speaking ? speech.skip() : set({ autoSpeak: !autoSpeak }))}
               className={clsx("w-8 h-8 grid place-items-center rounded-lg transition-colors", autoSpeak ? "text-gold" : "text-dim hover:text-moon", "hover:bg-raise")}
             >
               {speaking ? <Square size={14} /> : autoSpeak ? <Volume2 size={16} /> : <VolumeX size={16} />}

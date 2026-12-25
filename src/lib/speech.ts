@@ -1,28 +1,14 @@
-// Read-aloud player: one voice at a time. The reply is first turned into a speech script
-// (speechScript.ts): whole sentences with the pause that follows each. Lines are prepared a
+// Read-aloud: the voice behind the queue in speechCore.ts. A reply is first turned into a speech
+// script (speechScript.ts): whole sentences with the pause that follows each. Lines are prepared a
 // couple ahead of the one playing, so speech starts in a second or two and never waits mid-reply.
 import { api, errText, inTauri } from "./api";
 import { ensureRunning } from "./actions";
+import { SOUNDS } from "./chatSounds";
 import { useStore } from "./store";
 import { speechScript, type Line } from "./speechScript";
+import { speechQueue, type Clip, type SpeechSource, type Text, type When } from "./speechCore";
 
-type Listener = (playingKey: string | null, loading: boolean) => void;
-
-const listeners = new Set<Listener>();
-let playingKey: string | null = null;
-let loading = false;
-let run = 0;
-let audio: HTMLAudioElement | null = null;
-
-function emit() {
-  for (const l of listeners) l(playingKey, loading);
-}
-
-export function onSpeech(l: Listener): () => void {
-  listeners.add(l);
-  l(playingKey, loading);
-  return () => listeners.delete(l);
-}
+export type { SpeechSource } from "./speechCore";
 
 async function synth(text: string): Promise<Blob> {
   const s = useStore.getState();
@@ -36,96 +22,92 @@ async function synth(text: string): Promise<Blob> {
   }
 }
 
-function playBlob(blob: Blob, my: number): Promise<void> {
-  return new Promise((resolve) => {
-    if (my !== run) return resolve();
-    const url = URL.createObjectURL(blob);
-    audio = new Audio(url);
-    const done = () => {
+function play(blob: Blob): Clip {
+  const url = URL.createObjectURL(blob);
+  const audio = new Audio(url);
+  let end = () => {};
+  const done = new Promise<void>((resolve) => {
+    end = () => {
       URL.revokeObjectURL(url);
       resolve();
     };
-    audio.onended = done;
-    audio.onerror = done;
-    audio.play().catch(done);
   });
+  audio.onended = audio.onerror = end;
+  let held = false;
+  // Pausing before the sound has started makes play() fail: that is not its end.
+  const start = () => void audio.play().catch(() => held || end());
+  start();
+  return {
+    done,
+    pause() {
+      held = true;
+      audio.pause();
+    },
+    resume() {
+      held = false;
+      start();
+    },
+    stop() {
+      held = true;
+      audio.pause();
+      end();
+    },
+  };
 }
 
-/** How many lines to have ready beyond the one playing. */
-const AHEAD = 2;
-
-/** The script for a reply, shaped for the chosen voice. */
+/** The script for a reply. */
 export function scriptFor(markdown: string): Line[] {
   return speechScript(markdown);
 }
 
-function wait(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
+const queue = speechQueue<Blob>({
+  script: scriptFor,
+  synth,
+  play,
+  wait: (ms) => new Promise((r) => setTimeout(r, ms / Math.min(Math.max(useStore.getState().ttsSpeed || 1, 0.5), 2))),
+  ahead: 2,
+  failed: (e) => useStore.getState().toast(`Couldn't read it aloud: ${errText(e)}`, "bad"),
+});
+
+/** What is being read now and what is waiting. */
+export const reading = queue.get;
+/** Hear every change of `reading()`. */
+export const onSpeech = queue.on;
+
+/** Reads `text` aloud. "now" (a button you pressed) goes first, and pressed again it stops; "next"
+ *  waits until everything before it has been read. `source` names it in the title bar (and the chat
+ *  to open from there). */
+export function speak(key: string, text: Text, source?: SpeechSource, when: When = "now"): void {
+  if (inTauri || import.meta.env.DEV) queue.say(key, text, source ?? null, when);
 }
 
-/** Reads `text` aloud. Pressing play on the same key again stops it. */
-export async function speak(key: string, markdown: string): Promise<void> {
-  if (!inTauri) return;
-  if (playingKey === key) return stop();
-  stop();
-  const my = ++run;
-  const lines = scriptFor(markdown);
-  if (!lines.length) return;
-  playingKey = key;
-  loading = true;
-  emit();
-  // Lines are prepared in order, one request at a time, up to AHEAD beyond the one playing.
-  const ready: Promise<Blob>[] = [];
-  const prepare = (upTo: number) => {
-    while (ready.length <= Math.min(upTo, lines.length - 1)) {
-      const i = ready.length;
-      const before: Promise<unknown> = i ? ready[i - 1].catch(() => {}) : Promise.resolve();
-      ready.push(
-        before.then(() => {
-          if (my !== run) throw new Error("stopped");
-          return synth(lines[i].text);
-        }),
-      );
-      ready[i].catch(() => {}); // a line that is never played must not raise an unhandled error
-    }
-  };
-  try {
-    const speed = Math.min(Math.max(useStore.getState().ttsSpeed || 1, 0.5), 2);
-    for (let i = 0; i < lines.length && my === run; i++) {
-      prepare(i + AHEAD);
-      const blob = await ready[i];
-      if (my !== run) break;
-      loading = false;
-      emit();
-      await playBlob(blob, my);
-      if (my === run && lines[i].pause) await wait(lines[i].pause / speed);
-    }
-  } catch (e) {
-    if (my === run) useStore.getState().toast(`Couldn't read it aloud: ${errText(e)}`, "bad");
-  } finally {
-    if (my === run) {
-      playingKey = null;
-      loading = false;
-      emit();
-    }
-  }
-}
-
-export function stop() {
-  run++;
-  audio?.pause();
-  audio = null;
-  if (playingKey !== null || loading) {
-    playingKey = null;
-    loading = false;
-    emit();
-  }
-}
+/** The controls of the title bar and the chat list. */
+export const speech = {
+  pause: queue.pause,
+  resume: queue.resume,
+  skip: queue.skip,
+  drop: queue.drop,
+  clear: queue.clear,
+  stop: queue.stop,
+  /** Reads a waiting reply right away. */
+  now(key: string | undefined) {
+    if (key !== undefined && reading().queue.some((w) => w.key === key)) queue.say(key, "", null, "now");
+  },
+};
 
 /** Plays one of the chime files (public/sounds/<style>-<kind>.wav). */
 export function playChime(kind: "done" | "waiting", style?: string) {
   const s = style ?? useStore.getState().chimeStyle;
   const a = new Audio(`/sounds/${s}-${kind}.wav`);
+  a.volume = 0.9;
+  void a.play().catch(() => {});
+}
+
+/** Plays one of the chat sounds by its id; "none" and unknown ids play nothing. */
+export function playSound(id: string) {
+  const file = SOUNDS.find((s) => s.id === id)?.file;
+  if (!file) return;
+  const a = new Audio(`/sounds/${file}`);
   a.volume = 0.9;
   void a.play().catch(() => {});
 }

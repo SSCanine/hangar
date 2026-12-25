@@ -8,7 +8,8 @@ import remarkGfm from "remark-gfm";
 import { mdComponents } from "../lib/markdown";
 import { api, errText, type InboxItem } from "../lib/api";
 import { getBrief, readInbox } from "../lib/brief";
-import { onSpeech, speak } from "../lib/speech";
+import { speak, type SpeechSource } from "../lib/speech";
+import { useReading } from "./Reading";
 import { useStore } from "../lib/store";
 
 function ago(at: number): string {
@@ -19,26 +20,24 @@ function ago(at: number): string {
   return new Date(at * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
-/** Play / stop / loading button for one message. `play` replaces reading `text` (it may need to fetch first). */
-export function SpeakButton({ id, text, size = 14, play }: { id: string; text: string; size?: number; play?: () => Promise<void> }) {
-  const [state, setState] = useState<{ key: string | null; loading: boolean }>({ key: null, loading: false });
-  const [preparing, setPreparing] = useState(false);
-  useEffect(() => onSpeech((key, loading) => setState({ key, loading })), []);
-  const mine = state.key === id;
-  const spinning = (mine && state.loading) || (preparing && !mine);
+/** Play / stop / loading button for one message. `play` replaces reading `text` (it may need to fetch first).
+ *  `source` names what is read in the title bar's "Reading" chip. */
+export function SpeakButton({ id, text, size = 14, play, source }: { id: string; text: string; size?: number; play?: () => void; source?: SpeechSource }) {
+  const at = useReading((r) => (r.key === id ? (r.loading ? "loading" : "playing") : r.queue.some((w) => w.key === id) ? "waiting" : null));
+  const mine = at === "loading" || at === "playing";
+  const says = mine ? "Stop reading" : at === "waiting" ? "Waiting its turn. Click to hear it now." : "Read it aloud";
   return (
     <button
-      title={mine ? "Stop reading" : "Read it aloud"}
-      aria-label={mine ? "Stop reading" : "Read it aloud"}
+      title={says}
+      aria-label={says}
       onClick={(e) => {
         e.stopPropagation();
-        if (!play) return void speak(id, text);
-        setPreparing(true);
-        void play().finally(() => setPreparing(false));
+        if (play) play();
+        else speak(id, text, source);
       }}
-      className={clsx("w-7 h-7 grid place-items-center rounded-md transition-colors", mine ? "bg-gold text-night" : "text-dim hover:text-moon hover:bg-line")}
+      className={clsx("w-7 h-7 grid place-items-center rounded-md transition-colors", mine ? "bg-gold text-night" : at === "waiting" ? "bg-gold/15 text-gold" : "text-dim hover:text-moon hover:bg-line")}
     >
-      {spinning ? <Loader2 size={size} className="animate-spin" /> : mine ? <Square size={size - 2} /> : <Play size={size} />}
+      {at === "loading" ? <Loader2 size={size} className="animate-spin" /> : mine ? <Square size={size - 2} /> : <Play size={size} />}
     </button>
   );
 }
