@@ -43,6 +43,9 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_Console",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_LibraryLoader",
+  # "Lock PC" on the phone page: whether the PC is locked, and Windows' own lock (lock.rs).
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Shutdown",
   "Win32_System_SystemInformation",
   "Win32_System_Performance",
   "Win32_System_Threading",
@@ -52,6 +55,20 @@ windows-sys = { version = "0.59", features = [
 # Same versions Tauri's WebView2 backend uses: real paths for files dropped on a chat.
 webview2-com = "0.39"
 windows-core = "0.62"
+# The phone page's Sound card: what is playing (Windows media sessions), and the level and mute switch of
+# each output and program. The same `windows` version Tauri already builds; these only switch on more of it.
+windows = { version = "0.62", features = [
+  "Foundation",
+  "Foundation_Collections",
+  "Media_Control",
+  "Win32_Devices_FunctionDiscovery",
+  "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+  "Win32_UI_Shell_PropertiesSystem",
+] }
 
 [profile.release]
 codegen-units = 16

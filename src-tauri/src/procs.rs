@@ -9,12 +9,12 @@ pub struct Proc {
 #[cfg(windows)]
 mod imp {
     use super::Proc;
-    use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, INVALID_HANDLE_VALUE, LPARAM};
+    use windows_sys::Win32::Foundation::{CloseHandle, BOOL, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
@@ -46,6 +46,41 @@ mod imp {
             CloseHandle(snap);
         }
         out
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(process: HANDLE, class: i32, info: *mut std::ffi::c_void, len: u32, used: *mut u32) -> i32;
+    }
+
+    pub fn parent(pid: u32) -> Option<u32> {
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            // ProcessBasicInformation (class 0): six machine words, the last one is the parent's number.
+            let mut info = [0usize; 6];
+            let ok = NtQueryInformationProcess(h, 0, info.as_mut_ptr().cast(), std::mem::size_of_val(&info) as u32, std::ptr::null_mut());
+            CloseHandle(h);
+            (ok >= 0 && info[5] != 0).then_some(info[5] as u32)
+        }
+    }
+
+    pub fn started(pid: u32) -> u64 {
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return 0;
+            }
+            let mut t: [FILETIME; 4] = std::mem::zeroed();
+            let [made, ended, kernel, user] = &mut t;
+            let ok = GetProcessTimes(h, made, ended, kernel, user);
+            CloseHandle(h);
+            // Windows counts from 1601, in tenths of a millionth of a second.
+            let ticks = (u64::from(t[0].dwHighDateTime) << 32) | u64::from(t[0].dwLowDateTime);
+            if ok == 0 { 0 } else { (ticks / 10_000_000).saturating_sub(11_644_473_600) }
+        }
     }
 
     pub fn image_path(pid: u32) -> Option<String> {
@@ -107,6 +142,12 @@ mod imp {
     pub fn list() -> Vec<Proc> {
         Vec::new()
     }
+    pub fn parent(_pid: u32) -> Option<u32> {
+        None
+    }
+    pub fn started(_pid: u32) -> u64 {
+        0
+    }
     pub fn image_path(_pid: u32) -> Option<String> {
         None
     }
@@ -133,6 +174,22 @@ pub fn pids_for_exe_in(procs: &[Proc], exe: &str) -> Vec<u32> {
 
 pub fn list() -> Vec<Proc> {
     imp::list()
+}
+
+/// The number of the process that started this one; that number may belong to another one by now.
+/// Asks about this process only: a list of all of them can take Windows a tenth of a second.
+pub fn parent(pid: u32) -> Option<u32> {
+    imp::parent(pid)
+}
+
+/// When a process began, seconds since 1970; 0 when Windows won't say.
+pub fn started(pid: u32) -> u64 {
+    imp::started(pid)
+}
+
+/// The full path of a running program, when Windows says it.
+pub fn path_of(pid: u32) -> Option<String> {
+    imp::image_path(pid)
 }
 
 pub fn focus(pids: &[u32]) -> bool {

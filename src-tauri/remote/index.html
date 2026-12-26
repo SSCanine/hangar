@@ -101,6 +101,37 @@ nav.tabs svg { width: 24px; height: 24px; }
 .btn.danger { color: var(--bad); }
 .btn:disabled { opacity: .4; }
 .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+/* Sound card: round play/pause/skip buttons, and one row per output. */
+.mbtn { width: 40px; height: 40px; border-radius: 40px; background: var(--raise); color: var(--moon); display: grid; place-items: center; flex: none; }
+.mbtn svg { width: 20px; height: 20px; }
+.mbtn.gold { background: var(--gold); color: var(--night); }
+.mbtn:disabled { opacity: .4; }
+.snd + .snd { margin-top: 10px; }
+.outs { margin-top: 10px; border-top: 1px solid var(--line); }
+.outs .row { padding: 7px 0; }
+.outs .row + .row { border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+.outs .off .title { color: var(--dim); font-weight: 500; }
+.outs .btn.small { min-width: 84px; }
+/* A volume line: tap it for the slider below. Only the handle moves it; the track lets a scroll through. */
+.lvline { flex: 1; min-width: 0; min-height: 40px; display: flex; align-items: center; gap: 10px; text-align: left; color: inherit; }
+.lvline .num { color: var(--dim); font-size: 14px; font-variant-numeric: tabular-nums; flex: none; }
+.lvline[aria-expanded="true"] .title { white-space: normal; overflow-wrap: anywhere; }
+.lvline[aria-expanded="true"] .num { color: var(--gold); }
+.lvbox { padding: 2px 0 14px; }
+.lvbox + .row { border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+.progs { margin-top: 10px; border-top: 1px solid var(--line); }
+.progs > .lvline { width: 100%; padding: 8px 0 0; }
+.progs .outs { margin-top: 6px; }
+.lvbox .warnline { color: var(--warn); font-size: 13px; margin-bottom: 4px; text-align: right; }
+.lvtrack { position: relative; height: 56px; margin: 4px 0 6px; touch-action: pan-y; user-select: none; -webkit-user-select: none; --w: 56px; }
+.lvbar { position: absolute; left: 0; right: 0; top: 21px; height: 14px; border-radius: 14px; background: var(--raise); overflow: hidden; }
+.lvbar i { display: block; height: 100%; width: calc((100% - var(--w)) * var(--v) / 100 + var(--w) / 2); background: var(--live); }
+.lvmark { position: absolute; top: 12px; width: 3px; height: 32px; margin-left: -1.5px; border-radius: 3px; background: var(--moon); opacity: .75;
+  left: calc((100% - var(--w)) * var(--u) / 100 + var(--w) / 2); }
+.lvhandle { position: absolute; top: 4px; width: var(--w); height: 48px; border-radius: 14px; background: var(--gold); color: var(--night);
+  left: calc((100% - var(--w)) * var(--v) / 100); display: grid; place-items: center; font-weight: 700; font-variant-numeric: tabular-nums;
+  touch-action: pan-y; cursor: grab; -webkit-touch-callout: none; box-shadow: 0 1px 6px rgba(0,0,0,.45); }
+.lvtrack.off .lvbar i { background: var(--faint); }
 /* Notes */
 .card.note { --nc: var(--line); border-left: 5px solid var(--nc); background: color-mix(in srgb, var(--nc) 8%, var(--panel)); }
 .note.gold, .cdot.gold { --nc: var(--gold); } .note.orange, .cdot.orange { --nc: #ff9f5a; } .note.red, .cdot.red { --nc: var(--bad); }
@@ -470,6 +501,8 @@ let token = store.get("hangarRemoteToken");
 const S = {
   tab: ["chats", "tools", "notes", "pc"].includes(store.get("hangarRemoteTab")) ? store.get("hangarRemoteTab") : "chats",
   chats: null, tools: null, themes: [], ov: null, home: "", notes: null, notesDeleted: false,
+  lock: null, powerOpen: false, lockBusy: false, lockGen: 0, // the PC tab's Power section: Hangar's answer about the lock
+  sound: null, soundOpen: false, progOpen: false, soundBusy: false, soundGen: 0, // the PC tab's Sound card: Hangar's last answer, outputs and programs open, a tap in flight
   toolQuery: "", runningOnly: false,
   chat: null,       // { id, session_id, cwd, name, stamp, messages, pending: [] }
   waitingNew: null, // job id of a chat just started from the phone
@@ -1893,14 +1926,16 @@ function renderPC() {
   const m = $("#main");
   const o = S.ov;
   if (!o) { m.innerHTML = `<div class="empty">Loading…</div>`; return; }
+  if (LV.drag && S.sound && !lvItem(LV.drag.key)) LV.drag = LV.hold = null; // unplugged under the finger
+  if (LV.drag) return; // drawing now would take the handle away from the finger; lvEnd draws
   const gb = mb => (mb / 1024).toFixed(1) + " GB";
   const sys = o.sys || {}, g = o.gpu;
-  let html = `<h2 class="sec">This PC</h2><div class="card">`
+  let html = soundCard() + `<h2 class="sec">This PC</h2><div class="card">`
     + meter("CPU", sys.cpu, Math.round(sys.cpu || 0) + "%")
     + meter("RAM", sys.mem_total ? sys.mem_used / sys.mem_total * 100 : 0, `${gb(sys.mem_used || 0)} of ${gb(sys.mem_total || 0)}`);
   if (g) html += meter("GPU", g.util, g.util + "%") + meter("VRAM", g.mem_total ? g.mem_used / g.mem_total * 100 : 0, `${gb(g.mem_used)} of ${gb(g.mem_total)}`)
     + `<div class="faint" style="margin-top:6px">${esc(g.name)} · ${g.temp}°C · ${Math.round(g.power)} W</div>`;
-  html += `<div class="btns"><button class="btn small" id="freeGpu">Free GPU (unload Ollama)</button></div></div>`;
+  html += `<div class="btns"><button class="btn small" id="freeGpu">Free GPU (unload Ollama)</button></div>${powerSection()}</div>`;
   const u = o.usage;
   if (u && (u.five_hour || u.seven_day)) {
     const reset = s => s ? " · resets " + new Date(s * 1000).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }) : "";
@@ -1916,6 +1951,9 @@ function renderPC() {
       <div class="faint" style="margin-top:4px">${esc(i.project || base(i.cwd))} · ${ago(i.at * 1000)}</div></button>`).join("") : `<div class="empty">No replies yet.</div>`);
   m.innerHTML = html;
   m.onclick = async e => {
+    if (e.target.closest("#soundCard")) return soundTap(e);
+    if (e.target.closest("#power")) { S.powerOpen = !S.powerOpen; return renderPC(); }
+    if (e.target.closest("#lockPc")) return lockPc();
     if (e.target.closest("#freeGpu")) {
       try { const r = await api("/api/gpu/free", {}); toast(r.unloaded?.length ? `Unloaded ${r.unloaded.map(x => x.name).join(", ")}.` : "Ollama had nothing loaded."); setTimeout(loadOverview, 1200); }
       catch (err) { toast(err.message, true); }
@@ -1937,6 +1975,328 @@ async function loadOverview() {
   if (S.tab === "pc") renderPC();
   if (S.tab === "chats" && !S.chat) renderChats();
 }
+
+// ---------- Lock PC ----------
+// Locking only; `S.lock.locked` is what Windows says, also when it was locked at the PC.
+function powerSection() {
+  const l = S.lock || {}, on = l.locked === true;
+  return `<div class="progs"><button class="lvline" id="power" aria-expanded="${S.powerOpen}"><span class="grow title">Power</span><span class="num">${on ? "Locked " : ""}${S.powerOpen ? "▾" : "▸"}</span></button>`
+    + (S.powerOpen ? `<div class="sub" style="margin-top:8px">${on ? "<b>Locked.</b> Windows turns the screens off after a while."
+        : esc(l.error || (l.locked === null ? "Windows doesn't say whether the PC is locked." : "Sound, chats and downloads go on while it is locked."))}</div>
+      <div class="faint" style="margin-top:4px">Unlocking happens at the PC.</div>
+      ${on ? "" : `<div class="btns"><button class="btn small gold" id="lockPc" ${S.lockBusy ? "disabled" : ""}>${S.lockBusy ? "Locking…" : "Lock PC"}</button></div>`}` : "") + `</div>`;
+}
+async function loadLock() {
+  if (S.lockBusy) return;
+  const gen = ++S.lockGen;
+  let r;
+  try { r = await api("/api/pc/lock"); } catch (err) { r = { error: err.message }; }
+  if (gen === S.lockGen) S.lock = r; // a tap or a later look has newer news
+}
+async function lockPc() {
+  if (S.lockBusy) return;
+  S.lockBusy = true; S.lockGen++;
+  renderPC();
+  try {
+    let r = await api("/api/pc/lock", {});
+    if (r.ask && r.ask.length) {
+      const what = r.ask.length > 1 ? r.ask.slice(0, -1).join(", ") + " and " + r.ask[r.ask.length - 1] : r.ask[0];
+      const yes = await confirmBox({ title: `${what}. Lock anyway?`, body: "A locked PC can't show its screen, so a stream or recording of it stops showing it. Sound goes on.", yes: "Lock" });
+      r = yes ? await api("/api/pc/lock", { anyway: true }) : { locked: r.locked };
+    }
+    S.lock = r;
+  } catch (err) { toast(err.message, true); }
+  S.lockBusy = false;
+  if (S.tab === "pc") renderPC();
+}
+
+// ---------- Sound (what is playing on the PC, each output's mute switch and level) ----------
+// "Mute everything" notes which outputs it switched off, so "Bring sound back" turns on exactly those
+// (`quiet` in /api/sound). Neither touches a level; the sliders are further down (LV).
+const SND = {
+  play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.5 5h4v14h-4zM13.5 5h4v14h-4z"/></svg>',
+  next: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6l8.5 6L6 18zM16 6h2v12h-2z"/></svg>',
+  prev: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M18 6l-8.5 6 8.5 6zM6 6h2v12H6z"/></svg>',
+};
+const SND_STATUS = { playing: "Playing", paused: "Paused", stopped: "Stopped", changing: "Loading", opened: "Ready", closed: "Closed" };
+function soundCard() {
+  const s = S.sound;
+  let inner;
+  if (!s) inner = `<div class="sub">Checking…</div>`;
+  else if (s.error) inner = `<div class="sub">${esc(s.error)}</div>`;
+  else {
+    const media = s.media || [], outs = s.outputs || [], q = s.quiet;
+    const off = S.soundBusy ? "disabled" : "";
+    inner = media.length ? media.map(m => {
+      const on = m.status === "playing";
+      const can = on ? m.can_pause : m.can_play;
+      return `<div class="row snd"><span class="led ${on ? "on" : ""}"></span>
+        <div class="grow"><div class="title">${esc(m.title || m.app)}</div>
+        <div class="faint">${esc([m.title ? m.app : "", m.artist, SND_STATUS[m.status] || ""].filter(Boolean).join(" · "))}</div></div>
+        ${m.can_prev ? `<button class="mbtn" data-media="${esc(m.id)}" data-act="prev" aria-label="Previous" ${off}>${SND.prev}</button>` : ""}
+        <button class="mbtn ${on ? "gold" : ""}" data-media="${esc(m.id)}" data-act="${on ? "pause" : "play"}" aria-label="${on ? "Pause" : "Play"}" ${can && !S.soundBusy ? "" : "disabled"}>${on ? SND.pause : SND.play}</button>
+        ${m.can_next ? `<button class="mbtn" data-media="${esc(m.id)}" data-act="next" aria-label="Next" ${off}>${SND.next}</button>` : ""}</div>`;
+    }).join("") : `<div class="sub">${esc(s.media_error || "Nothing is playing on the PC.")}</div>`;
+    const live = outs.filter(o => !o.muted).length;
+    const playing = media.filter(m => m.status === "playing").length;
+    inner += `<div class="btns">`
+      + (playing > 1 ? `<button class="btn small" data-snd="pauseall" ${off}>Pause all</button>` : "")
+      + (live && outs.length > 1 ? `<button class="btn small" data-snd="muteall" ${off}>Mute everything</button>` : "")
+      + (q ? `<button class="btn small gold" data-snd="restore" ${off}>Bring sound back</button>` : "")
+      + (outs.length > 1 ? `<button class="btn small" data-snd="outs">${S.soundOpen ? "Hide outputs" : `Outputs (${live} of ${outs.length} on)`}</button>` : "") + `</div>`;
+    if (q) inner += `<div class="faint" style="margin-top:8px">Hangar muted ${q.ids.length} output${q.ids.length === 1 ? "" : "s"} ${esc(ago(q.at * 1000).replace(/^now$/, "just now"))}. Bring sound back switches on only ${q.ids.length === 1 ? "that one" : "those"}.</div>`;
+    else if (outs.length > 1 && !live) inner += `<div class="faint" style="margin-top:8px">Every output is muted. Switch on the ones you want under Outputs.</div>`;
+    if (LV.open && !lvItem(LV.open)) LV.open = ""; // unplugged or ended
+    // The only output is simply there; more than one wait behind the button.
+    if (!outs.length) inner += `<div class="sub" style="margin-top:8px">This PC has no sound output right now.</div>`;
+    else if (S.soundOpen || outs.length === 1) inner += `<div class="outs">` + outs.map(o => `<div class="row ${o.muted ? "off" : ""}">`
+        + lvLine("o:" + o.id, o, [o.default ? "Default" : "", o.muted ? "Muted" : o.active ? "Sound playing" : "On, silent", (q && q.ids.includes(o.id)) ? "muted by Hangar" : ""])
+        + `<button class="btn small" data-out="${esc(o.id)}" data-mute="${o.muted ? 0 : 1}" ${off}>${o.muted ? "Unmute" : "Mute"}</button></div>` + lvBox("o:" + o.id, o)).join("") + `</div>`;
+    if (outs.length) inner += programList(s);
+  }
+  return `<h2 class="sec">Sound</h2><div class="card" id="soundCard">${inner}</div>`;
+}
+// Each program's own level in Windows' mixer, over all outputs. Hangar looks them up only while they are open.
+function programList(s) {
+  const list = s.programs || [];
+  return `<div class="progs"><button class="lvline" data-snd="progs" aria-expanded="${S.progOpen}"><span class="grow title">Programs</span><span class="num">${S.progOpen && s.programs && !s.programs_error ? list.length + " " : ""}${S.progOpen ? "▾" : "▸"}</span></button>`
+    + (S.progOpen ? `<div class="outs">` + list.map(p => `<div class="row ${p.muted ? "off" : ""}">` + lvLine("p:" + p.id, p, [p.muted ? "Muted" : p.active ? "Sound playing" : "Silent", !p.muted && p.partly ? "part of it muted" : "", p.started ? "running since " + new Date(p.started * 1000).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }) : ""])
+        + `<button class="btn small" data-key="p:${esc(p.id)}" data-lvdo="mute" ${LV.hold ? "disabled" : ""}>${p.muted ? "Unmute" : "Mute"}</button></div>` + lvBox("p:" + p.id, p)).join("")
+      + (list.length ? "" : `<div class="sub" style="padding:8px 0">${esc(s.programs_error || (s.programs ? "No program has sound open." : "Checking…"))}</div>`) + `</div>` : "") + `</div>`;
+}
+// An answer that wasn't asked for the programs leaves the list as it was.
+function keepPrograms(r) { if (!r.programs && S.progOpen && S.sound) { r.programs = S.sound.programs; r.programs_error = S.sound.programs_error; } return r; }
+async function loadSound() {
+  const gen = S.soundGen;
+  let r;
+  try { r = await api("/api/sound" + (S.progOpen ? "?programs=1" : "")); } catch (err) { r = { error: err.message }; }
+  keepPrograms(r);
+  // A tap or a slider that moved meanwhile has newer news than this read.
+  if (gen === S.soundGen && !S.soundBusy && !LV.hold) S.sound = r;
+}
+// One tap on the card: send it, show Hangar's answer, and look again shortly (apps report late).
+async function soundSend(path, body, done) {
+  if (S.soundBusy) return;
+  S.soundBusy = true; S.soundGen++;
+  renderPC();
+  const before = S.sound;
+  try {
+    S.sound = keepPrograms(await api(path, body));
+    if (done) { const t = done(before, S.sound); if (t) toast(t); }
+  } catch (err) { toast(err.message, true); }
+  S.soundBusy = false; S.soundGen++;
+  if (S.tab === "pc") renderPC();
+  setTimeout(async () => { await loadSound(); if (S.tab === "pc") renderPC(); }, 1500);
+}
+function soundTap(e) {
+  const lv = e.target.closest("[data-lv]");
+  if (lv) { LV.open = LV.open === lv.dataset.lv ? "" : lv.dataset.lv; return renderPC(); }
+  const la = e.target.closest("[data-lvdo]");
+  if (la) return lvButton(la.dataset.key, la.dataset.lvdo);
+  const mb = e.target.closest("[data-media]");
+  if (mb) return soundSend("/api/sound/media", { id: mb.dataset.media, action: mb.dataset.act });
+  const ob = e.target.closest("[data-out]");
+  if (ob) return soundSend("/api/sound/mute", { id: ob.dataset.out, muted: ob.dataset.mute === "1" });
+  const b = e.target.closest("[data-snd]");
+  if (!b) return;
+  const liveOf = s => ((s && s.outputs) || []).filter(o => !o.muted).length;
+  const n = k => `${k} output${k === 1 ? "" : "s"}`;
+  if (b.dataset.snd === "outs") { S.soundOpen = !S.soundOpen; return renderPC(); }
+  if (b.dataset.snd === "progs") {
+    S.progOpen = !S.progOpen;
+    if (S.sound) delete S.sound.programs;
+    if (!S.progOpen && LV.open[0] === "p") LV.open = "";
+    renderPC();
+    if (S.progOpen) loadSound().then(() => { if (S.tab === "pc") renderPC(); });
+    return;
+  }
+  if (b.dataset.snd === "pauseall") return soundSend("/api/sound/media", { action: "pause_all" });
+  if (b.dataset.snd === "muteall") return soundSend("/api/sound/mute", { muted: true }, (a, z) => `Muted ${n(Math.max(0, liveOf(a) - liveOf(z)))}.`);
+  if (b.dataset.snd === "restore") return soundSend("/api/sound/mute", { muted: false }, (a, z) => `${n(Math.max(0, liveOf(z) - liveOf(a)))} back on.`);
+}
+
+// ---------- Volume sliders ----------
+// One line per output or program; a tap opens its slider, one at a time. The rules (src-tauri/src/levels.rs):
+// a drag first takes hold: Hangar answers with a ticket and the true level, and the handle goes there before
+// anything is sent, because the number on the screen can be old. Then it sends its level a few times a
+// second, numbered, so Hangar can drop whatever comes late. When somebody else moved the level meanwhile
+// Hangar changes nothing and says where it is; that ends the drag. Until the last answer is in (LV.hold)
+// the slider shows what the finger chose, and reads that began earlier are thrown away.
+// Keys: "o:" + an output's id, "p:" + a program's.
+const LV_KIND = { o: { path: "/api/sound/level", list: "outputs" }, p: { path: "/api/sound/program", list: "programs" } };
+const LV_SLOP = 6;    // pixels sideways before a touch on the handle counts as a drag
+const LV_EVERY = 120; // milliseconds between two levels sent
+const LV = { open: "", drag: null, hold: null };
+const lvKind = key => LV_KIND[key[0]];
+function lvItem(key) { return ((S.sound && S.sound[lvKind(key).list]) || []).find(x => x.id === key.slice(2)); }
+const lvNow = (key, it) => LV.hold && LV.hold.key === key && LV.hold.want !== null ? LV.hold.want : it.volume;
+function lvLine(key, it, notes) {
+  return `<button class="lvline" data-lv="${esc(key)}" aria-expanded="${LV.open === key}"><span class="led ${it.muted ? "" : it.active ? "on" : "warn"}"></span>
+    <span class="grow"><span class="title" style="display:block">${esc(it.name)}</span><span class="faint">${esc(notes.filter(Boolean).join(" · "))}</span></span>
+    <span class="num">${it.no_level ? "" : lvNow(key, it) + "%"}</span></button>`;
+}
+function lvBox(key, it) {
+  if (LV.open !== key) return "";
+  const k = esc(key), v = lvNow(key, it), prog = key[0] === "p", busy = LV.hold ? "disabled" : "";
+  if (it.no_level) return `<div class="lvbox"><div class="faint">Windows doesn't say its level.</div></div>`;
+  // An output always shows its usual level; a program once Hangar has changed it.
+  const usual = it.usual ?? (prog ? null : it.volume), away = usual !== null && usual !== it.volume && !it.at_usual;
+  const about = !prog ? "" : it.tabs ? "One level for all its tabs." : it.covers ? `One level for ${it.covers} running copies of it, which can't be told apart.` : "Its own level. The output stays as it is.";
+  const btn = (what, text, off) => `<button class="btn small" data-key="${k}" data-lvdo="${what}" ${off ? "disabled" : busy}>${text}</button>`;
+  const btns = (usual === null ? "" : btn("usual", prog ? `Back to ${usual}%` : "Back to usual", !away)) + (away ? btn("make_usual", "Make this the usual level") : "")
+    + (prog && it.volume < 100 && usual !== 100 ? btn("full", "Turn up to 100%") : "") + (prog && it.partly ? btn("unmute", "Unmute all of it") : "");
+  return `<div class="lvbox">${lvTrack(k, it, v, usual)}
+    ${usual === null ? "" : `<div class="sub">Usual: ${usual}%${it.usual === undefined ? ". Hangar notes it at the first change." : ""}</div>`}
+    ${about ? `<div class="faint">${about}</div>` : ""}
+    ${btns ? `<div class="btns">${btns}</div>` : ""}</div>`;
+}
+function lvTrack(k, it, v, mark) {
+  return `${it.muted ? `<div class="warnline">Muted. The level can be set, but stays silent.</div>` : ""}
+    <div class="lvtrack ${it.muted ? "off" : ""}" style="--v:${v};--u:${mark}"><div class="lvbar"><i></i></div>${mark === null ? "" : `<div class="lvmark"></div>`}
+      <div class="lvhandle" data-key="${k}" role="slider" aria-label="Volume of ${esc(it.name)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${v}">${v}</div></div>`;
+}
+function lvSend(hold, what, more) {
+  return api(lvKind(hold.key).path, { id: hold.key.slice(2), do: what, ticket: hold.ticket, n: hold.n, ...(hold.ticket ? { sent: Math.round(performance.now() - hold.at) } : {}), ...more });
+}
+// Hangar's answer: the true level.
+function lvPut(key, r) {
+  const it = lvItem(key);
+  if (it) { it.volume = r.volume; it.at_usual = r.at_usual; if (r.usual !== undefined) it.usual = r.usual; }
+}
+function lvBegin(key) { S.soundGen++; if (LV.hold) clearTimeout(LV.hold.timer); return (LV.hold = { key, ticket: 0, n: 0, want: null, sent: null, last: 0, timer: 0 }); }
+function lvDone(hold) {
+  if (LV.hold !== hold) return;
+  clearTimeout(hold.timer);
+  LV.hold = null;
+  if (LV.drag && LV.drag.hold === hold) LV.drag = null;
+  S.soundGen++;
+  if (S.tab === "pc") renderPC();
+}
+async function lvFail(hold, err) {
+  if (LV.hold !== hold) return;
+  // Whatever the reason, it may still be on its way: taking hold again makes it an old one.
+  if (hold.ticket) lvSend(hold, "take").catch(() => {});
+  toast(err.message, true);
+  lvDone(hold);
+  await loadSound();
+  if (S.tab === "pc") renderPC();
+}
+function lvOther(r) { toast(`Changed somewhere else meanwhile. It is at ${r.volume}% now.`); }
+async function lvTake(hold) {
+  const r = await lvSend(hold, "take");
+  hold.ticket = r.ticket;
+  hold.at = performance.now();
+  lvPut(hold.key, r);
+  return r;
+}
+// Puts the handle where the finger is: so far from the true level as the finger has moved.
+function lvFollow(hold) {
+  const d = hold.drag, v = Math.max(0, Math.min(100, Math.round(d.from + d.dx / d.width * 100)));
+  hold.want = v;
+  if (LV.drag === d) {
+    d.el.parentElement.style.setProperty("--v", v);
+    d.el.textContent = v;
+    d.el.setAttribute("aria-valuenow", v);
+    const num = document.querySelector('[data-lv][aria-expanded="true"] .num');
+    if (num) num.textContent = v + "%";
+  }
+  lvPump(hold);
+}
+// Sends the newest level the finger chose, at most one every LV_EVERY.
+function lvPump(hold) {
+  if (LV.hold !== hold || !hold.ticket || hold.timer) return;
+  if (hold.want === hold.sent) return;
+  const wait = hold.last + LV_EVERY - Date.now();
+  if (wait > 0) { hold.timer = setTimeout(() => { hold.timer = 0; lvPump(hold); }, wait); return; }
+  hold.last = Date.now();
+  hold.sent = hold.want;
+  const n = ++hold.n;
+  lvSend(hold, "level", { level: hold.want }).then(r => {
+    if (LV.hold !== hold || n !== hold.n) return; // a newer one is on its way
+    lvPut(hold.key, r);
+    if (r.superseded || r.changed) { lvOther(r); return lvDone(hold); }
+    hold.settled = n;
+    lvSettle(hold);
+  }, err => { if (n === hold.n) lvFail(hold, err); });
+}
+function lvSettle(hold) { if (!(LV.drag && LV.drag.hold === hold) && hold.settled === hold.n && hold.want === hold.sent) lvDone(hold); }
+// One tap on a button: take hold, do it, let go. Gives Hangar's answer, or nothing when it failed.
+async function lvOnce(key, what, more) {
+  const hold = lvBegin(key);
+  renderPC();
+  try {
+    await lvTake(hold);
+    hold.n = 1;
+    const r = await lvSend(hold, what, more);
+    lvPut(key, r);
+    if (what === "mute" && !r.superseded && !r.changed && lvItem(key)) lvItem(key).muted = more.muted;
+    lvDone(hold);
+    return r;
+  } catch (err) { lvFail(hold, err); }
+}
+async function lvButton(key, what) {
+  const it = lvItem(key);
+  if (!it || LV.hold) return;
+  if (what === "make_usual") return lvMakeUsual(key);
+  const r = what === "mute" || what === "unmute" ? await lvMute(key, what === "mute" && !it.muted) : what === "full" ? await lvOnce(key, "level", { level: 100 }) : await lvOnce(key, "usual", { level: it.usual ?? it.volume });
+  if (r && (r.superseded || r.changed)) lvOther(r);
+}
+// Some of a program's sounds may stay as they were, so Hangar is asked how it is now.
+async function lvMute(key, muted) {
+  const r = await lvOnce(key, "mute", { muted });
+  await loadSound();
+  if (S.tab === "pc") renderPC();
+  return r;
+}
+// Only the number in the question is saved. When the level has moved since, it asks again with the new one.
+async function lvMakeUsual(key) {
+  for (;;) {
+    const it = lvItem(key);
+    if (!it || LV.hold) return;
+    const now = it.volume;
+    if (!(await confirmBox({ title: `Make ${now}% the usual level?`, body: `${it.name}\nUntil now it was ${it.usual ?? now}%.`, yes: "Make it usual" })) || LV.hold) return;
+    const r = await lvOnce(key, "make_usual", { level: now });
+    if (!r || !r.changed) { if (r && r.superseded) lvOther(r); return; }
+  }
+}
+document.addEventListener("pointerdown", e => {
+  const h = e.target.closest && e.target.closest(".lvhandle");
+  if (!h || e.button || LV.drag) return;
+  const it = lvItem(h.dataset.key);
+  if (!it) return;
+  // An earlier change may still be on its way up: this one takes over from it.
+  LV.drag = { key: h.dataset.key, pointer: e.pointerId, x: e.clientX, from: 0, dx: 0, hold: null, width: h.parentElement.clientWidth - h.offsetWidth, el: h, moved: false };
+  h.setPointerCapture(e.pointerId);
+});
+document.addEventListener("pointermove", e => {
+  const d = LV.drag;
+  if (!d || e.pointerId !== d.pointer) return;
+  if (!d.moved) {
+    const dx = e.clientX - d.x;
+    if (Math.abs(dx) < LV_SLOP) return;
+    d.moved = true;
+    d.x += Math.sign(dx) * LV_SLOP; // so the handle starts from where it stood
+    const hold = d.hold = lvBegin(d.key);
+    hold.drag = d;
+    lvTake(hold).then(r => {
+      if (LV.hold !== hold) return;
+      d.from = r.volume;
+      lvFollow(hold);
+      if (LV.drag !== d && S.tab === "pc") renderPC(); // the finger was quicker
+    }, err => lvFail(hold, err));
+  }
+  d.dx = e.clientX - d.x;
+  if (d.hold.ticket) lvFollow(d.hold); // before that the handle waits for the true level
+});
+function lvEnd(e) {
+  const d = LV.drag;
+  if (!d || e.pointerId !== d.pointer) return;
+  LV.drag = null;
+  if (LV.hold) lvSettle(LV.hold);
+  if (S.tab === "pc") renderPC();
+}
+for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) document.addEventListener(t, lvEnd);
 
 // A tool page needs the hangar_tool cookie, which only a paired page can mint. A signed-out
 // load of /t/<id>/... comes back here as #open=<id>&path=<p>; we mint once and go back.
@@ -2037,6 +2397,7 @@ function checkPage() {
   const now = S.ov && S.ov.page;
   if (!now || now === PAGE_VERSION || PAGE_VERSION.startsWith("__")) return;
   if (typing() || replyBusy || $("#chatIn")?.value.trim() || S.attach.reply.length || S.attach.fresh.length) return;
+  if (LV.drag || LV.hold) return; // not under a finger on a volume slider
   if (T) return; // not in the middle of answering something in the Terminal
   if (!$("#viewer").classList.contains("hidden")) return; // not while looking at a photo
   if (!$("#dialog").classList.contains("hidden") || document.querySelector("body > .sheet:not(.hidden):not(#chatSheet)")) return;
@@ -2065,6 +2426,7 @@ async function refresh() {
     const jobs = [loadChats(), loadOverview()];
     if (S.tab === "tools") jobs.push(loadTools());
     if (S.tab === "notes") jobs.push(loadNotes());
+    if (S.tab === "pc") jobs.push(loadSound(), loadLock());
     await Promise.allSettled(jobs);
     if (S.tab === "pc") renderPC();
   } finally { busy = false; }

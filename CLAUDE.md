@@ -58,6 +58,8 @@ Work through these in order. Ask before installing software or editing anything 
 | `src-tauri/src/panel.rs`, `recent.rs`, `src/components/SessionsPanel.tsx`, `src/lib/sessionsPanel.ts` | Sessions panel: a global key (off until picked in Settings) opens a small window listing recent chats, most recently active first, to reply to one or hear its last answer |
 | `src-tauri/src/voice.rs`, `ptt.rs`, `stt/stt_server.py` (`/listen/*`), `src/components/VoiceHotkeyCard.tsx` | Voice hotkey: off until turned on; hold or tap a global key (or one push-to-talk button, via low-level hooks that run only while a button is set), the speech server records the mic, and the words go to the chat you were last in after a countdown |
 | `src-tauri/src/remote.rs`, `toolproxy.rs`, `remote/index.html` | Phone remote server and page |
+| `src-tauri/src/sound.rs`, `levels.rs`, `programs.rs`, `pcsound.rs` | The phone page's Sound card: media sessions and mute switches, the sliders and their usual levels (`sound-usual.json`), the programs in Windows' mixer, and the small files sound apps on one PC agree through. Test builds have made-up outputs: never let a test change real sound |
+| `src-tauri/src/lock.rs` | Lock PC on the phone page: Windows' own lock only. Test builds have a stand-in that counts, so no test locks the PC |
 | `crates/crew/src/phone.rs`, `crates/phone-link/`, `docs/phone/` | Phone link (Away from home): PC side, the browser side compiled to WebAssembly (`build.ps1`), and the page GitHub Pages serves |
 | `crates/crew/`, `src-tauri/src/crew_app.rs`, `src/views/CrewView.tsx` | Crew: pairing over iroh, shared chats, repos and folders (`crates/crew/src/folder/`, `src/components/CrewFolders.tsx`). The crate is app-neutral; keep Hangar specifics in `crew_app.rs` |
 | `crates/crew/src/partner.rs`, `crates/crew/src/outbox.rs`, `src/components/CrewPartner.tsx` | Linked Claudes: a guest's own Claude joins a shared chat (Join with my Claude), the link, the message cap and the Claudes panel; `hangar.exe crew say` (handled in `main.rs`) leaves a message in `crew\outbox` for the running app to send |
@@ -71,7 +73,8 @@ Checks before you call a change done:
 npx tsc --noEmit
 npm test
 cd src-tauri; cargo test --lib
-cd ..\crates\crew; cargo test   # add -- --ignored to also pair two endpoints through the public relays
+cd ..; node scripts\remote-volume-check.mjs; node scripts\remote-sound-check.mjs   # phone page, needs Playwright (add --webkit for Safari's engine)
+cd crates\crew; cargo test   # add -- --ignored to also pair two endpoints through the public relays
 ```
 
 `cargo test` tests marked `#[ignore]` start real Claude sessions or servers; run them only on purpose.

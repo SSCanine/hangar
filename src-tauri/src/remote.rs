@@ -6,7 +6,7 @@
 //! tool start and stop, and the meters. Home network only: there is no internet relay.
 
 use crate::toolproxy::ToolPath;
-use crate::{chat_colors, chat_names, chat_projects, chat_thumbs, chats, inbox, registry, roles, sessions, system, toolproxy, tools, uploads, usage};
+use crate::{chat_colors, chat_names, chat_projects, chat_thumbs, chats, inbox, levels, lock, programs, registry, roles, sessions, sound, system, toolproxy, tools, uploads, usage};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as UrlPath, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -437,6 +437,12 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/term/resize", post(term_resize))
         .route("/vendor/{file}", get(vendor))
         .route("/api/gpu/free", post(gpu_free))
+        .route("/api/sound", get(sound_get))
+        .route("/api/sound/media", post(sound_media))
+        .route("/api/sound/mute", post(sound_mute))
+        .route("/api/sound/level", post(sound_level))
+        .route("/api/sound/program", post(sound_program))
+        .route("/api/pc/lock", get(pc_lock_get).post(pc_lock))
         .route("/api/notes", get(notes_get).post(note_add))
         .route("/api/notes/{id}", post(note_update))
         .route("/api/notes/{id}/{action}", post(note_action))
@@ -1081,6 +1087,164 @@ async fn gpu_free() -> ApiResult {
     Ok(Json(json!({ "unloaded": to_json(gone) })))
 }
 
+// ---------- Sound (what is playing, each output's mute switch and level) ----------
+
+/// Windows' sound calls block, and a stuck audio service must not hang the phone: give up after a while.
+async fn sound_call<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, ApiErr> {
+    match tokio::time::timeout(Duration::from_secs(12), tokio::task::spawn_blocking(f)).await {
+        Ok(Ok(Ok(v))) => Ok(v),
+        Ok(Ok(Err(e))) => Err(ApiErr(StatusCode::CONFLICT, e)),
+        Ok(Err(e)) => Err(ApiErr::from(e.to_string())),
+        Err(_) => Err(ApiErr(StatusCode::GATEWAY_TIMEOUT, "Windows sound isn't answering.".into())),
+    }
+}
+
+/// Without the programs: a tap on a mute switch shouldn't wait for that list.
+async fn sound_state(ctx: &Ctx) -> ApiResult {
+    let dir = ctx.dir.clone();
+    Ok(Json(to_json(sound_call(move || sound::state_blocking(&dir, false)).await?)))
+}
+
+#[derive(Deserialize)]
+struct SoundQuery {
+    /// 1 while the page has its Programs section open.
+    #[serde(default)]
+    programs: u8,
+}
+
+async fn sound_get(State(ctx): State<Arc<Ctx>>, Query(q): Query<SoundQuery>) -> ApiResult {
+    let dir = ctx.dir.clone();
+    Ok(Json(to_json(sound_call(move || sound::state_blocking(&dir, q.programs == 1)).await?)))
+}
+
+#[derive(Deserialize)]
+struct SoundMediaBody {
+    /// The media session, as /api/sound listed it. Not needed for `pause_all`.
+    #[serde(default)]
+    id: String,
+    /// play, pause, toggle, next, prev or pause_all.
+    action: String,
+}
+
+async fn sound_media(State(ctx): State<Arc<Ctx>>, Json(b): Json<SoundMediaBody>) -> ApiResult {
+    if b.action == "pause_all" {
+        sound_call(sound::pause_all_blocking).await?;
+    } else {
+        let Some(action) = sound::MediaAction::parse(&b.action) else {
+            return Err(ApiErr(StatusCode::BAD_REQUEST, "Unknown action".into()));
+        };
+        sound_call(move || sound::media_blocking(&b.id, action)).await?;
+    }
+    // Apps take a moment to report their new state.
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    sound_state(&ctx).await
+}
+
+#[derive(Deserialize)]
+struct SoundMuteBody {
+    /// One output. Left out: every output ("Mute everything" / "Bring sound back").
+    #[serde(default)]
+    id: Option<String>,
+    muted: bool,
+}
+
+async fn sound_mute(State(ctx): State<Arc<Ctx>>, Json(b): Json<SoundMuteBody>) -> ApiResult {
+    let dir = ctx.dir.clone();
+    match (b.id, b.muted) {
+        (Some(id), muted) => sound_call(move || sound::mute_one_blocking(&dir, &id, muted)).await?,
+        (None, true) => sound_call(move || sound::mute_all_blocking(&dir).map(|_| ())).await?,
+        (None, false) => sound_call(move || sound::restore_blocking(&dir).map(|_| ())).await?,
+    }
+    sound_state(&ctx).await
+}
+
+#[derive(Deserialize)]
+struct SoundLevelBody {
+    /// The output or the program, as /api/sound listed it.
+    id: String,
+    /// take (hold of the slider; gives the ticket and the true level), level, usual, make_usual or
+    /// mute (programs).
+    #[serde(rename = "do")]
+    what: String,
+    /// 0-100: where to, or the number the button (`usual`) or the question (`make_usual`) named.
+    level: Option<u8>,
+    /// For `mute`.
+    muted: Option<bool>,
+    /// Which hold on the slider, and which change in it: the newest one wins (levels.rs).
+    #[serde(default)]
+    ticket: u64,
+    #[serde(default)]
+    n: u64,
+    /// Milliseconds between the ticket's arrival at the phone and this change, by the phone's clock.
+    sent: Option<u64>,
+}
+
+fn level_want(b: &SoundLevelBody) -> Option<levels::Want> {
+    Some(match (b.what.as_str(), b.level.filter(|l| *l <= 100)) {
+        ("take", _) => levels::Want::Take,
+        ("level", Some(l)) => levels::Want::Level(l),
+        ("usual", Some(l)) => levels::Want::Usual(l),
+        ("make_usual", Some(l)) => levels::Want::MakeUsual(l),
+        _ => return None,
+    })
+}
+
+/// The time limit starts here, so a change that had to wait can't land after the phone gave up.
+fn level_turn(b: &SoundLevelBody) -> levels::Turn {
+    levels::Turn { ticket: b.ticket, n: b.n, until: Instant::now() + levels::LIMIT, sent: b.sent.map(Duration::from_millis) }
+}
+
+/// The same for a program's own level in the mixer, and its mute switch.
+async fn sound_program(State(ctx): State<Arc<Ctx>>, Json(b): Json<SoundLevelBody>) -> ApiResult {
+    let want = match (b.what.as_str(), b.muted) {
+        ("mute", Some(m)) => Some(levels::Want::Mute(m)),
+        _ => level_want(&b),
+    };
+    let want = want.ok_or(ApiErr(StatusCode::BAD_REQUEST, "Unknown change".into()))?;
+    let turn = level_turn(&b);
+    let dir = ctx.dir.clone();
+    Ok(Json(to_json(sound_call(move || programs::change_blocking(&dir, &b.id, turn, want)).await?)))
+}
+
+/// A slider. Answers with that one level only: a phone sends several of these a second.
+async fn sound_level(State(ctx): State<Arc<Ctx>>, Json(b): Json<SoundLevelBody>) -> ApiResult {
+    let want = level_want(&b).ok_or(ApiErr(StatusCode::BAD_REQUEST, "Unknown change".into()))?;
+    let turn = level_turn(&b);
+    let dir = ctx.dir.clone();
+    Ok(Json(to_json(sound_call(move || levels::output_blocking(&dir, &b.id, turn, want)).await?)))
+}
+
+// ---------- Lock PC ----------
+
+async fn pc_lock_get() -> ApiResult {
+    let locked = tokio::task::spawn_blocking(|| lock::pc().locked()).await.map_err(|e| e.to_string())?;
+    Ok(Json(json!({ "locked": locked })))
+}
+
+#[derive(Deserialize)]
+struct LockBody {
+    /// The phone was asked about what suffers and said yes.
+    #[serde(default)]
+    anyway: bool,
+}
+
+/// Locks the PC. When something runs that a locked PC can't show, `ask` says what and nothing is
+/// locked until the phone asks again with `anyway`.
+async fn pc_lock(Json(b): Json<LockBody>) -> ApiResult {
+    let answer = tokio::task::spawn_blocking(move || {
+        let pc = lock::pc();
+        let locked = pc.locked();
+        if locked != Some(true) && !b.anyway {
+            let ask = lock::suffers(pc);
+            if !ask.is_empty() {
+                return Ok(json!({ "locked": locked, "ask": ask }));
+            }
+        }
+        lock::lock_blocking(pc).map(|locked| json!({ "locked": locked }))
+    });
+    Ok(Json(answer.await.map_err(|e| e.to_string())??))
+}
+
 fn pct_encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
@@ -1607,6 +1771,76 @@ mod tests {
 
     fn test_client() -> reqwest::Client {
         reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap()
+    }
+
+    /// The slider's route over real HTTP, on the made-up outputs every test build has.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_phone_moves_an_outputs_level() {
+        let ctx = test_ctx("level");
+        std::fs::create_dir_all(&ctx.dir).unwrap();
+        let base = serve_test(ctx.clone()).await;
+        let c = test_client();
+        let auth = format!("Bearer {}", pair_test_device(&ctx, "p1"));
+        let world = levels::tests::shared();
+        world.put("route-out", vec![levels::tests::Made { level: 0.85, ..Default::default() }]);
+        let send = |body: Value| c.post(format!("{base}/api/sound/level")).header("Authorization", &auth).json(&body).send();
+        let t: Value = send(json!({"id":"route-out","do":"take"})).await.unwrap().json().await.unwrap();
+        assert_eq!((t["volume"].as_u64(), t["usual"].as_u64()), (Some(85), None));
+        let ticket = t["ticket"].as_u64().unwrap();
+        let r: Value = send(json!({"id":"route-out","do":"level","level":40,"ticket":ticket,"n":2})).await.unwrap().json().await.unwrap();
+        assert_eq!(r, json!({"volume":40,"usual":85,"superseded":false,"changed":false}));
+        let late: Value = send(json!({"id":"route-out","do":"level","level":90,"ticket":ticket,"n":1})).await.unwrap().json().await.unwrap();
+        assert_eq!((late["superseded"].as_bool(), late["volume"].as_u64()), (Some(true), Some(40)));
+        for bad in [json!({"id":"route-out","do":"level","level":101,"ticket":ticket,"n":3}), json!({"id":"route-out","do":"level","ticket":ticket,"n":3}), json!({"id":"route-out","do":"dance"}), json!({"id":"route-out","do":"usual","ticket":ticket,"n":3})] {
+            assert_eq!(send(bad).await.unwrap().status(), 400);
+        }
+        assert_eq!(send(json!({"id":"not-an-output","do":"take"})).await.unwrap().status(), 409);
+        assert_eq!(c.post(format!("{base}/api/sound/level")).json(&json!({"id":"route-out","do":"take"})).send().await.unwrap().status(), 401);
+        assert_eq!(world.see("route-out").level, 0.4);
+
+        // A program: the same, with its mute switch.
+        world.put("route-prog", vec![levels::tests::Made { level: 0.7, ..Default::default() }]);
+        let send = |body: Value| c.post(format!("{base}/api/sound/program")).header("Authorization", &auth).json(&body).send();
+        let t: Value = send(json!({"id":"route-prog","do":"take"})).await.unwrap().json().await.unwrap();
+        let ticket = t["ticket"].as_u64().unwrap();
+        let r: Value = send(json!({"id":"route-prog","do":"mute","muted":true,"ticket":ticket,"n":1})).await.unwrap().json().await.unwrap();
+        assert_eq!(r, json!({"volume":70,"superseded":false,"changed":false}));
+        assert!(world.see("route-prog").muted);
+        let r: Value = send(json!({"id":"route-prog","do":"make_usual","level":60,"ticket":ticket,"n":2})).await.unwrap().json().await.unwrap();
+        assert_eq!(r, json!({"volume":70,"superseded":false,"changed":true}));
+        let _ = std::fs::remove_dir_all(&ctx.dir);
+    }
+
+    /// "Lock PC" over real HTTP, on the stand-in every test build has: it counts instead of locking.
+    /// Strangers and web pages get nowhere: only a paired phone's token in the header counts.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_paired_phone_locks_the_pc_and_is_asked_first() {
+        let ctx = test_ctx("lock");
+        let base = serve_test(ctx.clone()).await;
+        let c = test_client();
+        let auth = format!("Bearer {}", pair_test_device(&ctx, "p1"));
+        let pc = || lock::tests::SHARED.0.lock().unwrap();
+        pc().running = vec!["obs64.exe".into()];
+        let send = |body: Value| c.post(format!("{base}/api/pc/lock")).header("Authorization", &auth).json(&body).send();
+        let see = || c.get(format!("{base}/api/pc/lock")).header("Authorization", &auth).send();
+        assert_eq!(see().await.unwrap().json::<Value>().await.unwrap(), json!({"locked":false}));
+        // No token, a wrong one, and a signed-in browser's cookie (what another website could make it send).
+        let cookie = format!("{}={}", toolproxy::TOOL_COOKIE, ctx.tools.mint("p1", Instant::now()));
+        for (name, value) in [("x-nothing", "1".to_string()), ("Authorization", "Bearer wrong".into()), ("Cookie", cookie)] {
+            for (path, body) in [("/api/pc/lock", json!({"anyway":true})), ("/api/sound/level", json!({"id":"x","do":"take"})), ("/api/sound/program", json!({"id":"x","do":"take"})), ("/api/sound/mute", json!({"id":"x","muted":true})), ("/api/sound/media", json!({"id":"x","action":"none"}))] {
+                let r = c.post(format!("{base}{path}")).header(name, &value).header("Origin", "https://example.com").json(&body).send().await.unwrap();
+                assert_eq!(r.status(), 401, "{path} with {name}");
+                assert!(r.headers().get("access-control-allow-origin").is_none());
+            }
+        }
+        assert_eq!(pc().locks, 0);
+        assert_eq!(send(json!({})).await.unwrap().json::<Value>().await.unwrap(), json!({"locked":false,"ask":["OBS is open"]}));
+        assert_eq!(pc().locks, 0, "asked, not locked");
+        assert_eq!(send(json!({"anyway":true})).await.unwrap().json::<Value>().await.unwrap(), json!({"locked":true}));
+        // Locked already: no question, no second lock.
+        assert_eq!(send(json!({})).await.unwrap().json::<Value>().await.unwrap(), json!({"locked":true}));
+        assert_eq!(pc().locks, 1);
+        let _ = std::fs::remove_dir_all(&ctx.dir);
     }
 
     fn write_test_registry(dir: &std::path::Path, tools: Value) -> PathBuf {

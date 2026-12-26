@@ -19,7 +19,7 @@ Hangar has no account and no server of its own. What leaves your PC is listed un
 - **Sessions panel.** Pick a key in **Settings > Sessions panel** and it works anywhere in Windows, even over a full-screen app: a small list of your recent Claude chats, the one you were last in first. Press 1-9 to pick one, type a reply and press Enter, press R to hear its last answer, Esc to go back to what you were doing. Off until you pick a key.
 - **Voice hotkey.** Turn it on in **Settings > Voice hotkey**. Hold the key (Ctrl+Alt+Space unless you pick another) anywhere in Windows and talk, let go to send; or tap it and it sends when you stop talking. The words go to the chat you were last in after a short countdown (press the key again to cancel, or say "never mind"). You can also set one push-to-talk button, such as a mouse thumb button. Needs the speech-to-text server below plus `pip install numpy sounddevice`; speech stays on your PC.
 - **Notes.** A notepad of sticky notes for ideas that aren't worth a task: each saves itself as you type, with ten colors, a priority (high sorts first and gets a red edge), a card size (small, medium, large, or wide), pin, project tag, search and filters. Deleting only moves a note to *Deleted notes*, where it can be restored. The phone page has the same notes.
-- **Phone remote.** A phone page for your chats, tools and meters, served by Hangar on your home Wi-Fi. With **Away from home** on, the same page works from anywhere, on Android or iPhone, with nothing to install: scan one QR code. Each phone pairs once. Off until you switch it on.
+- **Phone remote.** A phone page for your chats, tools and meters, served by Hangar on your home Wi-Fi. With **Away from home** on, the same page works from anywhere, on Android or iPhone, with nothing to install: scan one QR code. Each phone pairs once. Off until you switch it on. Its PC tab also has the PC's [sound and Lock PC](#sound-and-lock-pc-on-the-phone): turn the PC down or lock it from another room.
 - **Crew.** Work with friends who also run Hangar, anywhere: pair once with a security code you compare together, then share chosen Claude chats (they suggest messages, you approve them) git repos (they propose changes, they go in once approved) and folders (their copy can update by itself), or help each other with **remote help** (see their screen, and with a second Allow, use their mouse and keyboard). Off until you switch it on. See [Crew](#crew).
 - **Claude usage meter** in the title bar, read from Claude Code's own status line (Pro and Max plans report usage).
 
@@ -179,6 +179,18 @@ Use the full path of `pythonw.exe` if it isn't on PATH. Then run `powershell -Ex
 - Web tools' own pages (the Open button) only open on the home Wi-Fi. Starting and stopping them works anywhere.
 - The page's code is built from `crates/phone-link` with `crates/phone-link/build.ps1`. A fork can serve its own copy and point `HANGAR_PHONE_PAGE` at it.
 
+### Sound and Lock PC on the phone
+
+The phone page's **PC** tab works with whatever sound hardware Windows knows: speakers, a headset, Bluetooth, a screen, a mixer.
+
+- **What is playing.** Pause, play and skip for the apps and browser tabs Windows lists.
+- **Outputs.** Each one has a mute switch and its level. Tap its line for a slider, and drag the handle; tapping or scrolling over it changes nothing. It goes down at once and up in small steps. The level an output had before Hangar's first change is kept, and *Back to usual* returns to it exactly. *Make this the usual level* sets a new one.
+- **Mute everything** and **Bring sound back.** Bring sound back switches on only what was on before, and never touches a level.
+- **Programs.** Each program's own volume, as in Windows' volume mixer, so you can turn down the browser and leave the rest. A browser has one level for all its tabs.
+- **Lock PC** (under *Power*). Locks Windows, nothing else: no sleep, no shutdown, and unlocking happens at the PC. Sound, chats and downloads go on. While a streaming, recording or DJ program is open it asks first, because a locked PC can't show its screen.
+
+Every paired phone can use all of this, as it can the chats and the terminal, so pair only phones you trust. Nobody else can: each request needs a paired phone's token.
+
 **Claude phone app access (through Anthropic).** Separately, the Chats page has a "Phone access" switch that runs Claude Code's own `claude remote-control` in a folder you pick, so the Claude phone app and claude.ai/code can start and drive sessions on this PC. That connection goes through Anthropic and your Claude account, not your home network. It is off until you switch it on, and it stops when Hangar closes.
 
 **Embedded tools talking to Hangar.** A tool page embedded in Hangar can ask it to open a Claude chat with `window.parent.postMessage({ type: "hangar:open-chat", id, session_id, name, cwd }, "*")`, or to show the close dialog with `type: "hangar:close-chat"`. Hangar only listens to pages served from a registered embedded tool's address.
@@ -234,6 +246,7 @@ What stays on your PC:
 - Hangar's data in `%APPDATA%\app.hangar.desktop`: settings, the inbox of Claude replies, logs, phone pairing (token hashes only) and files attached from the phone.
 - The phone remote only answers your home network and this PC, and every request needs a paired phone's token. With Away from home on, it also answers phones that hold its link secret (from the QR code), through the phone link; they still need a paired phone's token.
 - The assistant talks only to the local model servers in your tool list.
+- When you change sound from the phone, Hangar notes what you touched and when in `%LOCALAPPDATA%\pc-sound\hangar.json` (device ids and program paths). Entries older than 30 days are dropped at the next sound change. Other apps on this PC that turn sound down for a while can read it, so they leave your choice alone. The format is described in `src-tauri/src/pcsound.rs`.
 - Crew (when on) keeps its key, pairings, shares and waiting messages in `%APPDATA%\app.hangar.desktop\crew`.
 
 What leaves it:
