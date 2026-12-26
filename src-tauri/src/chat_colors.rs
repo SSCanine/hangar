@@ -17,7 +17,7 @@ pub type Colors = BTreeMap<String, String>;
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn key_ok(k: &str) -> bool {
-    crate::chats::valid(k)
+    crate::chats::metadata_id(k)
 }
 
 /// The saved colors, or None when nothing was ever saved (the desktop then hands over its own).

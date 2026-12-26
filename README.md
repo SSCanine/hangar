@@ -1,6 +1,6 @@
 # Hangar
 
-One front door for all the local tools on your Windows PC: AI servers, image and video apps, scripts, little web UIs. Hangar starts and stops them, shows which are running, opens their pages in tabs, and keeps an eye on your CPU, RAM and GPU. It also has a home for your Claude Code sessions, a local-model assistant, and a phone page you can use at home or, if you switch it on, from anywhere.
+One front door for all the local tools on your Windows PC: AI servers, image and video apps, scripts, little web UIs. Hangar starts and stops them, shows which are running, opens their pages in tabs, and keeps an eye on your CPU, RAM and GPU. It also has a home for your Codex and Claude Code sessions, a local-model assistant, and a phone page you can use at home or, if you switch it on, from anywhere.
 
 Hangar has no account and no server of its own. What leaves your PC is listed under [Privacy](#privacy).
 
@@ -21,7 +21,17 @@ Hangar has no account and no server of its own. What leaves your PC is listed un
 - **Notes.** A notepad of sticky notes for ideas that aren't worth a task: each saves itself as you type, with ten colors, a priority (high sorts first and gets a red edge), a card size (small, medium, large, or wide), pin, project tag, search and filters. Deleting only moves a note to *Deleted notes*, where it can be restored. The phone page has the same notes.
 - **Phone remote.** A phone page for your chats, tools and meters, served by Hangar on your home Wi-Fi. With **Away from home** on, the same page works from anywhere, on Android or iPhone, with nothing to install: scan one QR code. Each phone pairs once. Off until you switch it on. Its PC tab also has the PC's [sound and Lock PC](#sound-and-lock-pc-on-the-phone): turn the PC down or lock it from another room.
 - **Crew.** Work with friends who also run Hangar, anywhere: pair once with a security code you compare together, then share chosen Claude chats (they suggest messages, you approve them) git repos (they propose changes, they go in once approved) and folders (their copy can update by itself), or help each other with **remote help** (see their screen, and with a second Allow, use their mouse and keyboard). Off until you switch it on. See [Crew](#crew).
-- **Claude usage meter** in the title bar, read from Claude Code's own status line (Pro and Max plans report usage).
+- **Desktop assistants.** Install either CLI or both. Open **Settings > Assistant accounts**, sign in through your browser, then choose a trusted folder under **Chat permissions and workspace**. In **Chats > New chat**, pick Claude or Codex and check the folder before sending. Hangar remembers the assistant after the first successful launch.
+- **Usage meters.** The title bar shows Claude and Codex limits from local readings. A dash means there is no current reading. Click a meter for details. Open System to see which programs and projects used the CPU and GPU while the page was open.
+
+## Start a Codex chat on another Windows PC
+
+1. Install Codex CLI on the new computer. Check that `codex --version` works in a new terminal, then restart Hangar.
+2. In **Settings > Assistant accounts**, select **Codex 1** and click **Sign in to Codex**. Finish the browser sign-in with your own account. Wait for **Connected**.
+3. In **Chat permissions and workspace**, select your own project folder. In **Chats > New chat**, select Codex, confirm your account and folder and send a short message.
+4. To add a second login, select **Codex 2** in Settings and repeat sign-in. Check which account is in the browser before confirming. Switch the account for new work in Settings or New chat. The title bar follows that selection. Replies in an existing chat always use that chat's original slot.
+
+Each Windows user gets separate local app data. Hangar gives each Codex slot its own `CODEX_HOME` under local app data. Sign in again on each PC. Chat history, credentials, local CLI configuration and project files do not follow you to a new computer. Anyone using the same Windows login can see both sets of chats and use both accounts. Use separate Windows logins for separate people. To use Claude, install native Claude Code and click **Sign in to Claude**.
 
 ## Requirements
 
@@ -30,6 +40,7 @@ Hangar has no account and no server of its own. What leaves your PC is listed un
 - [Rust](https://rustup.rs) stable with the MSVC toolchain, plus the "Desktop development with C++" workload from the Visual Studio Build Tools.
 - WebView2 (already installed on Windows 11).
 - Optional:
+  - Codex CLI on PATH for desktop Codex chats. Keep Hangar open during a turn.
   - [Claude Code](https://claude.com/claude-code), **installed with its native installer** so `claude.exe` is on PATH (an npm install's `claude.cmd` can't be started by Hangar). The Chats panel needs a version with background sessions: check that `claude agents --help` works.
   - Python 3.10+ for the speech-to-text server and the notification hook.
   - [Ollama](https://ollama.com), LM Studio or koboldcpp for the assistant.
@@ -241,6 +252,8 @@ How it connects: each Hangar has its own key (in `%APPDATA%\app.hangar.desktop\c
 | 3622 | Phone remote (off until switched on) |
 
 ## Privacy
+
+**Desktop assistants.** Signing in starts the selected provider CLI. Its own login flow manages credentials. Sending a chat can send your prompt, relevant files and tool results to that provider under its own settings. Only select workspaces you trust. Codex runs in workspace-write mode and keeps its own local sessions. Hangar also keeps chat text, folder, thread ID and short tool labels under its local app data folder. Archiving hides a chat and keeps its history. The Codex meter reads numeric limits from recent local session logs. Switching slots resets the meter until the selected profile has a reading. Claude terminal, phone and Crew controls remain Claude-specific.
 
 What stays on your PC:
 - Hangar's data in `%APPDATA%\app.hangar.desktop`: settings, the inbox of Claude replies, logs, phone pairing (token hashes only) and files attached from the phone.

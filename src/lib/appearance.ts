@@ -121,6 +121,7 @@ export function applyAppearance(a: Appearance = current): void {
     if (c) root.style.setProperty(`--color-${t}`, c);
     else root.style.removeProperty(`--color-${t}`);
   }
+  root.toggleAttribute("data-light", !!pal.light);
   root.style.colorScheme = pal.light ? "light" : "dark";
   const font = FONTS.find((f) => f.id === a.font);
   if (font?.stack) root.style.setProperty("--font-sans", font.stack);
@@ -163,4 +164,21 @@ export function useAppearance(): Appearance {
 export function calmMotion(): boolean {
   if (current.calm) return true;
   return typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+}
+
+const REDUCE = "(prefers-reduced-motion: reduce)";
+
+/** calmMotion() as a hook: follows the Calm switch and the Windows setting while mounted. */
+export function useCalmMotion(): boolean {
+  const calm = useAppearance().calm;
+  const reduce = useSyncExternalStore(
+    (l) => {
+      const q = typeof window === "undefined" ? undefined : window.matchMedia?.(REDUCE);
+      q?.addEventListener("change", l);
+      return () => q?.removeEventListener("change", l);
+    },
+    () => typeof window !== "undefined" && !!window.matchMedia?.(REDUCE).matches,
+    () => false,
+  );
+  return calm || reduce;
 }

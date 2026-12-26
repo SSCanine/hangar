@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import clsx from "clsx";
+import { MeterBox, MeterCell, toneAt } from "./MiniMeter";
+import { fresher, type UsageLimits } from "../lib/usageLimits";
 import { useEffect, useState } from "react";
 import { inTauri } from "../lib/api";
 import { UsagePanel } from "./UsagePanel";
@@ -17,6 +18,8 @@ interface ClaudeUsage {
   updated_at?: number | null;
   age_secs: number;
 }
+
+const fetchLimitsSaved = (): Promise<UsageLimits | null> => (inTauri ? invoke<UsageLimits | null>("claude_usage_limits_saved") : Promise.resolve(null));
 
 const POLL_MS = 30_000;
 const STALE_SECS = 30 * 60;
@@ -59,17 +62,19 @@ function agoText(secs: number) {
 
 const pctText = (w: UsageWindow | null) => (w ? `${Math.round(w.pct)}%` : "--");
 
-/** Title-bar Claude usage: weekly bar plus "wk 87% · 5h 5%". Below 1536 px only the % text shows. */
+/** Title-bar Claude usage: weekly and five-hour usage from local snapshots. */
 export function ClaudeMeter() {
   const [usage, setUsage] = useState<ClaudeUsage | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [open, setOpen] = useState(false);
+  const [limits, setLimits] = useState<UsageLimits | null>(null);
   const [, setTick] = useState(0);
 
   useEffect(() => {
     let alive = true;
     const tick = () => {
       if (document.hidden) return;
+      void fetchLimitsSaved().then((l) => { if (alive) setLimits(l); }).catch(() => {});
       fetchUsage()
         .then((u) => {
           if (!alive) return;
@@ -91,50 +96,48 @@ export function ClaudeMeter() {
   }, []);
 
   const now = Date.now() / 1000;
-  const week = live(usage?.seven_day, now);
-  const five = live(usage?.five_hour, now);
-  const stale = !usage || usage.age_secs > STALE_SECS;
-  const wp = week ? Math.max(0, Math.min(100, week.pct)) : 0;
-  const tone = stale ? "var(--color-faint)" : wp >= 90 ? "var(--color-bad)" : wp >= 70 ? "var(--color-warn)" : "var(--color-live)";
-  const textRed = !stale && ((week?.pct ?? 0) >= 90 || (five?.pct ?? 0) >= 90);
-  const textAmber = !stale && !textRed && (week?.pct ?? 0) >= 70;
+  const week = fresher(limits?.seven_day, live(usage?.seven_day, now), now);
+  const five = fresher(limits?.five_hour, live(usage?.five_hour, now), now);
+  const limitsAge = limits ? Math.max(0, now - limits.at) : Number.MAX_SAFE_INTEGER;
+  const stale = (!usage || usage.age_secs > STALE_SECS) && limitsAge > STALE_SECS;
+  const age = Math.min(usage?.age_secs ?? Number.MAX_SAFE_INTEGER, limitsAge);
 
   const lines = [
     `Weekly: ${pctText(week)}${week ? resetText(week.resets_at, true) : ""}`,
     `5-hour: ${pctText(five)}${five ? resetText(five.resets_at, false) : ""}`,
-    usage && usage.age_secs < Number.MAX_SAFE_INTEGER ? `updated ${agoText(usage.age_secs)}` : "",
+    age < Number.MAX_SAFE_INTEGER ? `updated ${agoText(age)}` : "",
   ].filter(Boolean);
   const title = !loaded
     ? "Claude usage: reading"
     : stale
-      ? `No live Claude session updating usage${usage ? `\nLast seen: ${lines.join(" / ")}` : ""}`
+      ? `No fresh Claude usage reading${usage || limits ? `\nLast seen: ${lines.join(" / ")}` : ""}`
       : lines.join(" / ");
 
   return (
     <>
-    <button
+    <MeterBox
       id="hangar-claude-meter"
+      label="Claude"
+      dot="#d97757"
       onClick={() => setOpen((o) => !o)}
-      className={clsx(
-        "flex items-center gap-2 h-7 px-1.5 -mx-1.5 rounded-lg text-[12px] num shrink-0 transition-[opacity,background-color] hover:bg-raise/60",
-        open && "bg-raise",
-        stale && "opacity-50",
-        textRed ? "text-bad" : textAmber ? "text-warn" : "text-dim",
-      )}
-      title={`${title}\nClick for the breakdown by machine`}
+      active={open}
+      dim={stale}
+      title={`${title}\nClick for model details and a fresh reading`}
     >
-      <span className="text-faint hidden min-[1536px]:inline">Claude</span>
-      <div className="h-1.5 w-12 rounded-full bg-raise overflow-hidden hidden min-[1536px]:block">
-        <div className="h-full rounded-full transition-[width] duration-700" style={{ width: `${wp}%`, background: tone }} />
-      </div>
-      <span className="hidden min-[1536px]:inline-block w-[104px] whitespace-nowrap">
-        wk {pctText(week)} <span className="text-faint">·</span> 5h {pctText(five)}
-      </span>
-      <span className="inline-block min-[1536px]:hidden w-[76px] text-right whitespace-nowrap">
-        {pctText(week)} <span className="text-faint">·</span> {pctText(five)}
-      </span>
-    </button>
-    {open && <UsagePanel week={week} five={five} anchor="hangar-claude-meter" onClose={() => setOpen(false)} />}
+      <MeterCell label="Week" value={pctText(week)} pct={week?.pct ?? 0} tone={stale ? null : toneAt(week?.pct, 70, 90)} />
+      <MeterCell label="5h" value={pctText(five)} pct={five?.pct ?? 0} tone={stale ? null : toneAt(five?.pct, 70, 90)} />
+    </MeterBox>
+    {open && (
+      <UsagePanel
+        week={week}
+        five={five}
+        anchor="hangar-claude-meter"
+        onClose={() => {
+          setOpen(false);
+          void fetchLimitsSaved().then((l) => l && setLimits((prev) => (prev && prev.at >= l.at ? prev : l))).catch(() => {});
+        }}
+      />
+    )}
     </>
   );
 }

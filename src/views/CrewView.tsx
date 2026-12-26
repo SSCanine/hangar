@@ -489,7 +489,9 @@ function ShareChatForm({ peers, onDone }: { peers: CrewPeer[]; onDone: () => voi
   const [who, setWho] = useState<string[]>([]);
   const [history, setHistory] = useState(true);
   useEffect(() => {
-    void api.chatsList(false).then(setChats).catch(() => setChats([]));
+    void api.chatsList(false)
+      .then(rows => setChats(rows.filter(c => !c.id.startsWith("codex:") && !c.session_id.startsWith("codex:"))))
+      .catch(() => setChats([]));
   }, []);
   const chat = chats.find((c) => c.id === pick);
   return (

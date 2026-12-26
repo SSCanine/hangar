@@ -1,3 +1,4 @@
+import { AssistantAccounts } from "../components/AssistantAccounts";
 import clsx from "clsx";
 import { Bell, BellRing, CheckCircle2, FolderOpen, MessagesSquare, Play, Plus, Send, Trash2, Volume2, X, XCircle } from "lucide-react";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
@@ -234,15 +235,18 @@ export function SettingsView() {
         <h1 className="text-[34px] leading-none font-semibold tracking-[-0.02em] mb-2" style={{ fontVariationSettings: '"wdth" 90' }}>
           Settings
         </h1>
-        <p data-advanced className="text-dim mb-8">Your phone, Claude chats, chimes and the voice that reads replies to you. Changes save right away.</p>
+        <p data-advanced className="text-dim mb-8">Your phone, assistant accounts, workspace, chimes and the voice that reads replies to you. Changes save right away.</p>
 
+        <Card icon={<MessagesSquare size={18} className="text-gold" />} title="Assistant accounts">
+          <AssistantAccounts />
+        </Card>
         <UpdatesCard />
         <AppearanceCard />
         <RemoteCard />
 
-        <Card icon={<MessagesSquare size={18} className="text-gold" />} title="Claude chats">
+        <Card icon={<MessagesSquare size={18} className="text-gold" />} title="Chat permissions and workspace">
           <p className="text-[13px] text-dim mb-3">
-            How chats that Hangar starts (from the Chats page or the phone) handle Claude's permission prompts. Chats you start yourself in a terminal or VS Code are not affected.
+            How chats that Hangar starts (from the Chats page or the phone) handle Claude's permission prompts. Codex uses workspace-write mode independently of these Claude settings.
           </p>
           <div className="grid grid-cols-3 gap-2">
             {CHAT_MODES.map((m) => (
@@ -265,7 +269,7 @@ export function SettingsView() {
             </p>
           )}
           <div className="mt-4">
-            <div className="text-[13px] text-dim mb-2">Start new chats in</div>
+            <div className="text-[13px] text-dim mb-2">Default workspace for Claude and Codex</div>
             <div className="flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-night border border-line focus-within:border-gold">
               <input
                 value={folder}
@@ -289,7 +293,7 @@ export function SettingsView() {
                 </button>
               )}
             </div>
-            <p className="text-[12px] text-dim mt-1.5">The Folder box on New chat, Phone access and the phone page starts here. You can still change it for one chat.</p>
+            <p className="text-[12px] text-dim mt-1.5">New desktop chats use this folder and its project instructions. You can change it per chat. Phone access also starts here.</p>
           </div>
           <div className="mt-3">
             <Toggle

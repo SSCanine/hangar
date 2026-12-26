@@ -3,6 +3,9 @@ import { Cpu, Gauge, HardDrive, ListTree, MemoryStick, MonitorCog, Network, Zap 
 import { useEffect, useMemo, useState } from "react";
 import { api, errText } from "../lib/api";
 import { openTool } from "../lib/actions";
+import { LED_COLOR, LedMeter, type LedKind } from "../components/LedMeter";
+import { UsageOwnersCard } from "../components/UsageOwners";
+import { recordUsage } from "../lib/usageOwners";
 import { groupProcesses, mergeOthers, type Group, type ProcSnapshot, type ProjectRef } from "../lib/procmatch";
 import { freeGpu } from "../lib/roles";
 import { useStore } from "../lib/store";
@@ -62,11 +65,8 @@ export function Card({ title, icon, right, children, className }: { title: strin
   );
 }
 
-const SEGS = 24;
-
-/** Big number on the left, a segment ladder on the right. */
-function LadderMeter({ label, value, unit, sub, frac, tone, onClick, title }: { label: string; value: string; unit: string; sub: string; frac: number | null; tone: Tone; onClick?: () => void; title?: string }) {
-  const lit = frac === null ? 0 : Math.round(clamp(frac, 0, 1) * SEGS);
+/** Big number on the left, an animated LED meter on the right (see LedMeter). */
+function LadderMeter({ label, value, unit, sub, frac, tone, onClick, title, kind, color, activity }: { label: string; value: string; unit: string; sub: string; frac: number | null; tone: Tone; kind: LedKind; color: string; activity?: number; onClick?: () => void; title?: string }) {
   const Tag = onClick ? "button" : "div";
   return (
     <Tag
@@ -75,23 +75,18 @@ function LadderMeter({ label, value, unit, sub, frac, tone, onClick, title }: { 
       role="meter"
       aria-label={label}
       aria-valuenow={frac === null ? undefined : Math.round(frac * 100)}
-      className={clsx("flex gap-3 h-[132px] rounded-xl border border-line bg-panel/50 p-3.5 text-left min-w-0", onClick && "hover:border-faint/60 transition-colors")}
+      className={clsx("flex gap-3 2xl:gap-2 h-[132px] rounded-xl border border-line bg-panel/50 p-3.5 text-left min-w-0", onClick && "hover:border-faint/60 transition-colors")}
     >
       <div className="flex-1 min-w-0 flex flex-col">
         <div className="flex items-baseline gap-1">
-          <b className={clsx("text-[34px] leading-none font-semibold num tracking-tight", frac === null && "text-faint")}>{value}</b>
+          <b className={clsx("text-[34px] 2xl:text-[27px] leading-none font-semibold num tracking-tight", frac === null && "text-faint")}>{value}</b>
           <span className="text-[13px] text-dim">{unit}</span>
         </div>
         <span className="mt-auto text-[12px] text-dim truncate num">{sub}</span>
         <span className="text-[13px] font-medium truncate">{label}</span>
       </div>
-      <div className="ladder" aria-hidden>
-        {Array.from({ length: SEGS }, (_, i) => {
-          const f = (i + 1) / SEGS;
-          const on = i < lit;
-          const cls = !on ? "" : tone.bad !== undefined && f > tone.bad ? "on b" : tone.warn !== undefined && f > tone.warn ? "on w" : "on";
-          return <i key={i} className={cls} />;
-        })}
+      <div className="led-screen w-[48px] 2xl:w-[40px] shrink-0 rounded-lg overflow-hidden">
+        <LedMeter kind={kind} level={frac ?? 0} activity={activity} color={color} warn={tone.warn} bad={tone.bad} className="w-full h-full" />
       </div>
     </Tag>
   );
@@ -293,6 +288,11 @@ export function SystemView() {
     return [...all.filter((g) => g.owner.kind !== "other"), ...mergeOthers(all)];
   }, [snap, registry, projects]);
 
+  // Each process reading also feeds "Who's using the PC" (kept for an hour, see usageOwners.ts).
+  useEffect(() => {
+    if (snap && registry) recordUsage(snap, groups, useStore.getState().sys, useStore.getState().gpu);
+  }, [snap, registry, groups]);
+
   const now = Date.now();
   const g = ov?.gpu;
   const memTotal = sys?.mem_total ?? 0;
@@ -353,9 +353,11 @@ export function SystemView() {
 
         <MachineColumns ov={ov} sys={sys} gpu={gpu} groups={groups} snap={snap} visible={visible} />
 
-        {/* Now: ladder meters */}
+        {/* Now: LED meters */}
         <div className="grid grid-cols-2 md:grid-cols-4 2xl:grid-cols-8 gap-2.5 mb-6">
           <LadderMeter
+            kind="equalizer"
+            color={LED_COLOR.cpu}
             label="CPU"
             value={sys ? String(Math.round(sys.cpu)) : "-"}
             unit="%"
@@ -365,6 +367,8 @@ export function SystemView() {
             onClick={() => set({ procPanel: "cpu" })}
           />
           <LadderMeter
+            kind="slime"
+            color={LED_COLOR.ram}
             label="RAM"
             value={sys ? gb(sys.mem_used) : "-"}
             unit="GB"
@@ -374,6 +378,8 @@ export function SystemView() {
             onClick={() => set({ procPanel: "ram" })}
           />
           <LadderMeter
+            kind="slime"
+            color={LED_COLOR.commit}
             label="Commit"
             value={sys && sys.commit_total ? String(Math.round((sys.commit_used / sys.commit_total) * 100)) : "-"}
             unit="%"
@@ -383,6 +389,8 @@ export function SystemView() {
             title="Commit charge: memory programs have reserved, RAM plus pagefile. Near 100% new allocations fail."
           />
           <LadderMeter
+            kind="comets"
+            color={LED_COLOR.gpu}
             label="GPU load"
             value={gpu ? String(gpu.util) : "-"}
             unit="%"
@@ -392,6 +400,9 @@ export function SystemView() {
             onClick={() => set({ procPanel: "gpu" })}
           />
           <LadderMeter
+            kind="comets"
+            color={LED_COLOR.vram}
+            activity={gpu ? gpu.util / 100 : 0}
             label="VRAM"
             value={gpu ? gb(gpu.mem_used) : "-"}
             unit="GB"
@@ -400,8 +411,10 @@ export function SystemView() {
             tone={{ warn: 0.85, bad: 0.95 }}
             onClick={() => set({ procPanel: "gpu" })}
           />
-          <LadderMeter label="GPU temp" value={gpu ? String(gpu.temp) : "-"} unit="°C" sub="of 90 °C" frac={gpu ? gpu.temp / 90 : null} tone={{ warn: 0.83, bad: 0.94 }} />
+          <LadderMeter kind="equalizer" color={LED_COLOR.temp} label="GPU temp" value={gpu ? String(gpu.temp) : "-"} unit="°C" sub="of 90 °C" frac={gpu ? gpu.temp / 90 : null} tone={{ warn: 0.83, bad: 0.94 }} />
           <LadderMeter
+            kind="equalizer"
+            color={LED_COLOR.power}
             label="GPU power"
             value={gpu ? String(Math.round(gpu.power)) : "-"}
             unit="W"
@@ -409,7 +422,7 @@ export function SystemView() {
             frac={gpu && g?.power_limit ? gpu.power / g.power_limit : null}
             tone={{}}
           />
-          <LadderMeter label="GPU fan" value={g?.fan != null ? String(Math.round(g.fan)) : "-"} unit="%" sub={g?.fan === 0 ? "fans stopped" : ""} frac={g?.fan != null ? g.fan / 100 : null} tone={{}} />
+          <LadderMeter kind="equalizer" color={LED_COLOR.fan} label="GPU fan" value={g?.fan != null ? String(Math.round(g.fan)) : "-"} unit="%" sub={g?.fan === 0 ? "fans stopped" : ""} frac={g?.fan != null ? g.fan / 100 : null} tone={{}} />
         </div>
 
         {/* Last 10 minutes: small multiples, one series each */}
@@ -435,6 +448,10 @@ export function SystemView() {
             onHover={setHoverT}
             format={(v) => (vramTotal ? `${gb((v / 100) * vramTotal)} GB` : `${Math.round(v)}%`)}
           />
+        </div>
+
+        <div className="mb-2.5">
+          <UsageOwnersCard />
         </div>
 
         <div className="grid grid-cols-1 xl:grid-cols-[3fr_2fr] gap-2.5 mb-2.5">

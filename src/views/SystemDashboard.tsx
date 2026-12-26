@@ -1,4 +1,5 @@
 // The machine overview at the top of the System page. Numbers come from the data the page already polls.
+import { LED_COLOR, LedMeter, type LedProps } from "../components/LedMeter";
 import clsx from "clsx";
 import { Monitor } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -24,16 +25,22 @@ export function usePageVisible() {
   return v;
 }
 
-/** One tick per thread/core, colored by load. */
+/** One group of LED columns per thread/core, each showing that core's real load. */
 export function MiniCores({ cores }: { cores: number[] }) {
   if (!cores.length) return <div className="h-6 text-[11px] text-faint">per-core {NA}</div>;
+  const avg = cores.reduce((n, v) => n + v, 0) / cores.length;
   return (
-    <div className="flex items-end gap-[2px] h-6" aria-label="Per-core load">
-      {cores.map((v, i) => (
-        <div key={i} className="relative flex-1 min-w-[2px] h-full rounded-[2px] bg-line/60 overflow-hidden" title={`Core ${i}: ${Math.round(v)}%`}>
-          <div className="absolute bottom-0 inset-x-0 transition-[height] duration-700" style={{ height: `${clamp(v)}%`, background: toneColor(v / 100, { warn: 0.6, bad: 0.85 }) }} />
-        </div>
-      ))}
+    <div title={`${cores.length} cores, ${Math.round(avg)}% on average, busiest ${Math.round(Math.max(...cores))}%`}>
+      <Led kind="equalizer" level={avg / 100} cores={cores} color={LED_COLOR.cpu} warn={0.6} bad={0.85} tall />
+    </div>
+  );
+}
+
+/** A framed LED strip for a tile (see LedMeter). */
+export function Led({ tall, ...props }: LedProps & { tall?: boolean }) {
+  return (
+    <div className={clsx("led-screen rounded-md overflow-hidden", tall ? "h-14" : "h-10")}>
+      <LedMeter {...props} className="w-full h-full" />
     </div>
   );
 }
@@ -115,6 +122,9 @@ export function SparkRow({ points, now, hoverT, onHover }: { points: Pt[]; now: 
   return <Spark points={points} max={100} now={now} hoverT={hoverT} onHover={onHover} height={40} format={(v) => `${Math.round(v)}%`} windowMs={DASH_MS} />;
 }
 
+/** Network traffic as comet activity, on a log scale: a trickle shows, a download fills it. */
+const netActivity = (bps: number) => Math.min(1, Math.log10(1 + bps) / 9);
+
 const since = (now: number) => (p: { t: number }) => p.t >= now - DASH_MS;
 
 export function MachineColumns({ ov, sys, gpu, groups, snap }: { ov: Overview | null; sys: SysStats | null; gpu: GpuStats | null; groups: Group[]; snap: ProcSnapshot | null; visible?: boolean }) {
@@ -154,14 +164,16 @@ export function MachineColumns({ ov, sys, gpu, groups, snap }: { ov: Overview | 
           </Tile>
           <Tile label="GPU" value={pct(gpu?.util)} unit="%" sub={gpu ? `VRAM ${gb(gpu.mem_used)} / ${gb(gpu.mem_total, 0)} GB · ${gpu.temp} °C` : NA}>
             <SparkRow points={pcHist.map((p) => ({ t: p.t, v: p.gpu }))} now={now} hoverT={hoverT} onHover={setHoverT} />
-            <Bar frac={gpu && gpu.mem_total ? gpu.mem_used / gpu.mem_total : null} warn={0.85} bad={0.95} />
+            <Led kind="comets" level={gpu && gpu.mem_total ? gpu.mem_used / gpu.mem_total : 0} activity={gpu ? gpu.util / 100 : 0} color={LED_COLOR.vram} warn={0.85} bad={0.95} />
           </Tile>
           <Tile label="RAM" value={sys ? gb(sys.mem_used) : NA} unit={sys ? `/ ${gb(sys.mem_total, 0)} GB` : undefined} sub={sys && sys.commit_total ? `commit ${gb(sys.commit_used, 0)} of ${gb(sys.commit_total, 0)} GB` : NA}>
-            <Bar frac={sys && sys.mem_total ? sys.mem_used / sys.mem_total : null} warn={0.75} />
+            <Led kind="slime" level={sys && sys.mem_total ? sys.mem_used / sys.mem_total : 0} color={LED_COLOR.ram} warn={0.75} bad={0.9} />
           </Tile>
-          <Tile label="Network" value={rx === null ? NA : fmtRate(rx)} sub={tx === null ? NA : `down · up ${fmtRate(tx)}`} />
+          <Tile label="Network" value={rx === null ? NA : fmtRate(rx)} sub={tx === null ? NA : `down · up ${fmtRate(tx)}`}>
+            <Led kind="comets" level={0} activity={netActivity((rx ?? 0) + (tx ?? 0))} color={LED_COLOR.net} />
+          </Tile>
           <Tile label="Disks" value={dTotal ? fmtSize(dFree) : NA} unit="free" sub={dTotal ? `of ${fmtSize(dTotal)} across ${ov!.disks.length} drives` : NA}>
-            <Bar frac={dTotal ? 1 - dFree / dTotal : null} />
+            <Led kind="slime" level={dTotal ? 1 - dFree / dTotal : 0} color={LED_COLOR.disk} warn={0.8} bad={0.9} />
           </Tile>
           <Tile label="Top processes" value="">
             <Procs rows={pcProcs} empty={snap ? "Nothing busy." : "Reading..."} />

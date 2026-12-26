@@ -157,7 +157,7 @@ fn detect(transcript: &Path, projects: &[Project]) -> String {
 
 fn load(dir: &Path) -> Result<Saved, String> {
     let s: Saved = crate::fsx::read_json(&dir.join(FILE))?.unwrap_or_default();
-    Ok(s.into_iter().filter(|(k, _)| crate::chats::valid(k)).collect())
+    Ok(s.into_iter().filter(|(k, _)| crate::chats::metadata_id(k)).collect())
 }
 
 fn store(dir: &Path, s: &Saved) -> Result<(), String> {
@@ -183,7 +183,7 @@ pub fn resolve(dir: &Path, chats: &[ChatRef], projects: &[Project], transcript: 
     let (mut out, mut changed) = (BTreeMap::new(), false);
     for c in chats {
         let key = if c.session_id.is_empty() { &c.id } else { &c.session_id };
-        if !crate::chats::valid(key) {
+        if !crate::chats::metadata_id(key) {
             continue;
         }
         if let Some(e) = saved.get(key).filter(|e| e.manual) {
@@ -216,7 +216,7 @@ pub fn resolve(dir: &Path, chats: &[ChatRef], projects: &[Project], transcript: 
 
 /// Picks a chat's project by hand (`Some("")` = none), or hands it back to the automatic pick (`None`).
 pub fn set(dir: &Path, key: &str, project: Option<&str>) -> Result<(), String> {
-    if !crate::chats::valid(key) {
+    if !crate::chats::metadata_id(key) {
         return Err("Not a chat id".into());
     }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());

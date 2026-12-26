@@ -53,7 +53,7 @@ fn file_ok(name: &str) -> bool {
 
 fn load(dir: &Path) -> Result<Saved, String> {
     let mut s: Saved = crate::fsx::read_json(&dir.join(FILE))?.unwrap_or_default();
-    s.chats.retain(|k, v| crate::chats::valid(k) && file_ok(v));
+    s.chats.retain(|k, v| crate::chats::metadata_id(k) && file_ok(v));
     s.projects.retain(|k, v| !k.is_empty() && k.len() <= MAX_KEY && file_ok(v));
     Ok(s)
 }
@@ -123,7 +123,7 @@ fn new_name(folder: &Path, ext: &str) -> Result<PathBuf, String> {
 /// `remove` is what happens to the picture file that is no longer used (the Recycle Bin in the app).
 fn set_with(dir: &Path, scope: &str, key: &str, bytes: Option<&[u8]>, remove: impl Fn(&Path)) -> Result<Thumbs, String> {
     let key = match scope {
-        "chat" if crate::chats::valid(key) => key.to_string(),
+        "chat" if crate::chats::metadata_id(key) => key.to_string(),
         "project" => {
             let k = project_key(key);
             if k.is_empty() || k.len() > MAX_KEY {

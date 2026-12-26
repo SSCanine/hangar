@@ -1,3 +1,5 @@
+import { ProfilePicker } from "../components/AssistantAccounts";
+import { profileForChat, useCodexProfile } from "../lib/codexProfile";
 import { wheelTypesArrows } from "../lib/termWheel";
 import clsx from "clsx";
 import { Archive, Code2, Eraser, Columns2, Copy, ExternalLink, FileText, FolderKanban, FolderOpen, Image as ImageIcon, Sparkles, ImagePlus, LayoutGrid, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Users, Wrench, X } from "lucide-react";
@@ -72,7 +74,9 @@ function light(c: ChatSession): string {
 
 /** How a session opens as a terminal inside Hangar. Background jobs Claude Code still
  * knows reopen with attach (same session); older ones resume as a copy. */
+const isCodex = (c: ChatSession) => c.id.startsWith("codex:");
 function launch(c: ChatSession): { args: string[]; note?: string } {
+  if (isCodex(c)) return { args: [] };
   if (c.kind === "background" && c.state !== ARCHIVED) return { args: ["attach", c.id] };
   if (!c.running && c.session_id) return { args: ["--resume", c.session_id] };
   return { args: [], note: "This session runs in its own terminal or VS Code window, so Hangar can't attach to it. Switch to that window, or stop it there." };
@@ -403,11 +407,12 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
   // last reply asked you something, and the box below is how you answer it.
   const blocked = c.running && c.status === "waiting";
   const lastIsYou = pending.some((p) => p.state !== "failed" && p.state !== "unconfirmed") || msgs?.[msgs.length - 1]?.role === "user";
-  const working = (c.running && c.status === "busy") || (lastIsYou && c.running);
+  const working = (c.running && c.status === "busy") || (lastIsYou && c.running && !isCodex(c));
+  const codexBusy = isCodex(c) && working;
 
   function send() {
     const text = attachBlock(draft, att.files);
-    if (!text || readOnly || att.busy) return;
+    if (!text || readOnly || att.busy || codexBusy) return;
     setDraft("");
     att.clear();
     queue(text);
@@ -490,7 +495,7 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
           ))}
           {working && !blocked && (
             <p className="flex items-center gap-2 text-[13px] text-dim">
-              <span className="w-2 h-2 rounded-full bg-live animate-pulse" /> Claude is working…
+              <span className="w-2 h-2 rounded-full bg-live animate-pulse" /> {isCodex(c) ? "Codex" : "Claude"} is working…
             </p>
           )}
           <div ref={end} />
@@ -521,13 +526,13 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
                     }
                   }}
                   rows={Math.min(8, Math.max(1, draft.split("\n").length))}
-                  placeholder={c.running ? "Message Claude (drop or paste files to attach)" : "Message Claude to pick this chat back up"}
+                  placeholder={codexBusy ? "Draft your next message while Codex works" : isCodex(c) ? "Message Codex " + profileForChat(c.id) : c.running ? "Message Claude (drop or paste files to attach)" : "Message Claude to pick this chat back up"}
                   className="flex-1 px-3 py-2 rounded-xl bg-night border border-line focus:outline-none focus:border-gold resize-none text-[14px]"
                 />
                 <button
                   title="Send (Enter)"
                   onClick={() => void send()}
-                  disabled={(!draft.trim() && !att.files.length) || att.busy}
+                  disabled={(!draft.trim() && !att.files.length) || att.busy || codexBusy}
                   className="w-10 h-10 grid place-items-center rounded-xl bg-gold text-night disabled:opacity-40"
                 >
                   <Send size={16} />
@@ -554,6 +559,8 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
   const toast = useStore((s) => s.toast);
   const [cwd, setCwd] = useState("");
   useEffect(() => void api.homeDir().then((h) => setCwd((c) => c || h)), []);
+  const profile = useCodexProfile();
+  const [engine, setEngine] = useState(() => localStorage.getItem("chat.engine") === "codex" ? "codex" : "claude");
   const [name, setName] = useDraft("new-chat:name");
   const [prompt, setPrompt] = useDraft("new-chat");
   const [busy, setBusy] = useState(false);
@@ -562,21 +569,23 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
   const [model, setModel] = useState<{ model: string; source: string } | null>(null);
   useEffect(() => {
     let alive = true;
+    if (engine !== "claude") return;
     const t = setTimeout(() => void api.chatsDefaultModel(cwd.trim()).then((m) => alive && setModel(m)).catch(() => alive && setModel(null)), 250);
     return () => {
       alive = false;
       clearTimeout(t);
     };
-  }, [cwd]);
+  }, [cwd, engine]);
   async function start() {
     const text = attachBlock(prompt, att.files);
-    if (!text || busy || att.busy) return;
+    if (!text || busy || att.busy || !cwd.trim()) return;
     setBusy(true);
     try {
       const auto = (prompt.trim() || baseName(att.files[0] ?? "")).split("\n")[0].slice(0, 48).trim();
-      const id = await api.chatsNew(cwd, name.trim() || auto, text);
+      const id = await api.chatsNew(cwd.trim(), name.trim() || auto, text, engine, profile);
       clearDraft("new-chat");
       clearDraft("new-chat:name");
+      localStorage.setItem("chat.engine", engine);
       onDone(id);
     } catch (e) {
       toast(errText(e), "bad");
@@ -589,9 +598,13 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
       {att.dragging && <DropHint />}
       <div className="max-w-2xl mx-auto px-6 pt-14 pb-8 space-y-4 text-[13.5px]">
         <h2 className="text-[22px] font-semibold">New chat</h2>
-        <p className="text-dim">
-          A real Claude Code session with all your tools and memory. It keeps running if you close Hangar, and VS Code can open it too (<span className="font-mono">claude agents</span>).
-        </p>
+        <div className="grid grid-cols-2 gap-2" role="group" aria-label="Assistant">
+          {["Claude", "Codex"].map(label => <button key={label} aria-pressed={engine === label.toLowerCase()}
+            onClick={() => setEngine(label.toLowerCase())}
+            className={clsx("rounded-xl py-3 font-medium border", engine === label.toLowerCase() ? "border-gold bg-gold/10 text-gold" : "border-line text-dim hover:text-moon")}>{label}</button>)}
+        </div>
+        {engine === "codex" && <ProfilePicker disabled={busy} />}
+        <p className="text-dim">{engine === "codex" ? "Codex uses your local CLI and the workspace below. Keep Hangar open during a turn." : "Claude Code runs in the background with your local tools."} Sign in under Settings / Assistant accounts.</p>
         <textarea
           autoFocus
           value={prompt}
@@ -605,11 +618,11 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
             }
           }}
           rows={5}
-          placeholder="What should Claude do? Drop or paste files to attach."
+          placeholder="What should we work on? Drop or paste files to attach."
           className="w-full px-3.5 py-3 rounded-xl bg-night border border-line focus:outline-none focus:border-gold resize-none text-[14.5px]"
         />
         <AttachBar files={att.files} busy={att.busy} onRemove={att.remove} />
-        {model && (
+        {engine === "claude" && model && (
           <p className="flex items-center gap-2 text-[13px]" title={model.source ? `Set by ${model.source}` : "No model is set in Claude Code's settings for this folder"}>
             <span className="text-faint">Model</span>
             <span className="px-2 h-6 inline-flex items-center rounded-md bg-raise text-moon font-medium">{modelLabel(model.model) || "Claude Code's default"}</span>
@@ -629,7 +642,7 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
             </button>
           </div>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name (optional)" className="w-44 h-9 px-2.5 rounded-lg bg-night border border-line focus:outline-none focus:border-gold" />
-          <button onClick={() => void start()} disabled={busy || att.busy || (!prompt.trim() && !att.files.length)} className="h-9 px-4 rounded-lg bg-gold text-night font-medium disabled:opacity-40">
+          <button onClick={() => void start()} disabled={!cwd.trim() || busy || att.busy || (!prompt.trim() && !att.files.length)} className="h-9 px-4 rounded-lg bg-gold text-night font-medium disabled:opacity-40">
             {busy ? "Starting…" : "Start chat"}
           </button>
         </div>
@@ -776,6 +789,7 @@ function Row({ c, stage, thumb, project, active, open, color, onClick, menu }: {
         <span className="flex-1 min-w-0">
           <span className="flex items-center gap-2">
             <span className="truncate text-[13.5px] text-moon" style={color ? { color: color.hex } : undefined}>{c.name || c.id}</span>
+            {isCodex(c) && <span className="text-[11px] text-gold">Codex {profileForChat(c.id)}</span>}
             {open && <span className="text-[10.5px] text-gold">open</span>}
             <ChatSpeaker c={c} />
             <span className="ml-auto text-[11.5px] text-faint num shrink-0">{ago(c.updated)}</span>
@@ -1218,7 +1232,7 @@ export function ChatsView() {
   }
 
   const cur = sel ? byId.get(sel) : undefined;
-  const curMode = cur ? (mode[cur.id] ?? "chat") : "chat";
+  const curMode = cur && !isCodex(cur) ? (mode[cur.id] ?? "chat") : "chat";
   // The room beside the open chat: mine when I share it, or the friend's chat that is open.
   const curShare = cur ? shareOf(cur) : undefined;
   // My own chat linked to a friend's shared chat shows that chat's room and Claudes beside it.
@@ -1286,7 +1300,7 @@ export function ChatsView() {
     set({
       confirm: {
         title: `Done with "${c.name || c.id}"?`,
-        body: `${c.running ? "Hangar stops it, then moves" : "Hangar moves"} its conversation into the chat archive (.claude\\chat-archive in your user folder) and takes it off this list. Nothing is deleted.`,
+        body: isCodex(c) ? "Hide this Codex conversation from the chat list. Its local history is kept. Stop any active turn first." : `${c.running ? "Hangar stops it, then moves" : "Hangar moves"} its conversation into the chat archive (.claude\\chat-archive in your user folder) and takes it off this list. Nothing is deleted.`,
         action: "Archive it",
         onYes: () =>
           void api
@@ -1367,13 +1381,13 @@ export function ChatsView() {
       { label: "Open as chat", icon: MessageSquare, onClick: () => (select(c.id), showMode(c.id, "chat")) },
       { label: "Open beside (split view)", icon: Columns2, onClick: () => split.openBeside({ kind: "chat", id: c.id }) },
       launch(c).args.length > 0 && { label: "Open terminal", icon: SquareTerminal, onClick: () => (select(c.id), showMode(c.id, "term")) },
-      bg && c.running && { label: "Open in Windows Terminal", icon: ExternalLink, onClick: () => void api.chatsOpenExternal(c.id, c.name).catch(fail) },
+      !isCodex(c) && bg && c.running && { label: "Open in Windows Terminal", icon: ExternalLink, onClick: () => void api.chatsOpenExternal(c.id, c.name).catch(fail) },
       live.includes(c.id) && { label: "Detach terminal", icon: Unplug, onClick: () => detach(c.id) },
       "-",
       { label: "Rename…", icon: PencilLine, onClick: () => startRename(c) },
-      c.claude_name !== undefined && { label: "Use Claude's name", hint: c.claude_name || c.id, onClick: () => void setName(c, "") },
+      c.claude_name !== undefined && { label: "Use original name", hint: c.claude_name || c.id, onClick: () => void setName(c, "") },
       { label: "Color", icon: Palette, hint: colorOf(chatColors, c)?.name, items: colorItems(c) },
-      shareOf(c)
+      isCodex(c) ? false : shareOf(c)
         ? { label: "Shared with Crew…", icon: Users, hint: shareOf(c)!.members.map((m) => m.name).join(", "), onClick: () => setShareFor(c) }
         : { label: "Share with Crew…", icon: Users, onClick: () => setShareFor(c) },
       { label: "Project", icon: FolderKanban, hint: projectOf(projects, c)?.name, items: projectItems(c) },
@@ -1384,12 +1398,12 @@ export function ChatsView() {
         items: [
           { label: "Name", onClick: () => copyText(c.name || c.id, "Name copied") },
           c.session_id && { label: "Session id", hint: c.session_id.slice(0, 8), onClick: () => copyText(c.session_id, "Session id copied") },
-          c.session_id && { label: "Resume command", onClick: () => copyText(`claude --resume ${c.session_id}`, "Resume command copied") },
+          !isCodex(c) && c.session_id && { label: "Resume command", onClick: () => copyText(`claude --resume ${c.session_id}`, "Resume command copied") },
           c.cwd && { label: "Folder path", onClick: () => copyText(c.cwd, "Folder copied") },
         ],
       },
       c.cwd && { label: "Show folder", icon: FolderOpen, onClick: () => void api.openFolder(c.cwd).catch(fail) },
-      c.session_id && {
+      !isCodex(c) && c.session_id && {
         label: "Show conversation file",
         icon: FileText,
         onClick: () =>
@@ -1402,8 +1416,8 @@ export function ChatsView() {
       "-",
       bg && c.running && { label: "Stop (keep the conversation)", icon: Square, onClick: () => stop(c) },
       bg && { label: "Done: archive it", icon: Archive, onClick: () => done(c) },
-      bg && { label: "Done & wipe…", icon: Eraser, onClick: () => doneWipe(c) },
-      canClose(c) && { label: "Close & wipe…", hint: "ends everything it started", icon: Power, danger: true, onClick: () => closeFully(c) },
+      !isCodex(c) && bg && { label: "Done & wipe…", icon: Eraser, onClick: () => doneWipe(c) },
+      !isCodex(c) && canClose(c) && { label: "Close & wipe…", hint: "ends everything it started", icon: Power, danger: true, onClick: () => closeFully(c) },
     ];
   }
 
@@ -1582,6 +1596,7 @@ export function ChatsView() {
                 {cur.name || cur.id}
               </span>
             )}
+            {isCodex(cur) && <span className="text-xs text-gold shrink-0">Codex {profileForChat(cur.id)}</span>}
             <span className={clsx("text-[12px] text-faint font-mono truncate", split.layout !== 1 && "hidden")}>{cur.cwd}</span>
             <span className="flex-1" />
             {partnerControls}
@@ -1594,7 +1609,7 @@ export function ChatsView() {
               <Palette size={14} style={{ color: colorOf(chatColors, cur)?.hex }} />
             </button>
             <div className="flex rounded-lg bg-night border border-line p-0.5 text-[12.5px]">
-              {(["chat", "term"] as const).map((m) => (
+              {(["chat", "term"] as const).filter(m => m === "chat" || !isCodex(cur)).map((m) => (
                 <button
                   key={m}
                   title={m === "chat" ? "Chat" : "Terminal"}
@@ -1611,7 +1626,7 @@ export function ChatsView() {
                 <Unplug size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Detach</span>
               </button>
             )}
-            {cur.kind === "background" && cur.running && (
+            {!isCodex(cur) && cur.kind === "background" && cur.running && (
               <button title="Open in Windows Terminal" onClick={() => void api.chatsOpenExternal(cur.id, cur.name).catch((e) => toast(errText(e), "bad"))} className="h-7 px-2 rounded-md text-dim hover:text-moon hover:bg-raise flex items-center gap-1.5 text-[12.5px]">
                 <ExternalLink size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Window</span>
               </button>
@@ -1630,7 +1645,7 @@ export function ChatsView() {
                 <Archive size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Done</span>
               </button>
             )}
-            {cur.kind === "background" && (
+            {!isCodex(cur) && cur.kind === "background" && (
               <button
                 title="Done & wipe: keep a short note and the usage numbers, send the chat's files to the Recycle Bin"
                 onClick={() => doneWipe(cur)}
@@ -1639,7 +1654,7 @@ export function ChatsView() {
                 <Eraser size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Wipe</span>
               </button>
             )}
-            {canClose(cur) && (
+            {!isCodex(cur) && canClose(cur) && (
               <button
                 title="Close & wipe: end the chat and the programs only it was using, keep a short note, send its files to the Recycle Bin"
                 onClick={() => closeFully(cur)}
@@ -1654,7 +1669,7 @@ export function ChatsView() {
         <div className="relative flex-1 min-h-0 min-w-0">
           {live.map((id) => {
             const c = byId.get(id);
-            return c ? <TermPane key={id} c={c} visible={!newOpen && sel === id && (mode[id] ?? "chat") === "term"} onExit={() => detach(id)} /> : null;
+            return c && !isCodex(c) ? <TermPane key={id} c={c} visible={!newOpen && sel === id && (mode[id] ?? "chat") === "term"} onExit={() => detach(id)} /> : null;
           })}
           {newOpen && <NewChat onDone={(id) => void refresh().then(() => select(id))} />}
           {!newOpen && cur && curMode === "chat" && (

@@ -3,34 +3,19 @@ import { Activity, Bell, Bot, Minus, PanelLeftClose, PanelLeftOpen, Search, Squa
 import clsx from "clsx";
 import { inTauri } from "../lib/api";
 import { useStore } from "../lib/store";
+import { CodexMeter } from "./CodexMeter";
+import { LED_COLOR } from "./LedMeter";
+import { GbOf, MeterBox, MeterCell, toneAt } from "./MiniMeter";
+import "./meterBar.css";
 import { ClaudeMeter } from "./ClaudeMeter";
 import { ReadingNow, useReading } from "./Reading";
 import { RoomBell } from "./RoomAlerts";
 
 const gb = (mb: number, digits = 1) => (mb / 1024).toFixed(digits);
 
-/** One title-bar meter: label, fill bar, value. The bar turns amber then red as it fills. */
-function Meter({ label, pct, value, title, valueWidth, onClick, active, dim }: { label: string; pct: number; value: React.ReactNode; title: string; valueWidth: string; onClick: () => void; active: boolean; dim?: boolean }) {
-  const p = Math.max(0, Math.min(100, pct));
-  const tone = p > 85 ? "var(--color-bad)" : p > 60 ? "var(--color-warn)" : "var(--color-live)";
-  return (
-    <button
-      onClick={onClick}
-      className={clsx("flex items-center gap-2 h-7 px-2 -mx-2 rounded-lg text-[12px] text-dim num transition-colors", active ? "bg-raise" : "hover:bg-raise/60", dim && "opacity-50")}
-      title={`${title}
-Click to see what's using it`}
-    >
-      <span className="text-faint">{label}</span>
-      <div className="h-1.5 w-12 rounded-full bg-raise overflow-hidden hidden min-[1536px]:block">
-        <div className="h-full rounded-full transition-[width] duration-700" style={{ width: `${p}%`, background: tone }} />
-      </div>
-      <span className="text-right" style={{ width: valueWidth }}>
-        {value}
-      </span>
-    </button>
-  );
-}
-
+/** This PC: CPU and RAM in one box, GPU load and VRAM in the next. Click a reading to see what's
+ *  using it. The GPU box stays in place when nvidia-smi gives no reading, with the reason on hover,
+ *  so a broken reading shows as "--" instead of the meter vanishing. */
 function SystemMeters() {
   const gpu = useStore((s) => s.gpu);
   const gpuErr = useStore((s) => s.gpuErr);
@@ -38,59 +23,78 @@ function SystemMeters() {
   const panel = useStore((s) => s.procPanel);
   const set = useStore((s) => s.set);
   const toggle = (m: "cpu" | "ram" | "gpu") => () => set({ procPanel: panel === m ? null : m });
-  // No nvidia-smi at all (no NVIDIA card): no GPU meter. nvidia-smi there but its reading unusable:
-  // the meter stays, dimmed, with "--" or the last numbers and the reason on hover.
-  const noTool = !!gpuErr && gpuErr.startsWith("nvidia-smi not available");
-  const showGpu = !!gpu || (!!gpuErr && !noTool);
-  const gpuNote = gpuErr ? `No GPU reading: ${gpuErr}` : "";
+  const click = "\nClick to see what's using it";
+
+  const ram = sys && sys.mem_total > 0 ? (sys.mem_used / sys.mem_total) * 100 : null;
+  const vram = gpu && gpu.mem_total > 0 ? (gpu.mem_used / gpu.mem_total) * 100 : null;
+  const showGpu = !!gpu || (!!gpuErr && !gpuErr.startsWith("nvidia-smi not available"));
+  const gpuStale = !gpu || !!gpuErr;
+  const noReading = gpuErr ? `No GPU reading: ${gpuErr}` : "Reading the GPU";
+  const lastSeen = gpu && gpuErr ? `${noReading}\nLast reading:\n` : "";
+  const gpuTip = gpu
+    ? `${lastSeen}${gpu.name}\nLoad ${gpu.util}%  ${gpu.temp}°C  ${gpu.power.toFixed(0)} W`
+    : noReading;
+  const vramTip = gpu
+    ? `${lastSeen}VRAM ${gb(gpu.mem_used)} of ${gb(gpu.mem_total)} GB in use, ${gb(Math.max(0, gpu.mem_total - gpu.mem_used))} GB free`
+    : noReading;
+  const hot = gpu ? toneAt(gpu.temp, 80, 85) : null;
+
   return (
-    <div data-advanced className="flex items-center gap-5">
-      {sys && (
-        <Meter
+    <div data-advanced className="flex items-center gap-2 shrink-0">
+      <MeterBox>
+        <MeterCell
           label="CPU"
-          onClick={toggle("cpu")}
+          value={sys ? `${Math.round(sys.cpu)}%` : "--"}
+          pct={sys?.cpu ?? 0}
+          color={LED_COLOR.cpu}
+          tone={toneAt(sys?.cpu, 75, 90)}
+          dim={!sys}
           active={panel === "cpu"}
-          pct={sys.cpu}
-          value={`${Math.round(sys.cpu)}%`}
-          valueWidth="30px"
-          title={`CPU load ${sys.cpu.toFixed(1)}% across ${sys.threads} threads`}
+          onClick={toggle("cpu")}
+          title={sys ? `CPU load ${sys.cpu.toFixed(1)}% across ${sys.threads} threads${click}` : "Reading the CPU"}
         />
-      )}
-      {sys && sys.mem_total > 0 && (
-        <Meter
+        <MeterCell
           label="RAM"
-          onClick={toggle("ram")}
+          width={88}
+          value={sys && sys.mem_total > 0 ? <GbOf used={sys.mem_used} total={sys.mem_total} /> : "--"}
+          pct={ram ?? 0}
+          color={LED_COLOR.ram}
+          tone={toneAt(ram, 80, 92)}
+          dim={ram === null}
           active={panel === "ram"}
-          pct={(sys.mem_used / sys.mem_total) * 100}
-          value={`${gb(sys.mem_used)}/${gb(sys.mem_total, 0)} GB`}
-          valueWidth="74px"
-          title={`RAM ${gb(sys.mem_used)} of ${gb(sys.mem_total)} GB in use\nCommit ${gb(sys.commit_used)} of ${gb(sys.commit_total)} GB (RAM + pagefile)`}
-        />
-      )}
-      {showGpu && (
-        <Meter
-          label="GPU"
-          onClick={toggle("gpu")}
-          active={panel === "gpu"}
-          dim={!!gpuErr}
-          pct={gpu && gpu.mem_total > 0 ? (gpu.mem_used / gpu.mem_total) * 100 : 0}
-          value={
-            gpu ? (
-              <>
-                {gb(gpu.mem_used)}/{gb(gpu.mem_total, 0)} GB <span className="text-faint ml-1">{gpu.util}%</span>
-              </>
-            ) : (
-              "--"
-            )
-          }
-          valueWidth="104px"
+          onClick={toggle("ram")}
           title={
-            gpu
-              ? `${gpuNote ? `${gpuNote}\nLast reading:\n` : ""}${gpu.name}\nVRAM ${gpu.mem_used} / ${gpu.mem_total} MB\nLoad ${gpu.util}%  ${gpu.temp}°C  ${gpu.power.toFixed(0)} W`
-              : gpuNote
+            sys && sys.mem_total > 0
+              ? `RAM ${gb(sys.mem_used)} of ${gb(sys.mem_total)} GB in use\nCommit ${gb(sys.commit_used)} of ${gb(sys.commit_total)} GB (RAM + pagefile)${click}`
+              : "Reading RAM"
           }
         />
-      )}
+      </MeterBox>
+      {showGpu && <MeterBox>
+        <MeterCell
+          label="GPU"
+          value={gpu ? `${gpu.util}%` : "--"}
+          pct={gpu?.util ?? 0}
+          color={LED_COLOR.gpu}
+          tone={gpuStale ? null : hot}
+          dim={gpuStale}
+          active={panel === "gpu"}
+          onClick={toggle("gpu")}
+          title={`${gpuTip}${click}`}
+        />
+        <MeterCell
+          label="VRAM"
+          width={92}
+          value={gpu && gpu.mem_total > 0 ? <GbOf used={gpu.mem_used} total={gpu.mem_total} /> : "--"}
+          pct={vram ?? 0}
+          color={LED_COLOR.vram}
+          tone={gpuStale ? null : toneAt(vram, 85, 95)}
+          dim={gpuStale}
+          active={panel === "gpu"}
+          onClick={toggle("gpu")}
+          title={`${vramTip}${click}`}
+        />
+      </MeterBox>}
     </div>
   );
 }
@@ -105,7 +109,7 @@ function SystemButton() {
       title="System: every meter, graph and drive in one place"
       className={clsx("flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-[13px] border transition-colors", onPage ? "bg-raise text-moon border-faint/60" : "border-line text-dim hover:text-moon")}
     >
-      <Activity size={15} /> System
+      <Activity size={15} /> <span className="hidden min-[1600px]:inline">System</span>
     </button>
   );
 }
@@ -141,9 +145,10 @@ export function TitleBar() {
   return (
     <header
       data-tauri-drag-region
-      className="h-11 flex items-center gap-4 pl-4 border-b border-line bg-panel/60 shrink-0"
+      className="meter-header border-b border-line bg-panel/60 shrink-0"
     >
-      <div data-tauri-drag-region className="flex items-center gap-2.5 w-[216px] shrink-0">
+      <div data-tauri-drag-region className={clsx("meter-strip h-11 flex items-center", isReading && "is-reading")}>
+      <div data-tauri-drag-region className="bar-brand flex items-center gap-2.5 shrink-0">
         <img src="/hangar-mark.png" alt="" className="w-5 h-5 pointer-events-none" />
         <span data-tauri-drag-region className="font-semibold tracking-tight text-[15px]">Hangar</span>
         <button
@@ -157,19 +162,21 @@ export function TitleBar() {
 
       <button
         onClick={() => set({ paletteOpen: true })}
-        className="flex items-center gap-2 h-7 w-[min(400px,28vw)] min-w-0 px-3 rounded-lg bg-night/70 border border-line text-faint hover:text-dim hover:border-faint/60 transition-colors"
+        aria-label="Find a tool, project or action" title="Find a tool, project or action (Ctrl K)"
+        className="bar-search flex items-center gap-2 h-7 w-[min(400px,28vw)] min-w-0 px-3 rounded-lg bg-night/70 border border-line text-faint hover:text-dim hover:border-faint/60 transition-colors"
       >
-        <Search size={14} />
+        <Search size={14} className="shrink-0" />
         <span className="flex-1 text-left text-[13px] truncate whitespace-nowrap">Find a tool, project or action</span>
         <kbd data-advanced className="text-[11px] text-faint">Ctrl K</kbd>
       </button>
 
-      <ReadingNow />
+      <div className="bar-reading contents"><ReadingNow /></div>
 
       <div data-tauri-drag-region className="flex-1 h-full" />
       <ClaudeMeter />
+      <CodexMeter />
       {/* The header is full on a narrower window: the meters make room while something is read aloud. */}
-      <div className={clsx(isReading && "max-[1899px]:hidden")}>
+      <div className="bar-system">
         <SystemMeters />
       </div>
       <SystemButton />
@@ -185,10 +192,10 @@ export function TitleBar() {
           dockOpen ? "bg-gold text-night border-gold" : "border-line text-dim hover:text-moon",
         )}
       >
-        <Bot size={15} /> Assistant
+        <Bot size={15} /> <span className="hidden min-[1600px]:inline">Assistant</span>
       </button>
 
-      <div className="flex h-full shrink-0">
+      <div className="bar-window flex h-full shrink-0">
         <button aria-label="Minimize" onClick={() => win?.minimize()} className="w-11 grid place-items-center text-dim hover:bg-raise">
           <Minus size={15} />
         </button>
@@ -198,6 +205,7 @@ export function TitleBar() {
         <button aria-label="Close" onClick={() => win?.close()} className="w-11 grid place-items-center text-dim hover:bg-[#c42b3c] hover:text-white">
           <X size={16} />
         </button>
+      </div>
       </div>
     </header>
   );

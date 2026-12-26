@@ -6,6 +6,8 @@
 //! Done archives a finished chat's files into ~/.claude/chat-archive (never deletes).
 
 use crate::sessions;
+#[path = "codex_chat.rs"]
+mod codex_chat;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -82,17 +84,30 @@ pub fn permission_mode() -> String {
         .unwrap_or_else(|| "default".into())
 }
 
-/// The folder picked in Settings > Claude chats, when it is set and still exists.
+/// The folder picked in Settings > Claude chats, when it is set. Keep unavailable paths so a disconnected workspace never redirects work to home.
 pub fn chat_folder() -> Option<String> {
     chat_settings()["chat_folder"]
         .as_str()
         .map(|f| f.trim().to_string())
-        .filter(|f| !f.is_empty() && std::path::Path::new(f).is_dir())
+        .filter(|f| !f.is_empty())
 }
 
 /// Where new chats start: the Settings folder, otherwise the home folder (USERPROFILE).
 pub fn start_dir() -> String {
     chat_folder().unwrap_or_else(|| std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()))
+}
+
+fn workspace(cwd: &str) -> Result<String, String> {
+    let dir = if cwd.trim().is_empty() { start_dir() } else { cwd.to_owned() };
+    let path = std::path::Path::new(&dir);
+    if !path.is_absolute() || !path.is_dir() {
+        return Err("The workspace isn't available. Choose an existing folder before continuing.".into());
+    }
+    Ok(dir)
+}
+
+fn signature(engine: &str) -> String {
+    format!("When you write a changelog, build record, handoff, or shared work log, end your entry with Signed: {engine}. Keep existing signatures. Never sign another assistant's work. Follow local project rules and keep signatures out of source code and public content.")
 }
 
 /// Settings > Claude chats > Keep a task list (on unless turned off).
@@ -103,7 +118,7 @@ pub fn track_tasks() -> bool {
 /// The notes a chat Hangar starts in `dir` gets: keep the task list, and offer Duet hand-offs,
 /// each when it is on. Claude Code takes one --append-system-prompt, so they are joined.
 fn note_flags(dir: &str) -> Vec<String> {
-    let mut notes = Vec::new();
+    let mut notes = vec![signature("Claude")];
     if track_tasks() {
         notes.push(crate::tasks::chat_instruction(&crate::tasks::exe_path(), dir));
     }
@@ -214,7 +229,7 @@ pub fn chat_folder_get() -> String {
 #[tauri::command]
 pub fn chat_folder_set(folder: String) -> Result<String, String> {
     let f = folder.trim().trim_matches('"').to_string();
-    if !f.is_empty() && !std::path::Path::new(&f).is_dir() {
+    if !f.is_empty() && workspace(&f).is_err() {
         return Err(format!("That folder doesn't exist: {f}"));
     }
     chat_settings_put("chat_folder", json!(f))?;
@@ -308,7 +323,9 @@ pub async fn chats_list(all: bool) -> Result<Vec<ChatSession>, String> {
 }
 
 pub(crate) fn agents_json(all: bool) -> Result<Vec<Value>, String> {
-    let mut c = claude_cmd();
+    let mut c = crate::accounts::cli("claude")?;
+    #[cfg(windows)]
+    c.creation_flags(CREATE_NO_WINDOW);
     c.args(["agents", "--json"]);
     if all {
         c.arg("--all");
@@ -330,6 +347,46 @@ fn bg_id(stdout: &str) -> Option<String> {
 
 pub(crate) fn valid(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// Keys used only as labels in JSON maps. Never use this to validate file names.
+pub(crate) fn metadata_id(id: &str) -> bool {
+    valid(id) || codex_chat::valid_id(id)
+}
+
+#[tauri::command]
+pub async fn codex_chat_new(cwd: String, name: String, prompt: String, profile: u8) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || codex_chat::new(&cwd, &name, &prompt, profile))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn codex_chat_send(id: String, text: String) -> Result<Sent, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        codex_chat::send(&id, &text)?;
+        Ok(Sent { session_id: id.clone(), id, queued: false })
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn codex_chat_stop(id: String) -> Result<(), String> {
+    codex_chat::stop(&id)
+}
+
+#[tauri::command]
+pub async fn codex_chats_list() -> Result<Vec<ChatSession>, String> {
+    tauri::async_runtime::spawn_blocking(codex_chat::list).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn codex_session_read(id: String, limit: Option<usize>, tools: Option<bool>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || codex_chat::read(&id, limit.unwrap_or(400), tools.unwrap_or(false)))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn codex_session_stamp(id: String) -> Option<(u64, u64)> {
+    codex_chat::stamp(&id)
 }
 
 /// Stops a background session; its conversation is kept (attach or --resume brings it back).
@@ -439,11 +496,11 @@ fn archived_id(folder: &str) -> Option<&str> {
 /// only still remembers by name (archived from outside Hangar, such as a bulk tidy).
 #[tauri::command]
 pub fn chats_archived() -> Vec<String> {
-    let Ok(dir) = std::fs::read_dir(archive_root()) else { return Vec::new() };
-    let mut ids: Vec<String> = dir
+    let mut ids: Vec<String> = std::fs::read_dir(archive_root()).into_iter().flatten()
         .flatten()
         .filter_map(|e| archived_id(&e.file_name().to_string_lossy()).map(str::to_string))
         .collect();
+    ids.extend(codex_chat::archived());
     ids.sort();
     ids.dedup();
     ids
@@ -454,6 +511,9 @@ pub fn chats_archived() -> Vec<String> {
 /// Returns the archive folder, or "" when nothing was left on disk.
 #[tauri::command]
 pub async fn chats_done(id: String, session_id: String, cwd: String, name: String) -> Result<String, String> {
+    if id.starts_with("codex:") {
+        return codex_chat::archive(&id);
+    }
     tauri::async_runtime::spawn_blocking(move || done_blocking(&id, &session_id, &cwd, &name))
         .await
         .map_err(|e| e.to_string())?
@@ -490,8 +550,10 @@ pub(crate) fn done_blocking(id: &str, session_id: &str, cwd: &str, name: &str) -
 #[tauri::command]
 pub async fn chats_new(cwd: String, name: String, prompt: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = if std::path::Path::new(&cwd).is_dir() { cwd } else { start_dir() };
-        let mut c = claude_cmd();
+        let dir = workspace(&cwd)?;
+        let mut c = crate::accounts::cli("claude")?;
+        #[cfg(windows)]
+        c.creation_flags(CREATE_NO_WINDOW);
         c.current_dir(&dir).arg("--bg").args(mode_flags()).args(note_flags(&dir));
         if !name.trim().is_empty() {
             c.args(["-n", name.trim()]);
@@ -522,8 +584,10 @@ pub fn start_partner_chat(cwd: &str, name: &str, rules: &str, first: &str, send:
     }
     // No task-list note here: its first step would stop the new chat on a permission prompt
     // before it has even said hello, and the link is what this chat is for.
-    let prompt = rules.to_string();
-    let mut c = claude_cmd();
+    let prompt = format!("{rules}\n\n{}", signature("Claude"));
+    let mut c = crate::accounts::cli("claude")?;
+    #[cfg(windows)]
+    c.creation_flags(CREATE_NO_WINDOW);
     let allow = format!("Bash({send}:*)");
     c.current_dir(cwd).args(["--bg", "--permission-mode", "default", "--append-system-prompt", &prompt, "--allowedTools", &allow]);
     if !name.trim().is_empty() {
@@ -640,7 +704,7 @@ pub fn send_if(id: &str, session_id: &str, cwd: &str, name: &str, text: &str, st
     // It went on as a new session while this message waited, or the sender hasn't noticed yet.
     let now_at = went_on_as(session_id);
     let (id, session_id) = now_at.as_ref().map_or((id, session_id), |(i, s)| (i.as_str(), s.as_str()));
-    let dir = if std::path::Path::new(cwd).is_dir() { cwd.to_string() } else { start_dir() };
+    let dir = workspace(cwd)?;
     // A job Claude Code still knows reopens in place with `claude attach`, same session id.
     let job = job_state(id);
     if job.is_some() {
@@ -653,7 +717,9 @@ pub fn send_if(id: &str, session_id: &str, cwd: &str, name: &str, text: &str, st
     }
     // Claude Code has pruned the job or can't start it: continue the conversation as a new
     // background session, with the flags it was running under when there are any.
-    let mut c = claude_cmd();
+    let mut c = crate::accounts::cli("claude")?;
+    #[cfg(windows)]
+    c.creation_flags(CREATE_NO_WINDOW);
     let flags = resume_flags(job.as_ref());
     c.current_dir(&dir).args(["--bg", "--resume", session_id]).args(&flags);
     // Claude Code keeps a conversation's first system prompt on resume, so this only matters

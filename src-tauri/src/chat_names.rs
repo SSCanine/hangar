@@ -23,7 +23,7 @@ pub fn tidy(name: &str) -> String {
 
 fn load(dir: &Path) -> Result<Names, String> {
     let map: Names = crate::fsx::read_json(&dir.join(FILE))?.unwrap_or_default();
-    Ok(map.into_iter().filter(|(k, v)| crate::chats::valid(k) && !v.is_empty()).collect())
+    Ok(map.into_iter().filter(|(k, v)| crate::chats::metadata_id(k) && !v.is_empty()).collect())
 }
 
 /// The saved names to show; none when they can't be read right now.
@@ -38,7 +38,7 @@ pub fn name_of<'a>(map: &'a Names, id: &str, session_id: &str) -> Option<&'a str
 
 /// Renames one chat (an empty name gives it back the name Claude Code has for it) and returns all saved names.
 pub fn set(dir: &Path, id: &str, session_id: &str, name: &str) -> Result<Names, String> {
-    if !crate::chats::valid(id) || !(session_id.is_empty() || crate::chats::valid(session_id)) {
+    if !crate::chats::metadata_id(id) || !(session_id.is_empty() || crate::chats::metadata_id(session_id)) {
         return Err("Not a chat id".into());
     }
     let name = tidy(name);

@@ -6,6 +6,8 @@ mod chat_colors;
 mod chat_names;
 mod chat_projects;
 mod chat_thumbs;
+mod accounts;
+mod codex_meter;
 mod chats;
 mod closeout;
 mod crew_app;
@@ -216,6 +218,15 @@ pub fn run() {
             chat_names::chat_names_get,
             chat_names::chat_name_set,
             chats::chats_stop,
+            accounts::assistant_login,
+            accounts::codex_connected,
+            codex_meter::codex_usage,
+            chats::codex_chat_new,
+            chats::codex_chats_list,
+            chats::codex_session_read,
+            chats::codex_session_stamp,
+            chats::codex_chat_send,
+            chats::codex_chat_stop,
             chats::chats_new,
             chats::chats_send,
             attach::clipboard_grab,

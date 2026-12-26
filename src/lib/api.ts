@@ -126,7 +126,13 @@ export const api = {
     extra?: Record<string, unknown>,
   ): Promise<void> => (inTauri ? invoke("chat_start", { id, base, model, messages, extra: extra ?? null }) : Promise.resolve()),
   chatCancel: (id: string): Promise<void> => (inTauri ? invoke("chat_cancel", { id }) : Promise.resolve()),
-  chatsList: (all: boolean): Promise<ChatSession[]> => (inTauri ? invoke("chats_list", { all }) : Promise.resolve(mockChats())),
+  chatsList: (all: boolean): Promise<ChatSession[]> => (inTauri ? Promise.allSettled([
+    invoke<ChatSession[]>("chats_list", { all }),
+    invoke<ChatSession[]>("codex_chats_list"),
+  ]).then(([a,b]) => {
+    if (a.status === "rejected" && b.status === "rejected") throw a.reason;
+    return [...(a.status === "fulfilled" ? a.value : []), ...(b.status === "fulfilled" ? b.value : [])].sort((x,y) => y.updated - x.updated);
+  }) : Promise.resolve(mockChats())),
   /** Types `text` into a background session (live or finished) as your next message. */
   /** What's on the Windows clipboard for a chat message: copied files (their paths), an image (saved as PNG), else text. */
   clipboardGrab: (): Promise<{ files: string[]; text: string | null }> => (inTauri ? invoke("clipboard_grab") : Promise.resolve({ files: [], text: null })),
@@ -138,14 +144,14 @@ export const api = {
   onDrop: (cb: (e: { token: string; paths: string[] }) => void): Promise<UnlistenFn> =>
     inTauri ? listen<{ token: string; paths: string[] }>("hangar://drop", (e) => cb(e.payload)) : Promise.resolve(() => {}),
   chatsSend: (id: string, sessionId: string, cwd: string, name: string, text: string): Promise<SentResult> =>
-    inTauri ? invoke("chats_send", { id, sessionId, cwd, name, text }) : Promise.resolve({ id, session_id: sessionId, queued: false }),
+    inTauri ? id.startsWith("codex:") ? invoke("codex_chat_send", { id, text }) : invoke("chats_send", { id, sessionId, cwd, name, text }) : Promise.resolve({ id, session_id: sessionId, queued: false }),
   /** A Claude Code transcript as you / Claude messages, with tool calls as short lines. */
   sessionRead: (sessionId: string, cwd: string): Promise<ClaudeConversation> =>
-    inTauri ? invoke("session_read", { sessionId, cwd, limit: 400, tools: true }) : Promise.resolve(mockConversation(sessionId)),
+    inTauri ? sessionId.startsWith("codex:") ? invoke("codex_session_read", { id: sessionId, limit: 400, tools: true }) : invoke("session_read", { sessionId, cwd, limit: 400, tools: true }) : Promise.resolve(mockConversation(sessionId)),
   /** [size, modified ms] of a transcript, or null before it exists. Cheap enough to poll. */
   sessionStamp: (sessionId: string, cwd: string): Promise<[number, number] | null> =>
-    inTauri ? invoke("session_stamp", { sessionId, cwd }) : Promise.resolve([1, 1]),
-  chatsStop: (id: string): Promise<void> => invoke("chats_stop", { id }),
+    inTauri ? sessionId.startsWith("codex:") ? invoke("codex_session_stamp", { id: sessionId }) : invoke("session_stamp", { sessionId, cwd }) : Promise.resolve([1, 1]),
+  chatsStop: (id: string): Promise<void> => invoke(id.startsWith("codex:") ? "codex_chat_stop" : "chats_stop", { id }),
   /** The model a chat started in this folder will use (from Claude Code's settings). */
   chatsDefaultModel: (cwd: string): Promise<{ model: string; source: string }> =>
     inTauri ? invoke("chats_default_model", { cwd }) : Promise.resolve({ model: "fable", source: "C:\\Users\\me\\.claude\\settings.json" }),
@@ -166,7 +172,7 @@ export const api = {
   /** Picks a chat's project by hand ("" = none); null hands it back to the automatic pick. */
   chatProjectSet: (key: string, project: string | null): Promise<void> => invoke("chat_project_set", { key, project }),
   chatProjectsList: (): Promise<ProjectRef[]> => (inTauri ? invoke("chat_projects_list") : Promise.resolve(mockProjectList())),
-  chatsNew: (cwd: string, name: string, prompt: string): Promise<string> => invoke("chats_new", { cwd, name, prompt }),
+  chatsNew: (cwd: string, name: string, prompt: string, engine = "claude", profile = 1): Promise<string> => invoke(engine === "codex" ? "codex_chat_new" : "chats_new", { cwd, name, prompt, profile }),
   chatsOpenExternal: (id: string, title: string): Promise<void> => invoke("chats_open_external", { id, title }),
   /** Stops the chat if needed and moves its files to ~/.claude/chat-archive. Returns that folder ("" if nothing was on disk). */
   /** What closing a session would end: whether it runs, and every process it started. */

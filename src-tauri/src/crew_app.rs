@@ -248,8 +248,22 @@ pub async fn crew_shares(app: tauri::AppHandle) -> Result<Vec<crew::ShareView>, 
     Ok(get(&app).await?.shares())
 }
 
+fn shareable_chat(id: &str, session: &str) -> bool {
+    ![id, session].iter().any(|s| s.trim().to_ascii_lowercase().starts_with("codex:"))
+}
+
+#[test]
+fn codex_chats_stay_off_crew() {
+    assert!(!shareable_chat("codex:chat", "session"));
+    assert!(!shareable_chat("chat", "Codex:session"));
+    assert!(shareable_chat("chat", "session"));
+}
+
 #[tauri::command]
 pub async fn crew_share_chat(app: tauri::AppHandle, chat: ChatRef, title: String, peers: Vec<String>, history: bool) -> Result<String, String> {
+    if !shareable_chat(&chat.id, &chat.session_id) {
+        return Err("Codex chats are available on this desktop only.".into());
+    }
     get(&app).await?.share_chat(chat, &title, &peers, history).await.map_err(e)
 }
 
