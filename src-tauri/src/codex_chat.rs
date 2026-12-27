@@ -324,6 +324,13 @@ enum Event {
     Message(Submission),
 }
 
+fn check_queue(idle_only: bool, stopped: bool, failed: bool) -> Result<(), String> {
+    if idle_only && (stopped || failed) {
+        return Err("The previous turn stopped or failed. Edit the queued message to send it manually.".into());
+    }
+    Ok(())
+}
+
 const WAIT: Duration = Duration::from_secs(45);
 const STOPPED: &str = "Codex stopped before this message could be sent.";
 const PROTOCOL: &str = "Could not connect to Codex. Check the CLI version, sign-in and workspace.";
@@ -379,6 +386,7 @@ fn submit(
             if r.archived {
                 return Err("This chat has been archived.".into());
             }
+            check_queue(idle_only, r.stopped, r.failed)?;
             let cwd = workspace(&r.cwd)?;
             let mut cmd = crate::accounts::codex(profile)?;
             r.failed = false;
@@ -772,6 +780,14 @@ mod tests {
             "decline"
         );
     }
+    #[test]
+    fn stopped_turns_never_restart_from_the_queue() {
+        assert!(check_queue(true, true, false).is_err());
+        assert!(check_queue(true, false, true).is_err());
+        assert!(check_queue(false, true, false).is_ok());
+        assert!(check_queue(true, false, false).is_ok());
+    }
+
     #[test]
     fn steer_targets_only_the_active_turn() {
         let (method, p) = input_request("thread", Some("live"), "more");

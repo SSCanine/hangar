@@ -253,7 +253,13 @@ How it connects: each Hangar has its own key (in `%APPDATA%\app.hangar.desktop\c
 
 ## Privacy
 
-**Desktop assistants.** Signing in starts the selected provider CLI. Its own login flow manages credentials. Sending a chat can send your prompt, relevant files and tool results to that provider under its own settings. Only select workspaces you trust. Codex runs in workspace-write mode and keeps its own local sessions. Hangar also keeps chat text, folder, thread ID and short tool labels under its local app data folder. Archiving hides a chat and keeps its history. The Codex meter reads numeric limits from recent local session logs. Switching slots resets the meter until the selected profile has a reading. Claude terminal, phone and Crew controls remain Claude-specific.
+**Desktop assistants.** Signing in starts the selected provider CLI. Its own login flow manages credentials. Sending a chat can send your prompt, relevant files and tool results to that provider under its own settings. Only select workspaces you trust. Codex runs in workspace-write mode and keeps its own local sessions. Hangar also keeps chat text, folder, thread ID and short tool labels under its local app data folder. Archiving hides a chat and keeps its history. The Codex meter reads numeric limits from recent local session logs. Switching slots resets the meter until the selected profile has a reading. The Claude terminal and phone controls remain Claude-specific.
+
+**While Codex is working**, press Enter or click **Steer** to add context to its current turn. Running tools may finish first. **Queue** waits for a separate turn. Keep Hangar open. After a stop or failure, review the queued text before sending it manually.
+
+**Codex and Crew.** Choose **Share with Crew** on a chat. Earlier messages stay hidden unless you include them. Review chat content before sharing, since replies may contain private text. Guests can suggest messages and the owner approves each one. Use **Crew file** to reference an existing shared-folder file. Recipients need their own synced copy.
+
+Open the Codex meter and choose **Compare Codex usage with Crew**. This ranks paired devices by recorded input and output tokens over the last 24 hours across local Codex slots. Cached inputs count once. These totals are separate from rate limits. Sharing your totals starts off and must be enabled for each peer.
 
 What stays on your PC:
 - Hangar's data in `%APPDATA%\app.hangar.desktop`: settings, the inbox of Claude replies, logs, phone pairing (token hashes only) and files attached from the phone.

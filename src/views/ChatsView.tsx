@@ -502,7 +502,7 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
                 <div className="flex flex-col items-end gap-1.5 mt-1">
                   <span className="text-[12px] text-bad max-w-[85%] text-right">{p.error}</span>
                   <div className="flex gap-1.5 text-[12px]">
-                    <button onClick={() => retry(p.key)} className="h-7 px-2.5 rounded-md bg-gold text-night font-medium">Retry</button>
+                    {!p.idleOnly && <button onClick={() => retry(p.key)} className="h-7 px-2.5 rounded-md bg-gold text-night font-medium">Retry</button>}
                     <button onClick={() => edit(p.key)} className="h-7 px-2.5 rounded-md bg-raise text-moon hover:text-gold">Edit</button>
                     <button onClick={() => setOut(c.id, (xs) => xs.filter((x) => x.key !== p.key))} className="h-7 px-2.5 rounded-md text-dim hover:text-bad">Discard</button>
                   </div>
