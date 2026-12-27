@@ -143,8 +143,8 @@ export const api = {
     inTauri ? invoke<ArrayBuffer>("image_read", { path }) : fetch("/hangar-mark.png").then((r) => r.arrayBuffer()),
   onDrop: (cb: (e: { token: string; paths: string[] }) => void): Promise<UnlistenFn> =>
     inTauri ? listen<{ token: string; paths: string[] }>("hangar://drop", (e) => cb(e.payload)) : Promise.resolve(() => {}),
-  chatsSend: (id: string, sessionId: string, cwd: string, name: string, text: string): Promise<SentResult> =>
-    inTauri ? id.startsWith("codex:") ? invoke("codex_chat_send", { id, text }) : invoke("chats_send", { id, sessionId, cwd, name, text }) : Promise.resolve({ id, session_id: sessionId, queued: false }),
+  chatsSend: (id: string, sessionId: string, cwd: string, name: string, text: string, idleOnly = false): Promise<SentResult> =>
+    inTauri ? id.startsWith("codex:") ? invoke("codex_chat_send", { id, text, idleOnly }) : invoke("chats_send", { id, sessionId, cwd, name, text }) : Promise.resolve({ id, session_id: sessionId, queued: false }),
   /** A Claude Code transcript as you / Claude messages, with tool calls as short lines. */
   sessionRead: (sessionId: string, cwd: string): Promise<ClaudeConversation> =>
     inTauri ? sessionId.startsWith("codex:") ? invoke("codex_session_read", { id: sessionId, limit: 400, tools: true }) : invoke("session_read", { sessionId, cwd, limit: 400, tools: true }) : Promise.resolve(mockConversation(sessionId)),

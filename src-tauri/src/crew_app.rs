@@ -44,8 +44,27 @@ struct HangarHost {
     app: tauri::AppHandle,
 }
 
+fn send_error(e: String) -> anyhow::Error {
+    if crate::chats::unconfirmed(&e) { anyhow::Error::new(crew::Unconfirmed(e)) } else { anyhow::anyhow!(e) }
+}
+
+fn codex_ref(chat: &ChatRef) -> bool {
+    [&chat.id, &chat.session_id].iter().any(|s| s.trim().to_ascii_lowercase().starts_with("codex:"))
+}
+
+fn codex_messages(_app: &tauri::AppHandle, chat: &ChatRef) -> Result<Vec<ChatLine>, String> {
+    crate::chats::crew_codex_lines(&chat.id, &chat.session_id)
+}
+
+fn device_counts() -> Value {
+    crew::codex_counts((1..=2).filter_map(|p| crate::accounts::codex_home(p).ok()).collect())
+}
+
 impl crew::Host for HangarHost {
     fn chat_read(&self, chat: &ChatRef) -> anyhow::Result<Vec<ChatLine>> {
+        if codex_ref(chat) {
+            return codex_messages(&self.app, chat).map_err(anyhow::Error::msg);
+        }
         let Some(path) = crate::sessions::find_transcript(&chat.session_id, &chat.cwd) else { return Ok(vec![]) };
         let text = String::from_utf8_lossy(&std::fs::read(path)?).to_string();
         let (msgs, _, _) = crate::sessions::parse_transcript_with(&text, false);
@@ -57,18 +76,16 @@ impl crew::Host for HangarHost {
     }
 
     fn chat_send_if(&self, chat: &ChatRef, text: &str, still: &dyn Fn() -> bool) -> anyhow::Result<ChatRef> {
-        let sent = crate::chats::send_if(&chat.id, &chat.session_id, &chat.cwd, &chat.name, text, still).map_err(|e| {
-            if crate::chats::unconfirmed(&e) {
-                anyhow::Error::new(crew::Unconfirmed(e))
-            } else {
-                anyhow::anyhow!(e)
-            }
-        })?;
+        if codex_ref(chat) {
+            crate::chats::crew_codex_send(&chat.id, &chat.session_id, text, still).map_err(send_error)?;
+            return Ok(chat.clone());
+        }
+        let sent = crate::chats::send_if(&chat.id, &chat.session_id, &chat.cwd, &chat.name, text, still).map_err(send_error)?;
         Ok(ChatRef { id: sent.id, session_id: sent.session_id, cwd: chat.cwd.clone(), name: chat.name.clone() })
     }
 
     fn chat_prompts_off(&self, chat: &ChatRef) -> bool {
-        crate::chats::prompts_off(&chat.id)
+        codex_ref(chat) || crate::chats::prompts_off(&chat.id)
     }
 
     fn changed(&self, what: Change) {
@@ -78,6 +95,8 @@ impl crew::Host for HangarHost {
             tauri::async_runtime::spawn(async move { assist_windows(&app).await });
         }
     }
+
+    fn codex_usage(&self) -> Option<Value> { Some(device_counts()) }
 
     fn usage(&self) -> Option<Value> {
         crate::usage::share_summary(&self.app.path().app_data_dir().ok()?)
@@ -248,21 +267,11 @@ pub async fn crew_shares(app: tauri::AppHandle) -> Result<Vec<crew::ShareView>, 
     Ok(get(&app).await?.shares())
 }
 
-fn shareable_chat(id: &str, session: &str) -> bool {
-    ![id, session].iter().any(|s| s.trim().to_ascii_lowercase().starts_with("codex:"))
-}
-
-#[test]
-fn codex_chats_stay_off_crew() {
-    assert!(!shareable_chat("codex:chat", "session"));
-    assert!(!shareable_chat("chat", "Codex:session"));
-    assert!(shareable_chat("chat", "session"));
-}
-
 #[tauri::command]
 pub async fn crew_share_chat(app: tauri::AppHandle, chat: ChatRef, title: String, peers: Vec<String>, history: bool) -> Result<String, String> {
-    if !shareable_chat(&chat.id, &chat.session_id) {
-        return Err("Codex chats are available on this desktop only.".into());
+    if codex_ref(&chat) {
+        let (handle, reference) = (app.clone(), chat.clone());
+        tauri::async_runtime::spawn_blocking(move || codex_messages(&handle, &reference).map(|_| ())).await.map_err(|e| e.to_string())??;
     }
     get(&app).await?.share_chat(chat, &title, &peers, history).await.map_err(e)
 }
@@ -355,6 +364,21 @@ pub async fn crew_talk_picture(app: tauri::AppHandle, share: String, peer: Optio
 }
 
 /// Lets a friend see my Claude usage numbers, or stops it.
+#[tauri::command]
+pub async fn crew_codex_numbers(app: tauri::AppHandle) -> Result<Value, String> {
+    let mine = tauri::async_runtime::spawn_blocking(device_counts).await.map_err(|e| e.to_string())?;
+    let peers = match crew_or_off(&app).await {
+        Some(c) => c.friends_numbers(true).await,
+        None => Vec::new(),
+    };
+    Ok(serde_json::json!({"mine":mine,"peers":peers}))
+}
+
+#[tauri::command]
+pub async fn crew_share_codex(app: tauri::AppHandle, peer: String, on: bool) -> Result<(), String> {
+    get(&app).await?.set_share_codex_usage(&peer, on).map_err(e)
+}
+
 #[tauri::command]
 pub async fn crew_share_usage(app: tauri::AppHandle, peer: String, on: bool) -> Result<(), String> {
     get(&app).await?.set_share_usage(&peer, on).map_err(e)

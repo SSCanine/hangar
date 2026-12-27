@@ -5,13 +5,16 @@ use super::{now_ms, signature, workspace, ymd, ChatSession};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, Stdio},
-    sync::{LazyLock, Mutex},
-    time::UNIX_EPOCH,
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        LazyLock, Mutex,
+    },
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 #[derive(Serialize, Deserialize)]
@@ -19,7 +22,7 @@ struct Record {
     id: String,
     cwd: String,
     name: String,
-    // Set only from a validated thread.started event, never from the UI.
+    // Set only from a validated app-server thread response, never from the UI.
     thread: Option<String>,
     updated: i64,
     archived: bool,
@@ -29,6 +32,7 @@ struct Record {
 
 struct Turn {
     child: Child,
+    events: Sender<Event>,
     cancelled: bool,
 }
 static LIVE: LazyLock<Mutex<HashMap<String, Turn>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -267,13 +271,25 @@ pub(super) fn new(cwd: &str, name: &str, prompt: &str, profile: u8) -> Result<St
     if prompt.trim().is_empty() {
         r.save()?;
     } else {
-        launch(&id, Some(r), prompt)?;
+        submit(&id, Some(r), prompt, false, &|| true)?;
     }
     Ok(id)
 }
 
 pub(super) fn send(id: &str, text: &str) -> Result<(), String> {
-    launch(id, None, text)
+    send_if(id, text, &|| true)
+}
+
+/// The caller may revoke permission while the app server is starting. The
+/// worker asks for a final check just before submitting the user's text.
+pub(super) fn send_if(id: &str, text: &str, still: &dyn Fn() -> bool) -> Result<(), String> {
+    submit(id, None, text, false, still)
+}
+
+pub(super) const BUSY: &str = "Codex is still working. Kept for the next turn.";
+
+pub(super) fn send_when_idle(id: &str, text: &str) -> Result<(), String> {
+    submit(id, None, text, true, &|| true)
 }
 
 pub(super) fn stop(id: &str) -> Result<(), String> {
@@ -291,179 +307,429 @@ pub(super) fn stop(id: &str) -> Result<(), String> {
     }
 }
 
-// Keep the prompt off the command line. Never accept arbitrary flags from
-// callers. Apply the same sandbox on the first turn and every resume.
-fn arguments(thread: Option<&str>) -> Vec<&str> {
-    let mut args = vec![
-        "exec",
-        "--json",
-        "--sandbox",
-        "workspace-write",
-        "--skip-git-repo-check",
-    ];
-    if let Some(thread) = thread {
-        args.extend(["resume", thread]);
-    }
-    args.push("-");
-    args
+enum Reply {
+    Check(Sender<bool>),
+    Sent,
+    Failed(String),
+    Ended,
+}
+struct Submission {
+    text: String,
+    reply: Sender<Reply>,
 }
 
-fn launch(id: &str, initial: Option<Record>, text: &str) -> Result<(), String> {
+enum Event {
+    Frame(Value),
+    Closed,
+    Message(Submission),
+}
+
+fn check_queue(idle_only: bool, stopped: bool, failed: bool) -> Result<(), String> {
+    if idle_only && (stopped || failed) {
+        return Err("The previous turn stopped or failed. Edit the queued message to send it manually.".into());
+    }
+    Ok(())
+}
+
+const WAIT: Duration = Duration::from_secs(45);
+const STOPPED: &str = "Codex stopped before this message could be sent.";
+const PROTOCOL: &str = "Could not connect to Codex. Check the CLI version, sign-in and workspace.";
+
+fn submit(
+    id: &str,
+    mut initial: Option<Record>,
+    text: &str,
+    idle_only: bool,
+    still: &dyn Fn() -> bool,
+) -> Result<(), String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("Nothing to send.".into());
     }
     let profile = account(id).ok_or("Invalid Codex account.")?;
-    if !crate::accounts::connected(profile)? {
-        return Err(format!(
-            "Sign in to Codex {profile} in Settings before sending a message."
-        ));
-    }
-    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    if live.contains_key(id) {
-        return Err("Codex is working. Wait for it to finish before sending again.".into());
-    }
-    let mut r = match initial {
-        Some(new) => new,
-        None => Record::load(id)?,
-    };
-    if r.archived {
-        return Err("This chat has been archived.".into());
-    }
-    let cwd = workspace(&r.cwd)?;
-    let mut cmd = crate::accounts::codex(profile)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(super::CREATE_NO_WINDOW);
-    }
-    cmd.current_dir(&cwd)
-        .args(arguments(r.thread.as_deref()))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let input = if r.thread.is_none() {
-        let mut note = signature("Codex");
-        if super::track_tasks() {
-            note.push('\n');
-            note.push_str(&crate::tasks::chat_instruction(
-                &crate::tasks::exe_path(),
-                &cwd,
-            ));
+    // Retry only when the old worker positively confirms non-delivery.
+    for _ in 0..2 {
+        if !still() {
+            return Err("Permission to send has changed.".into());
         }
-        format!("<hangar-context>\n{note}\n</hangar-context>\n\n{text}")
-    } else {
-        text.to_owned()
-    };
-    let mut child = cmd
-        .spawn()
-        .map_err(|_| "Could not start Codex. Check the CLI installation.")?;
-    let mut stdin = child.stdin.take().expect("piped stdin");
-    let stdout = child.stdout.take().expect("piped stdout");
-    r.failed = false;
-    r.stopped = false;
-    r.updated = now_ms();
-    if let Err(e) = r.save().and_then(|_| r.append("user", text)) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(e);
-    }
-    live.insert(
-        id.into(),
-        Turn {
-            child,
-            cancelled: false,
-        },
-    );
-    drop(live);
-    std::thread::spawn(move || {
-        // Drain stdout while the input pipe is written. Large pastes must not
-        // deadlock against a full pipe of startup notifications.
-        let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
-        let result = consume(&mut r, BufReader::new(stdout));
-        if result.is_err() {
-            let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(turn) = live.get_mut(&r.id) {
-                let _ = turn.child.kill();
+        let (reply, replies) = mpsc::channel();
+        let message = Submission {
+            text: text.to_owned(),
+            reply,
+        };
+        let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(turn) = live.get(id) {
+            if idle_only {
+                return Err(BUSY.into());
             }
-        }
-        let wrote = matches!(writer.join(), Ok(Ok(())));
-        loop {
-            let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(turn) = live.get_mut(&r.id) else {
-                return;
-            };
-            let success = match turn.child.try_wait() {
-                Ok(None) => {
-                    drop(live);
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    continue;
-                }
-                Ok(Some(status)) => status.success(),
-                Err(_) => false,
-            };
-            r.stopped = turn.cancelled;
-            r.failed = !turn.cancelled && !(success && wrote && result == Ok(true));
-            if r.failed {
-                let _ = r.append("assistant","Codex did not complete this turn. Check your sign-in, workspace permissions and CLI installation before retrying.");
-            } else if r.stopped {
-                let _ = r.append("assistant", "Codex stopped.");
+            if turn.cancelled {
+                return Err(STOPPED.into());
             }
+            turn.events
+                .send(Event::Message(message))
+                .map_err(|_| STOPPED)?;
+        } else {
+            drop(live);
+            if !crate::accounts::connected(profile)? {
+                return Err(format!(
+                    "Sign in to Codex {profile} in Settings before sending a message."
+                ));
+            }
+            live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+            if live.contains_key(id) {
+                continue;
+            }
+            let mut r = match initial.take() {
+                Some(r) => r,
+                None => Record::load(id)?,
+            };
+            if r.archived {
+                return Err("This chat has been archived.".into());
+            }
+            check_queue(idle_only, r.stopped, r.failed)?;
+            let cwd = workspace(&r.cwd)?;
+            let mut cmd = crate::accounts::codex(profile)?;
+            r.failed = false;
+            r.stopped = false;
             r.updated = now_ms();
-            let _ = r.save();
-            live.remove(&r.id);
-            break;
+            r.save()?;
+            let mut child = cmd
+                .current_dir(cwd)
+                .arg("app-server")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|_| PROTOCOL)?;
+            let mut stdin = child.stdin.take().expect("piped stdin");
+            let stdout = child.stdout.take().expect("piped stdout");
+            let (events, rx) = mpsc::channel();
+            let (write, lines) = mpsc::channel::<String>();
+            live.insert(
+                id.into(),
+                Turn {
+                    child,
+                    cancelled: false,
+                    events: events.clone(),
+                },
+            );
+            // Independent pipes keep a large paste from blocking stdout or Stop.
+            let closed = events.clone();
+            std::thread::spawn(move || {
+                for line in lines {
+                    if writeln!(stdin, "{line}").is_err() {
+                        let _ = closed.send(Event::Closed);
+                        break;
+                    }
+                }
+            });
+            std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if let Ok(v) = serde_json::from_str(&line) {
+                        if events.send(Event::Frame(v)).is_err() {
+                            break;
+                        }
+                    }
+                }
+                let _ = events.send(Event::Closed);
+            });
+            std::thread::spawn(move || run(r, rx, write, message));
         }
-    });
-    Ok(())
+        drop(live);
+        let mut permitted = false;
+        loop {
+            match replies.recv_timeout(WAIT + Duration::from_secs(5)) {
+                Ok(Reply::Check(tx)) => {
+                    let allowed = still();
+                    permitted = tx.send(allowed).is_ok() && allowed;
+                }
+                Ok(Reply::Sent) => return Ok(()),
+                Ok(Reply::Failed(e)) => return Err(e),
+                Ok(Reply::Ended) => break,
+                _ if permitted => return Err(super::CODEX_UNCONFIRMED.into()),
+                _ => return Err(STOPPED.into()),
+            }
+        }
+    }
+    Err("The active Codex turn changed. Try sending again.".into())
 }
 
-// This allowlist intentionally excludes raw errors, reasoning, shell commands,
-// MCP arguments and tool output, which may include sensitive local data.
-fn visible(event: &Value) -> Option<(&'static str, &str)> {
-    if event["type"] != "item.completed" {
-        return None;
+fn thread_request(cwd: &str, thread: Option<&str>) -> (&'static str, Value) {
+    let mut settings = json!({"cwd":cwd,"sandbox":"workspace-write","approvalPolicy":"never"});
+    if let Some(id) = thread {
+        settings["threadId"] = json!(id);
+        ("thread/resume", settings)
+    } else {
+        ("thread/start", settings)
     }
-    let item = &event["item"];
+}
+
+fn input_request(thread: &str, turn: Option<&str>, text: &str) -> (&'static str, Value) {
+    let mut params =
+        json!({"threadId":thread,"input":[{"type":"text","text":text,"text_elements":[]}]});
+    if let Some(id) = turn {
+        params["expectedTurnId"] = json!(id);
+        ("turn/steer", params)
+    } else {
+        ("turn/start", params)
+    }
+}
+
+fn visible(item: &Value) -> Option<(&'static str, &str)> {
     match item["type"].as_str()? {
-        "agent_message" => Some(("assistant", item["text"].as_str()?)),
-        "command_execution" => Some(("tool", "Ran a command")),
-        "file_change" => Some(("tool", "Edited files")),
-        "mcp_tool_call" => Some(("tool", "Used a connected tool")),
-        "web_search" => Some(("tool", "Searched the web")),
+        "agentMessage" => Some(("assistant", item["text"].as_str()?)),
+        "commandExecution" => Some(("tool", "Ran a command")),
+        "fileChange" => Some(("tool", "Edited files")),
+        "mcpToolCall" => Some(("tool", "Used a connected tool")),
+        "webSearch" => Some(("tool", "Searched the web")),
         _ => None,
     }
 }
 
-fn consume(r: &mut Record, source: impl BufRead) -> Result<bool, String> {
-    let mut completed = false;
-    for line in source.lines() {
-        let line = line.map_err(|_| "Codex output interrupted.")?;
-        let Ok(event) = serde_json::from_str::<Value>(&line) else {
-            continue;
+fn refuse(id: &Value, method: &str) -> Value {
+    match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            json!({"id":id,"result":{"decision":"decline"}})
+        }
+        "applyPatchApproval" | "execCommandApproval" => {
+            json!({"id":id,"result":{"decision":"denied"}})
+        }
+        _ => json!({"id":id,"error":{"code":-32601,"message":"Unsupported request"}}),
+    }
+}
+// One worker owns each chat's protocol state and transcript until turn/completed.
+// No global lock is held while waiting on Codex, the user or Crew authorization.
+struct Session {
+    rx: Receiver<Event>,
+    write: Sender<String>,
+    pending: VecDeque<Submission>,
+    seq: u64,
+    turn: Option<String>,
+    finished: Option<bool>,
+}
+
+impl Session {
+    fn write(&self, v: Value) -> Result<(), String> {
+        self.write.send(v.to_string()).map_err(|_| PROTOCOL.into())
+    }
+
+    fn frame(&mut self, r: &mut Record, v: &Value) -> Result<(), String> {
+        let Some(method) = v["method"].as_str() else {
+            return Ok(());
         };
-        match event["type"].as_str() {
-            Some("thread.started") => {
-                let thread = event["thread_id"]
-                    .as_str()
-                    .filter(|s| uuid(s))
-                    .ok_or("Invalid Codex thread.")?;
-                if r.thread.as_deref().is_some_and(|prior| prior != thread) {
-                    return Err("Codex resumed a different thread.".into());
-                }
-                r.thread = Some(thread.into());
-                r.save()?;
+        if let Some(id) = v.get("id") {
+            return self.write(refuse(id, method));
+        }
+        let p = &v["params"];
+        if r.thread.is_none() || p["threadId"].as_str() != r.thread.as_deref() {
+            return Ok(());
+        }
+        match method {
+            "turn/started" if self.turn.is_none() && self.finished.is_none() => {
+                self.turn = p["turn"]["id"].as_str().map(str::to_owned);
             }
-            Some("turn.completed") => completed = true,
-            Some("turn.failed") => completed = false,
-            _ => {
-                if let Some((role, text)) = visible(&event) {
+            "turn/completed"
+                if self.turn.is_some() && p["turn"]["id"].as_str() == self.turn.as_deref() =>
+            {
+                self.finished = Some(p["turn"]["status"] == "completed");
+            }
+            "item/completed"
+                if self.turn.is_some() && p["turnId"].as_str() == self.turn.as_deref() =>
+            {
+                if let Some((role, text)) = visible(&p["item"]) {
                     r.append(role, text)?;
                 }
             }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn rpc(&mut self, r: &mut Record, method: &str, params: Value) -> Result<Value, String> {
+        self.seq += 1;
+        self.write(json!({"id":self.seq,"method":method,"params":params}))?;
+        let deadline = Instant::now() + WAIT;
+        loop {
+            match self
+                .rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(Event::Message(m)) => self.pending.push_back(m),
+                Ok(Event::Frame(v)) => {
+                    if v.get("method").is_none() && v["id"] == self.seq {
+                        // Never copy raw protocol errors to the transcript.
+                        if v.get("error").is_some() {
+                            return Ok(Value::Null);
+                        }
+                        return v.get("result").cloned().ok_or_else(|| PROTOCOL.into());
+                    }
+                    self.frame(r, &v)?;
+                }
+                _ => return Err(PROTOCOL.into()),
+            }
         }
     }
-    Ok(completed && r.thread.is_some())
+
+    fn connect(&mut self, r: &mut Record) -> Result<(), String> {
+        let init = json!({"clientInfo":{"name":"hangar","title":"Hangar","version":env!("CARGO_PKG_VERSION")},"capabilities":null});
+        if self.rpc(r, "initialize", init)?.is_null() {
+            return Err(PROTOCOL.into());
+        }
+        self.write(json!({"method":"initialized"}))?;
+        let (method, params) = thread_request(&r.cwd, r.thread.as_deref());
+        let result = self.rpc(r, method, params)?;
+        let thread = result["thread"]["id"]
+            .as_str()
+            .filter(|v| uuid(v))
+            .ok_or(PROTOCOL)?;
+        if r.thread.as_deref().is_some_and(|old| old != thread) {
+            return Err("Codex resumed a different thread.".into());
+        }
+        r.thread = Some(thread.into());
+        r.save()
+    }
+
+    fn deliver(
+        &mut self,
+        r: &mut Record,
+        m: &Submission,
+        context: Option<&str>,
+    ) -> Result<(), String> {
+        let input = match context {
+            Some(note) => format!("<hangar-context>\n{note}\n</hangar-context>\n\n{}", m.text),
+            None => m.text.clone(),
+        };
+        let (method, params) = input_request(
+            r.thread.as_deref().ok_or(PROTOCOL)?,
+            self.turn.as_deref(),
+            &input,
+        );
+        let (yes, check) = mpsc::channel();
+        if m.reply.send(Reply::Check(yes)).is_err() || !matches!(check.recv_timeout(WAIT), Ok(true))
+        {
+            let _ = m
+                .reply
+                .send(Reply::Failed("Permission to send has changed.".into()));
+            return Ok(());
+        }
+        let result = self
+            .rpc(r, method, params)
+            .map_err(|_| super::CODEX_UNCONFIRMED)?;
+        if result.is_null() {
+            // The turn ended during the RPC and the server explicitly rejected
+            // this steer. Retry as a new turn after releasing the old worker.
+            if method == "turn/steer" && self.finished == Some(true) {
+                self.pending.push_front(Submission {
+                    text: m.text.clone(),
+                    reply: m.reply.clone(),
+                });
+                return Ok(());
+            }
+            let _ = m.reply.send(Reply::Failed(
+                "Codex declined this message. Check the chat before retrying.".into(),
+            ));
+            return Ok(());
+        }
+        if method == "turn/start" {
+            let id = result["turn"]["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or(super::CODEX_UNCONFIRMED)?;
+            if self.turn.as_deref().is_some_and(|v| v != id) {
+                return Err(super::CODEX_UNCONFIRMED.into());
+            }
+            self.turn = Some(id.to_owned());
+        } else if result["turnId"].as_str() != self.turn.as_deref() {
+            return Err(super::CODEX_UNCONFIRMED.into());
+        }
+        r.append("user", &m.text)
+            .and_then(|_| r.save())
+            .map_err(|_| super::CODEX_UNCONFIRMED)?;
+        let _ = m.reply.send(Reply::Sent);
+        Ok(())
+    }
+
+    fn drive(&mut self, r: &mut Record, first: &Submission) -> Result<bool, String> {
+        let context = r.thread.is_none().then(|| {
+            let mut note = signature("Codex");
+            if super::track_tasks() {
+                note.push('\n');
+                note.push_str(&crate::tasks::chat_instruction(
+                    &crate::tasks::exe_path(),
+                    &r.cwd,
+                ));
+            }
+            note
+        });
+        self.connect(r)?;
+        self.deliver(r, first, context.as_deref())?;
+        if self.turn.is_none() {
+            return Ok(false);
+        }
+        while self.finished.is_none() {
+            if let Some(m) = self.pending.pop_front() {
+                if let Err(e) = self.deliver(r, &m, None) {
+                    let _ = m.reply.send(Reply::Failed(e.clone()));
+                    return Err(e);
+                }
+                continue;
+            }
+            match self.rx.recv() {
+                Ok(Event::Message(m)) => self.pending.push_back(m),
+                Ok(Event::Frame(v)) => self.frame(r, &v)?,
+                _ => return Err(PROTOCOL.into()),
+            }
+        }
+        Ok(self.finished == Some(true))
+    }
+}
+
+fn run(mut r: Record, rx: Receiver<Event>, write: Sender<String>, first: Submission) {
+    let mut session = Session {
+        rx,
+        write,
+        pending: VecDeque::new(),
+        seq: 0,
+        turn: None,
+        finished: None,
+    };
+    let result = session.drive(&mut r, &first);
+    if let Err(ref e) = result {
+        let _ = first.reply.send(Reply::Failed(e.clone()));
+    }
+    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut turn) = live.remove(&r.id) else {
+        return;
+    };
+    r.stopped = turn.cancelled;
+    r.failed = !turn.cancelled && result != Ok(true);
+    if r.stopped {
+        let _ = r.append("assistant", "Codex stopped.");
+    } else if r.failed && session.turn.is_some() {
+        let _=r.append("assistant","Codex did not complete this turn. Check your sign-in, workspace permissions and CLI installation before retrying.");
+    }
+    r.updated = now_ms();
+    let _ = r.save();
+    drop(live);
+    // Drain messages not taken by Codex, including ones received
+    // between turn/completed and removal from LIVE. Never replay a timed-out RPC.
+    for event in session.rx.try_iter() {
+        if let Event::Message(m) = event {
+            session.pending.push_back(m)
+        }
+    }
+    for m in session.pending {
+        let _ = m.reply.send(if r.stopped || r.failed {
+            Reply::Failed(STOPPED.into())
+        } else {
+            Reply::Ended
+        });
+    }
+    drop(session.write);
+    if session.finished.is_none() || result.is_err() {
+        let _ = turn.child.kill();
+    }
+    let _ = turn.child.wait();
 }
 
 #[cfg(test)]
@@ -492,28 +758,143 @@ mod tests {
     #[test]
     fn same_sandbox_for_resume_and_start() {
         for t in [None, Some("00000000-0000-0000-0000-000000000000")] {
-            let args = arguments(t);
-            assert!(args
-                .windows(2)
-                .any(|w| w == ["--sandbox", "workspace-write"]));
-            assert_eq!(args.contains(&"resume"), t.is_some());
-            assert_eq!(args.last(), Some(&"-"));
+            let (method, settings) = thread_request("test", t);
+            assert_eq!(settings["sandbox"], "workspace-write");
+            assert_eq!(settings["approvalPolicy"], "never");
+            assert_eq!(method == "thread/resume", t.is_some());
+            assert_eq!(settings["threadId"].as_str(), t);
         }
     }
     #[test]
     fn private_event_fields_do_not_enter_the_conversation() {
-        let command = json!({"type":"item.completed","item":{"type":"command_execution","command":"hidden","aggregated_output":"hidden"}});
+        let command =
+            json!({"type":"commandExecution","command":"hidden","aggregatedOutput":"hidden"});
         assert_eq!(visible(&command), Some(("tool", "Ran a command")));
+        assert_eq!(visible(&json!({"type":"reasoning","text":"hidden"})), None);
         assert_eq!(
-            visible(&json!({"type":"item.completed","item":{"type":"reasoning","text":"hidden"}})),
-            None
-        );
-        assert_eq!(
-            visible(
-                &json!({"type":"item.completed","item":{"type":"agent_message","text":"hello"}})
-            ),
+            visible(&json!({"type":"agentMessage","text":"hello"})),
             Some(("assistant", "hello"))
         );
+        assert_eq!(
+            refuse(&json!(5), "item/fileChange/requestApproval")["result"]["decision"],
+            "decline"
+        );
+    }
+    #[test]
+    fn stopped_turns_never_restart_from_the_queue() {
+        assert!(check_queue(true, true, false).is_err());
+        assert!(check_queue(true, false, true).is_err());
+        assert!(check_queue(false, true, false).is_ok());
+        assert!(check_queue(true, false, false).is_ok());
+    }
+
+    #[test]
+    fn steer_targets_only_the_active_turn() {
+        let (method, p) = input_request("thread", Some("live"), "more");
+        assert_eq!(method, "turn/steer");
+        assert_eq!(p["threadId"], "thread");
+        assert_eq!(p["expectedTurnId"], "live");
+        assert_eq!(p["input"][0]["text"], "more");
+        assert_eq!(input_request("thread", None, "new").0, "turn/start");
+    }
+    #[test]
+    fn mock_steer_handles_completion_race_and_revoked_permission() {
+        let (tx, rx) = mpsc::channel();
+        let (write, requests) = mpsc::channel();
+        let mut session = Session {
+            rx,
+            write,
+            pending: VecDeque::new(),
+            seq: 0,
+            turn: Some("active".into()),
+            finished: None,
+        };
+        let mut record = Record {
+            id: "mock".into(),
+            name: "".into(),
+            cwd: "".into(),
+            thread: Some("chat".into()),
+            updated: 0,
+            archived: false,
+            failed: false,
+            stopped: false,
+        };
+        let (reply, replies) = mpsc::channel();
+        let message = Submission {
+            text: "adjust".into(),
+            reply,
+        };
+        let client = std::thread::spawn(move || {
+            for allowed in [false, true] {
+                let Reply::Check(permit) = replies.recv().unwrap() else {
+                    panic!("missing permission check")
+                };
+                permit.send(allowed).unwrap();
+                if !allowed {
+                    assert!(matches!(replies.recv(), Ok(Reply::Failed(_))));
+                }
+            }
+        });
+        // A stale notification must not complete the current turn.
+        session.frame(&mut record,&json!({"method":"turn/completed","params":{"threadId":"chat","turn":{"id":"old","status":"completed"}}})).unwrap();
+        assert!(session.finished.is_none());
+        session.deliver(&mut record, &message, None).unwrap();
+        assert!(requests.try_recv().is_err());
+        tx.send(Event::Frame(json!({"method":"turn/completed","params":{"threadId":"chat","turn":{"id":"active","status":"completed"}}}))).unwrap();
+        tx.send(Event::Frame(
+            json!({"id":1,"error":{"message":"private details"}}),
+        ))
+        .unwrap();
+        session.deliver(&mut record, &message, None).unwrap();
+        client.join().unwrap();
+        let sent: Value = serde_json::from_str(&requests.try_recv().unwrap()).unwrap();
+        assert_eq!(sent["method"], "turn/steer");
+        assert_eq!(sent["params"]["expectedTurnId"], "active");
+        assert_eq!(session.pending.pop_front().unwrap().text, "adjust");
+        assert!(session.pending.is_empty());
+    }
+
+    #[test]
+    fn mock_lost_connection_never_replays_a_steer() {
+        let (tx, rx) = mpsc::channel();
+        let (write, requests) = mpsc::channel();
+        let mut session = Session {
+            rx,
+            write,
+            pending: VecDeque::new(),
+            seq: 0,
+            turn: Some("active".into()),
+            finished: None,
+        };
+        let mut record = Record {
+            id: "mock".into(),
+            name: "".into(),
+            cwd: "".into(),
+            thread: Some("chat".into()),
+            updated: 0,
+            archived: false,
+            failed: false,
+            stopped: false,
+        };
+        let (reply, replies) = mpsc::channel();
+        let message = Submission {
+            text: "adjust".into(),
+            reply,
+        };
+        let client = std::thread::spawn(move || {
+            let Reply::Check(permit) = replies.recv().unwrap() else {
+                panic!()
+            };
+            permit.send(true).unwrap();
+        });
+        tx.send(Event::Closed).unwrap();
+        assert_eq!(
+            session.deliver(&mut record, &message, None),
+            Err(super::super::CODEX_UNCONFIRMED.into())
+        );
+        client.join().unwrap();
+        assert_eq!(requests.try_iter().count(), 1);
+        assert!(session.pending.is_empty());
     }
     #[test]
     fn no_workspace_fallback_or_cross_signing() {

@@ -1,3 +1,4 @@
+import { CodexDevices } from "./CodexDevices";
 import { useCodexProfile, type CodexProfile } from "../lib/codexProfile";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, X } from "lucide-react";
@@ -111,7 +112,7 @@ function AccountMeter({profile}: {profile: CodexProfile}) {
         ))}
       </MeterBox>
       {open && (
-        <section role="dialog" aria-label="Codex usage" className="absolute top-full left-1/2 -translate-x-1/2 mt-2 z-[90] w-[300px] bg-panel rounded-xl shadow-xl border border-line p-4 text-[13px]">
+        <section role="dialog" aria-label="Codex usage" className="absolute top-full left-1/2 -translate-x-1/2 mt-2 z-[90] w-[330px] max-h-[80vh] overflow-y-auto bg-panel rounded-xl shadow-xl border border-line p-4 text-[13px]">
           <div className="flex items-center gap-3 mb-3">
             <b className="flex-1 text-moon">Codex {profile} usage</b>
             <button onClick={() => void refresh()} disabled={busy} title="Read latest local usage" aria-label="Refresh local usage">
@@ -127,6 +128,7 @@ function AccountMeter({profile}: {profile: CodexProfile}) {
           ))}
           <p className="text-dim mt-2">{status}</p>
           <p className="text-dim mt-1">Based on recent local sessions for this account.</p>
+          <CodexDevices />
           <button className="text-gold mt-3" onClick={() => { setOpen(false); go({ type: "settings" }); }}>Open settings</button>
         </section>
       )}

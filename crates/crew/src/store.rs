@@ -107,6 +107,9 @@ pub struct Peer {
     /// This machine's user lets them see their Claude usage numbers. Off until switched on.
     #[serde(default)]
     pub share_usage: bool,
+    /// Independent consent. Existing Claude grants never include Codex.
+    #[serde(default)]
+    pub share_codex_usage: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

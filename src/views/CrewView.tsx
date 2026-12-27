@@ -381,9 +381,9 @@ function SuggestionCard({ g, reload }: { g: CrewSuggestion; reload: () => void }
         <button
           className={primary}
           disabled={!!busy || !text.trim()}
-          onClick={() => void run("ok", () => crew.decide(g.id, true, editing ? text : undefined), "Sent to Claude").then(reload)}
+          onClick={() => void run("ok", () => crew.decide(g.id, true, editing ? text : undefined), "Sent to the chat").then(reload)}
         >
-          <Send size={13} /> {editing ? "Send my version" : g.state === "failed" ? "Send again" : "Send to Claude"}
+          <Send size={13} /> {editing ? "Send my version" : g.state === "failed" ? "Send again" : "Send to chat"}
         </button>
         {!editing && (
           <button className={ghost} onClick={() => setEditing(true)}>
@@ -487,21 +487,21 @@ function ShareChatForm({ peers, onDone }: { peers: CrewPeer[]; onDone: () => voi
   const [chats, setChats] = useState<ChatSession[]>([]);
   const [pick, setPick] = useState("");
   const [who, setWho] = useState<string[]>([]);
-  const [history, setHistory] = useState(true);
+  const [history, setHistory] = useState(false);
   useEffect(() => {
     void api.chatsList(false)
-      .then(rows => setChats(rows.filter(c => !c.id.startsWith("codex:") && !c.session_id.startsWith("codex:"))))
+      .then(setChats)
       .catch(() => setChats([]));
   }, []);
   const chat = chats.find((c) => c.id === pick);
   return (
     <div className={clsx(card, "mb-2 space-y-3")}>
       <div className="text-[13.5px] font-medium">Share a chat</div>
-      <select value={pick} onChange={(e) => setPick(e.target.value)} className="w-full h-9 bg-night border border-line rounded-md px-2 text-[13.5px]">
+      <select value={pick} onChange={(e) => {setPick(e.target.value); setHistory(false)}} className="w-full h-9 bg-night border border-line rounded-md px-2 text-[13.5px]">
         <option value="">Pick a chat…</option>
         {chats.map((c) => (
           <option key={c.id} value={c.id}>
-            {c.name || c.id} {c.cwd ? `· ${c.cwd.split(/[\\/]/).pop()}` : ""}
+            {c.id.startsWith("codex:") ? "Codex" : "Claude"} · {c.name || c.id} {c.cwd ? `· ${c.cwd.split(/[\\/]/).pop()}` : ""}
           </option>
         ))}
       </select>
@@ -512,7 +512,7 @@ function ShareChatForm({ peers, onDone }: { peers: CrewPeer[]; onDone: () => voi
       <label className="flex items-center gap-2 text-[13px] text-dim cursor-pointer">
         <input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} /> Let them see the earlier messages too
       </label>
-      <p className="text-[12px] text-faint">They read the chat and suggest messages. You approve each one before Claude sees it.</p>
+      <p className="text-[12px] text-faint">They read the chat and suggest messages. You approve each one before the assistant sees it.</p>
       <div className="flex justify-end gap-1.5">
         <button className={ghost} onClick={onDone}>
           Cancel
@@ -633,7 +633,7 @@ function ShareRow({ s, peers, reload }: { s: CrewShare; peers: CrewPeer[]; reloa
         {s.members.map((m) => (
           <span key={m.peer} className="h-7 pl-2.5 pr-1 rounded-full border border-line text-[12.5px] inline-flex items-center gap-1.5">
             {m.name}
-            {s.kind === "chat" && (
+            {s.kind === "chat" && !s.chat?.id.startsWith("codex:") && (
               <button
                 title={m.auto ? "Their messages go straight to Claude. Click to approve each one instead." : "You approve each of their messages. Click to let them straight in."}
                 onClick={() => void run("a", () => crew.setAuto(s.id, m.peer, !m.auto)).then(reload)}
@@ -770,8 +770,8 @@ export function CrewChatBody({ peer, share, owner, inject }: { peer: string; sha
     try {
       const r = await crew.remoteSuggest(peer, share.id, text);
       setText("");
-      if (r?.state === "failed") toast(r.unsure ? "Typed into the chat, not confirmed yet" : `It reached ${owner}, but not their Claude: ${r.note ?? ""}`, r.unsure ? undefined : "bad");
-      else toast(r?.state === "sent" ? "Sent to Claude" : `Sent to ${owner} for approval`);
+      if (r?.state === "failed") toast(r.unsure ? "Typed into the chat, not confirmed yet" : `It reached ${owner}, but not their assistant: ${r.note ?? ""}`, r.unsure ? undefined : "bad");
+      else toast(r?.state === "sent" ? "Sent to the chat" : `Sent to ${owner} for approval`);
       void tick();
     } catch (e) {
       toast(errText(e), "bad");
@@ -831,7 +831,7 @@ export function CrewChatBody({ peer, share, owner, inject }: { peer: string; sha
             </button>
           </div>
           <p className="text-[11.5px] text-faint mt-1.5">
-            {chat?.auto ? "Your messages go straight to Claude, signed with your name." : `${owner} sees your message first and decides whether Claude gets it.`}
+            {chat?.auto ? "Your messages go straight to Claude, signed with your name." : `${owner} sees your message first and decides whether the assistant gets it.`}
           </p>
         </div>
     </>
@@ -1042,7 +1042,7 @@ function Off({ onOn, busy }: { onOn: () => void; busy: boolean }) {
       </h2>
       <ul className="mt-3 space-y-2 text-[13.5px] text-dim list-disc pl-5">
         <li>Pair with friends who use Hangar (or another app built on Crew), at home or anywhere else. Each pairing is checked with a code you compare together.</li>
-        <li>Share a Claude chat: they read it live and suggest messages. You approve each one, or let a person straight in.</li>
+        <li>Share a Claude or Codex chat. Guests can read and suggest messages. Codex always requires owner approval.</li>
         <li>Share a git repo: everyone works on their own copy with their own Claude. Changes come back as proposals and go in once everyone approves.</li>
         <li>Share a folder: they keep a copy that can update by itself, and send changes back if you let them.</li>
         <li>Remote help: see a paired person's screen to help them sign in to something, and (if they allow it) use their mouse and keyboard. Every step needs their Allow.</li>
@@ -1220,7 +1220,7 @@ export function ShareChatDialog({ chat, existing, onClose }: { chat: ChatSession
   const [peers, setPeers] = useState<CrewPeer[] | null>(null);
   const [on, setOn] = useState<boolean | null>(null);
   const [who, setWho] = useState<string[]>(() => existing?.members.map((m) => m.peer) ?? []);
-  const [history, setHistory] = useState(true);
+  const [history, setHistory] = useState(false);
   const [title, setTitle] = useState(existing?.title || chat.name || "");
   useEffect(() => {
     void crew.status().then((s) => setOn(!!s?.enabled)).catch(() => setOn(false));
@@ -1270,7 +1270,7 @@ export function ShareChatDialog({ chat, existing, onClose }: { chat: ChatSession
                 <input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} /> Let them see the earlier messages too
               </label>
             )}
-            <p className="text-[12px] text-faint">They read the chat live and suggest messages; you approve each one before Claude sees it. The chat also gets a people-only room.</p>
+            <p className="text-[12px] text-faint">They read the chat live and suggest messages; you approve each one before the assistant sees it. The chat also gets a people-only room.</p>
             <div className="flex items-center gap-1.5">
               {existing && (
                 <button className={clsx(ghost, "text-bad hover:text-bad")} disabled={!!busy} onClick={stop}>

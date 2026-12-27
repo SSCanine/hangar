@@ -311,6 +311,8 @@ pub fn run() {
             crew_app::crew_talk_picture,
             crew_app::crew_share_usage,
             crew_app::crew_friends_usage,
+            crew_app::crew_codex_numbers,
+            crew_app::crew_share_codex,
             crew_app::crew_share_repo,
             crew_app::crew_set_rule,
             crew_app::crew_proposals,

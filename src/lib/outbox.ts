@@ -3,7 +3,10 @@
 
 /** How the errors begin that mean "it may have arrived anyway": the same texts as
  *  `chats::unconfirmed` in src-tauri/src/chats.rs. tests/outbox.test.ts compares the two. */
+export const CODEX_BUSY = "Codex is still working. Kept for the next turn.";
+
 export const UNCONFIRMED_TEXTS = [
+  "Codex delivery was not confirmed. Check the conversation before sending again.",
   "Typed it, but Claude hasn't taken it yet. It may be sitting in the message box: check the Terminal tab.",
   "Started, but couldn't read its id",
   "Continued, but couldn't read the new session's id",
@@ -38,8 +41,8 @@ export const retryOne = <T extends { key: number; state: string; error?: string 
 
 /** The next message to send, or nothing while an unconfirmed one holds up the rest: its text may
  *  still sit in the message box, and the next one would be glued to it. */
-export const nextToSend = <T extends { state: string }>(items: T[]): T | undefined =>
-  items.some((x) => x.state === "unconfirmed") ? undefined : items.find((x) => x.state === "waiting");
+export const nextToSend = <T extends { state: string; idleOnly?: boolean }>(items: T[]): T | undefined =>
+  items.some((x) => x.state === "unconfirmed") ? undefined : items.find((x) => x.state === "waiting" && !x.idleOnly) ?? items.find((x) => x.state === "waiting");
 
 /** Is the first waiting message free to go by itself? One behind a failed message stays until you act. */
 export const resumes = (items: { state: string }[]): boolean => {

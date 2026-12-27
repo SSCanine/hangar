@@ -200,6 +200,8 @@ export interface ClaudeConversation {
  * delivered, kept so it can be retried or edited; unconfirmed: handed over, but nothing says it
  * arrived, so it is never offered for a retry. Dropped once it shows up in the transcript. */
 export interface OutItem {
+  /** Explicitly wait for the next Codex turn, even if the UI busy stamp is stale. */
+  idleOnly?: boolean;
   key: number;
   text: string;
   state: "waiting" | "sending" | "queued" | "sent" | "failed" | "unconfirmed";
