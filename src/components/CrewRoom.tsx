@@ -1,5 +1,6 @@
+import { CrewFile } from "./CrewFile";
 // The room beside a shared chat: messages and pictures between the people in it. Claude never
-// reads the room; "Give to Claude" puts a room message in the chat's own message box, where you
+// reads the room; "Give to chat" puts a room message in the chat's own message box, where you
 // can still edit it before sending.
 
 import clsx from "clsx";
@@ -123,7 +124,7 @@ export function CrewRoom({ share, peer, owner, title, autoFocus, onToClaude, onC
         <Users size={14} className="text-gold" />
         <span className="font-medium text-[13.5px] shrink-0">Room</span>
         {title && <span className="text-[12.5px] text-moon truncate">{title}</span>}
-        <span className="text-[11.5px] text-faint truncate">people only, Claude doesn't read it</span>
+        <span className="text-[11.5px] text-faint truncate">people only, assistants cannot read it</span>
         <span className="flex-1" />
         <AskScreenButton people={people} compact />
         {onClose && (
@@ -135,7 +136,7 @@ export function CrewRoom({ share, peer, owner, title, autoFocus, onToClaude, onC
       <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2 min-h-0">
         {err && <p className="text-[12.5px] text-bad px-1">{err}</p>}
         {!err && !loaded && <p className="text-[12.5px] text-faint px-1">Connecting…</p>}
-        {loaded && !lines.length && !err && <p className="text-[12.5px] text-faint px-1">Talk here without spending tokens. Claude only sees what you give it.</p>}
+        {loaded && !lines.length && !err && <p className="text-[12.5px] text-faint px-1">Talk here without spending tokens. Only messages you choose go into the chat.</p>}
         {lines.map((l) => (
           <div key={l.id} className={clsx("group flex flex-col", l.mine ? "items-end" : "items-start")}>
             <div className="text-[11px] text-faint px-1 mb-0.5">
@@ -155,7 +156,7 @@ export function CrewRoom({ share, peer, owner, title, autoFocus, onToClaude, onC
                 onClick={() => onToClaude(l.text)}
                 className="opacity-0 group-hover:opacity-100 focus:opacity-100 mt-0.5 h-6 px-1.5 rounded-md text-[11.5px] text-dim hover:text-gold hover:bg-raise flex items-center gap-1"
               >
-                <Bot size={12} /> Give to Claude
+                <Bot size={12} /> Give to chat
               </button>
             )}
           </div>
@@ -173,6 +174,7 @@ export function CrewRoom({ share, peer, owner, title, autoFocus, onToClaude, onC
           </div>
         )}
         <div className="flex gap-1.5 items-end">
+          <CrewFile onPick={(v)=>setText(t=>t?t+"\n"+v:v)} />
           <button title="Add a picture" onClick={() => void choosePicture()} className="w-8 h-8 shrink-0 grid place-items-center rounded-lg text-dim hover:text-moon hover:bg-raise">
             <ImagePlus size={15} />
           </button>

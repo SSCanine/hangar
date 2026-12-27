@@ -52,7 +52,28 @@ pub struct FriendUsage {
     pub error: String,
 }
 
+fn numbers(v: &Value, codex: bool) -> Value {
+    if !codex { return clean_usage(v); }
+    let mut out = Map::new();
+    for key in ["input","output","since","at"] {
+        if let Some(n) = v[key].as_u64().filter(|v| *v < (1_u64 << 53)) {
+            out.insert(key.to_owned(), json!(n));
+        }
+    }
+    Value::Object(out)
+}
+
 impl Crew {
+    pub fn set_share_codex_usage(&self, peer: &str, on: bool) -> Result<()> {
+        self.update(|st| {
+            let p = st.peers.iter_mut().find(|p| p.id == peer && p.confirmed).ok_or_else(|| anyhow::anyhow!("Not paired with them"))?;
+            p.share_codex_usage = on;
+            Ok(())
+        })?;
+        self.inner.host.changed(crate::Change::Peers);
+        Ok(())
+    }
+
     /// Lets `peer` see my Claude usage numbers, or stops it.
     pub fn set_share_usage(&self, peer: &str, on: bool) -> Result<()> {
         self.update(|st| {
@@ -65,15 +86,17 @@ impl Crew {
     }
 
     /// Asks every confirmed friend for their numbers, all at once, 15 seconds at most each.
-    pub async fn friends_usage(&self) -> Vec<FriendUsage> {
+    pub async fn friends_usage(&self) -> Vec<FriendUsage> { self.friends_numbers(false).await }
+
+    pub async fn friends_numbers(&self, codex: bool) -> Vec<FriendUsage> {
         let peers: Vec<Peer> = self.lock().peers.iter().filter(|p| p.confirmed).cloned().collect();
         let jobs: Vec<_> = peers
             .into_iter()
             .map(|p| {
                 let c = self.clone();
                 tokio::spawn(async move {
-                let mut row = FriendUsage { peer: p.id.clone(), name: p.name.clone(), i_share: p.share_usage, shared: false, usage: None, error: String::new() };
-                match tokio::time::timeout(std::time::Duration::from_secs(15), c.call(&p.id, &Request::Usage, &[])).await {
+                let mut row = FriendUsage { peer: p.id.clone(), name: p.name.clone(), i_share: if codex { p.share_codex_usage } else { p.share_usage }, shared: false, usage: None, error: String::new() };
+                match tokio::time::timeout(std::time::Duration::from_secs(15), c.call(&p.id, if codex { &Request::CodexUsage } else { &Request::Usage }, &[])).await {
                     Err(_) => row.error = format!("{} didn't answer in time", p.name),
                     Ok(Err(e)) => {
                         let e = e.to_string();
@@ -82,7 +105,7 @@ impl Crew {
                     Ok(Ok((v, _))) => {
                         row.shared = v["shared"].as_bool().unwrap_or(false);
                         if row.shared {
-                            row.usage = Some(clean_usage(&v["usage"]));
+                            row.usage = Some(numbers(&v["usage"], codex));
                         }
                     }
                 }
@@ -101,14 +124,20 @@ impl Crew {
 
     /// Answers a friend's request: my numbers if I share them with this friend, else just "no".
     pub(crate) async fn serve_usage(&self, remote: &str) -> Result<Value> {
-        let share = self.peer(remote).map(|p| p.share_usage).unwrap_or(false);
+        self.serve_numbers(remote, false).await
+    }
+
+    pub(crate) async fn serve_numbers(&self, remote: &str, codex: bool) -> Result<Value> {
+        let allowed = || self.peer(remote).is_some_and(|p| p.confirmed && if codex { p.share_codex_usage } else { p.share_usage });
+        let share = allowed();
         if !share {
             return Ok(json!({ "ok": true, "shared": false }));
         }
         let host = self.inner.host.clone();
-        let usage = tokio::task::spawn_blocking(move || host.usage()).await.ok().flatten();
+        let usage = tokio::task::spawn_blocking(move || if codex { host.codex_usage() } else { host.usage() }).await.ok().flatten();
+        if !allowed() {return Ok(json!({"ok":true,"shared":false}));}
         Ok(match usage {
-            Some(u) => json!({ "ok": true, "shared": true, "usage": clean_usage(&u) }),
+            Some(u) => json!({ "ok": true, "shared": true, "usage": numbers(&u, codex) }),
             None => json!({ "ok": true, "shared": true, "usage": {} }),
         })
     }
@@ -136,4 +165,9 @@ mod tests {
         assert!(m.keys().all(|k| k.len() <= 40));
         assert!(!m.contains_key("fable"));
     }
+}
+
+#[test]
+fn codex_counts_are_numbers_only() {
+    assert_eq!(numbers(&json!({"input":10,"output":1,"models":{"test":10},"path":"hidden","at":-1,"since":"invalid"}),true),json!({"input":10,"output":1}));
 }

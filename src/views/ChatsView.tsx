@@ -1,3 +1,4 @@
+import { CrewFile } from "../components/CrewFile";
 import { ProfilePicker } from "../components/AssistantAccounts";
 import { profileForChat, useCodexProfile } from "../lib/codexProfile";
 import { wheelTypesArrows } from "../lib/termWheel";
@@ -18,7 +19,7 @@ import { useShallow } from "zustand/react/shallow";
 import { copyText } from "../lib/clipboard";
 import { openMenu, type MenuEntry } from "../components/ContextMenu";
 import type { ChatSession, ClaudeChatRef, ClaudeMessage, OutItem, PhoneStatus } from "../lib/types";
-import { UNCONFIRMED_NOTE, isUnconfirmed, nextToSend, releases, resumes, retryOne, settleOutbox } from "../lib/outbox";
+import { CODEX_BUSY, UNCONFIRMED_NOTE, isUnconfirmed, nextToSend, releases, resumes, retryOne, settleOutbox } from "../lib/outbox";
 import { countSaid, stripPasted } from "../lib/pasted";
 import { attachBlock, baseName, isImage, splitAttached, useAttachments } from "../lib/attach";
 import { clearDraft, firstHandover, moveDraft, useDraft } from "../lib/drafts";
@@ -285,6 +286,7 @@ function DropHint() {
 
 let outSeq = 0;
 const draining = new Set<string>();
+const retryIdle = new Map<string, number>();
 const outOf = (id: string): OutItem[] => useStore.getState().outbox[id] ?? [];
 function setOut(id: string, f: (items: OutItem[]) => OutItem[]) {
   useStore.setState((s) => {
@@ -301,6 +303,8 @@ const patch = (id: string, key: number, p: Partial<OutItem>) => setOut(id, (xs) 
 async function drain(c: ChatSession, onMoved: (r: SentResult) => void) {
   if (draining.has(c.id)) return;
   draining.add(c.id);
+  window.clearTimeout(retryIdle.get(c.id));
+  retryIdle.delete(c.id);
   try {
     for (;;) {
       const next = nextToSend(outOf(c.id));
@@ -309,7 +313,7 @@ async function drain(c: ChatSession, onMoved: (r: SentResult) => void) {
       try {
         // With the Terminal tab open this types into that terminal (send_through_terminal), once the
         // session is ready and no question is open, and checks that Claude took it.
-        const r = await api.chatsSend(c.id, c.session_id, c.cwd, c.name, next.text);
+        const r = await api.chatsSend(c.id, c.session_id, c.cwd, c.name, next.text, next.idleOnly);
         patch(c.id, next.key, { state: r.queued ? "queued" : "sent" });
         if (r.id !== c.id) {
           // The chat continued as a new session: carry the rest of its outbox over.
@@ -323,6 +327,13 @@ async function drain(c: ChatSession, onMoved: (r: SentResult) => void) {
         }
       } catch (e) {
         const error = errText(e);
+        if (next.idleOnly && error === CODEX_BUSY) {
+          patch(c.id, next.key, { state: "waiting" });
+          // Hangar may be displaying a different chat. Never convert Queue to Steer.
+          if (nextToSend(outOf(c.id))?.idleOnly === false) continue;
+          retryIdle.set(c.id, window.setTimeout(() => void drain(c, onMoved), 1200));
+          return;
+        }
         patch(c.id, next.key, { state: isUnconfirmed(error) ? "unconfirmed" : "failed", error });
         return;
       }
@@ -410,16 +421,16 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
   const working = (c.running && c.status === "busy") || (lastIsYou && c.running && !isCodex(c));
   const codexBusy = isCodex(c) && working;
 
-  function send() {
+  function send(idleOnly = false) {
     const text = attachBlock(draft, att.files);
-    if (!text || readOnly || att.busy || codexBusy) return;
+    if (!text || readOnly || att.busy) return;
     setDraft("");
     att.clear();
-    queue(text);
+    queue(text, idleOnly);
   }
 
-  function queue(text: string) {
-    setOut(c.id, (xs) => [...xs, { key: ++outSeq, text, state: "waiting", seen: youSaid(text) }]);
+  function queue(text: string, idleOnly = false) {
+    setOut(c.id, (xs) => [...xs, { key: ++outSeq, text, state: "waiting", seen: youSaid(text), idleOnly }]);
     void drain(c, onMoved);
   }
   // A Duet card's Pull result types into this chat (not in read-only terminals).
@@ -467,7 +478,13 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
           </DuetSendContext.Provider>
           {pending.map((p) => (
             <div key={p.key} className={clsx(p.state === "failed" && "opacity-90")}>
-              <Bubble m={{ role: "user", text: p.text, at: "" }} note={OUT_NOTE[p.state]} />
+              <Bubble m={{ role: "user", text: p.text, at: "" }} note={p.idleOnly && (p.state === "waiting" || p.state === "sending") ? "Queued for the next Codex turn" : OUT_NOTE[p.state]} />
+              {p.idleOnly && p.state === "waiting" && (
+                <div className="flex justify-end gap-2 text-xs">
+                  <button onClick={() => edit(p.key)} className="p-1 text-dim hover:text-moon">Edit</button>
+                  <button onClick={() => dismiss(p.key)} className="p-1 text-dim hover:text-bad">Cancel queue</button>
+                </div>
+              )}
               {p.state === "unconfirmed" && (
                 <div className="flex flex-col items-end gap-1.5 mt-1">
                   <span className="text-[12px] text-gold font-medium max-w-[85%] text-right">{UNCONFIRMED_NOTE}</span>
@@ -512,6 +529,7 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
             </div>
           ) : (
             <>
+              {isCodex(c) && <CrewFile local onPick={(v) => setDraft(d => d ? d+"\n\n"+v : v)} />}
               <AttachBar files={att.files} busy={att.busy} onRemove={att.remove} />
               <div className="flex items-end gap-2">
                 <textarea
@@ -526,16 +544,21 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
                     }
                   }}
                   rows={Math.min(8, Math.max(1, draft.split("\n").length))}
-                  placeholder={codexBusy ? "Draft your next message while Codex works" : isCodex(c) ? "Message Codex " + profileForChat(c.id) : c.running ? "Message Claude (drop or paste files to attach)" : "Message Claude to pick this chat back up"}
-                  className="flex-1 px-3 py-2 rounded-xl bg-night border border-line focus:outline-none focus:border-gold resize-none text-[14px]"
+                  placeholder={codexBusy ? "Steer Codex now, or queue for the next turn" : isCodex(c) ? "Message Codex " + profileForChat(c.id) : c.running ? "Message Claude (drop or paste files to attach)" : "Message Claude to pick this chat back up"}
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-night border border-line focus:outline-none focus:border-gold resize-none text-[14px]"
                 />
+                {codexBusy && (
+                  <button title="Send as a new turn after this one finishes. Keep Hangar open." onClick={() => send(true)}
+                    disabled={(!draft.trim() && !att.files.length) || att.busy}
+                    className="h-10 px-3 rounded-xl text-sm text-moon bg-raise disabled:opacity-40">Queue</button>
+                )}
                 <button
-                  title="Send (Enter)"
+                  title={codexBusy ? "Steer Codex now (Enter)" : "Send (Enter)"}
                   onClick={() => void send()}
-                  disabled={(!draft.trim() && !att.files.length) || att.busy || codexBusy}
-                  className="w-10 h-10 grid place-items-center rounded-xl bg-gold text-night disabled:opacity-40"
+                  disabled={(!draft.trim() && !att.files.length) || att.busy}
+                  className="min-w-10 px-3 h-10 grid place-items-center rounded-xl bg-gold text-night text-sm font-medium disabled:opacity-40"
                 >
-                  <Send size={16} />
+                  {codexBusy ? "Steer" : <Send size={16} />}
                 </button>
               </div>
             </>
@@ -1387,7 +1410,7 @@ export function ChatsView() {
       { label: "Rename…", icon: PencilLine, onClick: () => startRename(c) },
       c.claude_name !== undefined && { label: "Use original name", hint: c.claude_name || c.id, onClick: () => void setName(c, "") },
       { label: "Color", icon: Palette, hint: colorOf(chatColors, c)?.name, items: colorItems(c) },
-      isCodex(c) ? false : shareOf(c)
+      shareOf(c)
         ? { label: "Shared with Crew…", icon: Users, hint: shareOf(c)!.members.map((m) => m.name).join(", "), onClick: () => setShareFor(c) }
         : { label: "Share with Crew…", icon: Users, onClick: () => setShareFor(c) },
       { label: "Project", icon: FolderKanban, hint: projectOf(projects, c)?.name, items: projectItems(c) },

@@ -227,6 +227,9 @@ impl Crew {
             if s.kind != ShareKind::Chat {
                 bail!("Auto-accept is for chats");
             }
+            if auto && s.chat.as_ref().is_some_and(|c| c.id.starts_with("codex:")) {
+                bail!("Codex suggestions need owner approval");
+            }
             let m = s.members.iter_mut().find(|m| m.peer == peer).ok_or_else(|| anyhow!("They aren't in this chat"))?;
             m.auto = auto;
             Ok(())

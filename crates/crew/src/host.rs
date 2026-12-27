@@ -99,6 +99,8 @@ pub trait Host: Send + Sync + 'static {
     fn usage(&self) -> Option<serde_json::Value> {
         None
     }
+    /// Numeric device totals only. Opted in separately from Claude.
+    fn codex_usage(&self) -> Option<serde_json::Value> { None }
     /// The command a Claude chat on this machine runs to message its partner Claude, without
     /// the link and the text: the app's own program and `crew say`, quoted for any shell.
     fn partner_command(&self) -> String {
@@ -130,4 +132,30 @@ mod tests {
         assert_eq!(ms("yesterday"), None);
         assert_eq!(ms("2026-13-01T00:00:00Z"), None);
     }
+}
+
+/// Project only visible, authored Codex messages into the shared transcript.
+/// Tool events, handoff context, other agent envelopes and local attachment
+/// paths never belong to the room. Files use explicitly shared folders.
+pub fn codex_line(role: &str, text: &str, at: &str) -> Option<ChatLine> {
+    if !matches!(role, "user" | "assistant") { return None; }
+    let mut text = text.trim_start_matches(['\u{feff}', ' ', '\n','\r','\t']);
+    // Recognize host-specific envelopes without depending on a host name.
+    let tag = |s: &str| s.strip_prefix('<').and_then(|v| v.split(['>', ' ', '\n', '\t', '\r']).next()).unwrap_or("").to_string();
+    let first = tag(text);
+    if first.ends_with("-agent") { return None; }
+    if first.ends_with("-handover") || first.ends_with("-context") {
+        text = text.rsplit_once(&format!("</{first}>"))?.1.trim();
+    }
+    let body = text.lines().take_while(|line| line.trim() != "Attached files:").collect::<Vec<_>>().join("\n");
+    let body = body.trim();
+    if body.is_empty() || tag(body).ends_with("-agent") {return None;}
+    Some(ChatLine { role: role.into(), text: body.into(), at: at.into() })
+}
+
+#[test]
+fn codex_lines_exclude_local_metadata() {
+    assert!(codex_line("tool","hidden","").is_none());
+    assert!(codex_line("user","<host-agent from=\"a\">hidden","").is_none());
+    assert_eq!(codex_line("user","<host-handover>\nprivate\n</host-handover>\n\nhello\nAttached files:\n- private","t").unwrap().text,"hello");
 }

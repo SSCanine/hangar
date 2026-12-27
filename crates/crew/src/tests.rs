@@ -148,6 +148,9 @@ impl Host for FakeHost {
     fn chat_prompts_off(&self, _chat: &ChatRef) -> bool {
         *self.prompts_off.lock().unwrap()
     }
+    fn codex_usage(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({"input": 75, "output": 25, "file": "not-shared"}))
+    }
     fn usage(&self) -> Option<serde_json::Value> {
         self.usage.lock().unwrap().clone()
     }
@@ -1623,4 +1626,32 @@ async fn crew_does_not_start_with_an_empty_list_when_its_file_is_damaged() {
     let e = format!("{:#}", r.err().expect("refuses to start"));
     assert!(e.contains("damaged"), "{e}");
     assert_eq!(text(f), "{\"name\":\"Ana\",\"peers\":[{\"id\"");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_crew_approval_history_and_usage_consent() {
+    let a = side("Owner").await;
+    let b = side("Guest").await;
+    let (aid, bid) = pair(&a, &b).await;
+    a.host.lines.lock().unwrap().push(line("user", "before sharing"));
+    let chat = ChatRef { id: "codex:test".into(), session_id: "test".into(), ..Default::default() };
+    let share = a.crew.share_chat(chat, "Shared chat", std::slice::from_ref(&bid), false).await.unwrap();
+    a.host.lines.lock().unwrap().push(line("assistant", "after sharing"));
+    let view = b.crew.remote_chat(&aid, &share, 0).await.unwrap();
+    assert_eq!(view["total"], 1);
+    assert_eq!(view["lines"][0]["text"], "after sharing");
+    assert!(a.crew.set_auto(&share, &bid, true).is_err());
+    assert_eq!(b.crew.remote_suggest(&aid, &share, "check this").await.unwrap()["state"], "waiting");
+    assert!(a.host.sent.lock().unwrap().is_empty());
+    let suggestion = a.crew.suggestions()[0].id.clone();
+    a.crew.decide(&suggestion, true, None).await.unwrap();
+    assert_eq!(a.host.sent.lock().unwrap().len(), 1);
+    a.crew.set_share_usage(&bid, true).unwrap();
+    assert!(!b.crew.friends_numbers(true).await[0].shared);
+    a.crew.set_share_codex_usage(&bid, true).unwrap();
+    let result = b.crew.friends_numbers(true).await;
+    assert_eq!(result[0].usage, Some(serde_json::json!({"input":75,"output":25})));
+    a.crew.set_share_codex_usage(&bid, false).unwrap();
+    assert!(!b.crew.friends_numbers(true).await[0].shared);
+    assert!(a.crew.peers()[0].share_usage);
 }

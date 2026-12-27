@@ -7,7 +7,7 @@ const out = (key: number, state: string, text = `m${key}`, seen = 0) => ({ key, 
 
 test("the unconfirmed texts are the ones the Rust side sends", () => {
   const rs = readFileSync(new URL("../src-tauri/src/chats.rs", import.meta.url), "utf8");
-  const texts = [...rs.matchAll(/const (?:TYPED_NOT_TAKEN|STARTED_NO_ID|CONTINUED_NO_ID|CONTINUED_NOT_LISTED): &str = "([^"]+)";/g)].map((m) => m[1]);
+  const texts = [...rs.matchAll(/const (?:CODEX_UNCONFIRMED|TYPED_NOT_TAKEN|STARTED_NO_ID|CONTINUED_NO_ID|CONTINUED_NOT_LISTED): &str = "([^"]+)";/g)].map((m) => m[1]);
   assert.deepEqual([...UNCONFIRMED_TEXTS].sort(), texts.sort());
   assert.ok(isUnconfirmed("Started, but couldn't read its id: garbled"));
   assert.ok(!isUnconfirmed("The session wasn't ready within 90 seconds."));
@@ -45,4 +45,12 @@ test("a waiting message behind a failed one stays until you act", () => {
   assert.ok(!resumes([out(1, "failed"), out(2, "waiting")]));
   assert.ok(resumes([out(1, "sent"), out(2, "waiting"), out(3, "failed")]));
   assert.ok(!releases([out(1, "unconfirmed"), out(2, "failed"), out(3, "waiting")], [out(2, "failed"), out(3, "waiting")]));
+});
+
+test("steer messages pass an explicit next-turn queue without changing the latter's order", () => {
+  const queue = [{...out(1,"waiting"),idleOnly:true}, {...out(2,"waiting"),idleOnly:true}];
+  assert.equal(nextToSend([...queue,out(3,"waiting")])?.key, 3);
+  assert.equal(nextToSend(queue)?.key, 1);
+  assert.equal(nextToSend([...queue,out(3,"unconfirmed")]), undefined);
+  assert.ok(isUnconfirmed("Codex delivery was not confirmed. Check the conversation before sending again."));
 });

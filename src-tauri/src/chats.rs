@@ -8,6 +8,25 @@
 use crate::sessions;
 #[path = "codex_chat.rs"]
 mod codex_chat;
+
+pub(crate) fn crew_codex_lines(id: &str, session: &str) -> Result<Vec<crew::ChatLine>, String> {
+    if id != session || !codex_chat::valid_id(id) ||
+       !codex_chat::list()?.iter().any(|c| c.id == id) {
+        return Err("Only active Hangar Codex chats can be shared.".into());
+    }
+    let log = codex_chat::read(id, usize::MAX, false)?;
+    if !std::path::Path::new(log["path"].as_str().unwrap_or("")).is_file() {
+        return Err("The Codex transcript is unavailable. Try again after the first message.".into());
+    }
+    Ok(log["messages"].as_array().ok_or("Missing Codex messages")?.iter()
+        .filter_map(|m| crew::codex_line(m["role"].as_str()?, m["text"].as_str()?, m["at"].as_str()?)).collect())
+}
+
+pub(crate) fn crew_codex_send(id: &str, session: &str, text: &str, still: &dyn Fn() -> bool) -> Result<(), String> {
+    if id != session || !codex_chat::valid_id(id) { return Err("Invalid Codex chat".into()); }
+    codex_chat::send_if(id, text, still)
+}
+
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -361,9 +380,10 @@ pub async fn codex_chat_new(cwd: String, name: String, prompt: String, profile: 
 }
 
 #[tauri::command]
-pub async fn codex_chat_send(id: String, text: String) -> Result<Sent, String> {
+pub async fn codex_chat_send(id: String, text: String, idle_only: Option<bool>) -> Result<Sent, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        codex_chat::send(&id, &text)?;
+        if idle_only.unwrap_or(false) { codex_chat::send_when_idle(&id, &text)?; }
+        else { codex_chat::send(&id, &text)?; }
         Ok(Sent { session_id: id.clone(), id, queued: false })
     }).await.map_err(|e| e.to_string())?
 }
@@ -875,6 +895,7 @@ fn ready(live: Option<&Value>) -> Ready {
 
 /// A send that may have arrived anyway. Whoever sees one of these checks the chat before sending
 /// again; see `unconfirmed`. src/lib/outbox.ts has the same texts (tests/outbox.test.ts compares).
+const CODEX_UNCONFIRMED: &str = "Codex delivery was not confirmed. Check the conversation before sending again.";
 const TYPED_NOT_TAKEN: &str = "Typed it, but Claude hasn't taken it yet. It may be sitting in the message box: check the Terminal tab.";
 const STARTED_NO_ID: &str = "Started, but couldn't read its id";
 const CONTINUED_NO_ID: &str = "Continued, but couldn't read the new session's id";
@@ -883,7 +904,7 @@ const CONTINUED_NOT_LISTED: &str = "Continued, but the new session didn't show u
 /// True when a failed send may have reached the chat after all, so sending it again could deliver
 /// it twice.
 pub fn unconfirmed(e: &str) -> bool {
-    [TYPED_NOT_TAKEN, STARTED_NO_ID, CONTINUED_NO_ID, CONTINUED_NOT_LISTED].iter().any(|t| e.starts_with(t))
+    [TYPED_NOT_TAKEN, STARTED_NO_ID, CONTINUED_NO_ID, CONTINUED_NOT_LISTED, CODEX_UNCONFIRMED].iter().any(|t| e.starts_with(t))
 }
 
 /// Why a message wasn't sent while a dialog is open. The phone page spots it and offers its Terminal.

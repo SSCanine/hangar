@@ -34,3 +34,12 @@ test("words for files, activity and sizes", () => {
   assert.deepEqual([size(12), size(2048), size(300 * 1024 * 1024)], ["12 B", "2 KB", "300 MB"]);
   assert.deepEqual(LIMITS.map(size), ["256 MB", "1 GB", "2 GB", "5 GB", "10 GB"]);
 });
+
+import { sharedReference } from "../src/lib/crewFile.ts";
+test("a Crew draft references a shared file without exposing local roots", () => {
+  const roots = [{title:"Project",path:"/folder"}];
+  assert.equal(sharedReference("\\folder\\notes\\todo.md", roots), 'Crew file in "Project" · notes/todo.md');
+  for (const path of ["/folder2/data","/folder/../other","/folder/.env","/folder/.git/HEAD","/folder/node_modules/file","/folder/x:secret"]) {
+    assert.equal(sharedReference(path,roots),null);
+  }
+});

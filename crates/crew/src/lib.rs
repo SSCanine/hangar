@@ -33,9 +33,11 @@ pub mod folder;
 mod repo;
 mod talk;
 mod usage;
+mod codex_counts;
+pub use codex_counts::codex_counts;
 
 pub use chat::{plain_text, ShareView, SuggestionView};
-pub use host::{Change, ChatLine, ChatRef, Host, Unconfirmed};
+pub use host::{codex_line, Change, ChatLine, ChatRef, Host, Unconfirmed};
 pub use repo::ProposalView;
 pub use usage::{clean_usage, FriendUsage};
 pub use assist::{AssistStatus, LogEntry as AssistLogEntry};
@@ -369,7 +371,7 @@ impl Crew {
             invited_me: true,
             added: now_ms(),
             last_seen: now_ms(),
-            share_usage: false,
+            share_usage: false, share_codex_usage: false,
         };
         self.inner.conns.lock().await.insert(id.clone(), conn);
         let view = PeerView::from(&peer);
@@ -652,6 +654,7 @@ impl Crew {
             Request::RepoVote { share, proposal, approve } => {
                 self.serve_repo_vote(remote, &share, &proposal, approve).await.map(|v| (v, Vec::new()))
             }
+            Request::CodexUsage => self.serve_numbers(remote, true).await.map(|v| (v, Vec::new())),
             Request::Usage => self.serve_usage(remote).await.map(|v| (v, Vec::new())),
             Request::TalkRead { share, after } => self.serve_talk_read(remote, &share, after).map(|v| (v, Vec::new())),
             Request::TalkPost { share, text, picture, key } if !key.is_empty() => {
@@ -708,7 +711,7 @@ impl Crew {
                 invited_me: false,
                 added: now,
                 last_seen: now,
-                share_usage: false,
+                share_usage: false, share_codex_usage: false,
             };
             self.update(|st| {
                 st.peers.retain(|p| p.id != peer.id);
