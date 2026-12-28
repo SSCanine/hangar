@@ -1,3 +1,5 @@
+import { DotChoices, DotComposer } from "../components/DotControls";
+import { requestDotCard, type DotSlot } from "../lib/dotCore";
 import { CrewFile } from "../components/CrewFile";
 import { ProfilePicker } from "../components/AssistantAccounts";
 import { profileForChat, useCodexProfile } from "../lib/codexProfile";
@@ -529,7 +531,15 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
             </div>
           ) : (
             <>
-              {isCodex(c) && <CrewFile local onPick={(v) => setDraft(d => d ? d+"\n\n"+v : v)} />}
+              <div className="flex flex-wrap items-center gap-1">
+                {isCodex(c) && <CrewFile local onPick={(v) => setDraft(d => d ? d+"\n\n"+v : v)} />}
+                <button type="button" className="rounded-md px-1.5 py-1 text-xs text-dim hover:text-gold hover:bg-raise disabled:opacity-50"
+                  title="Ask this assistant to prepare a Dot review card from your draft or the current proposal. Nothing goes to Dots yet."
+                  disabled={att.busy || !!att.files.length || working}
+                  onClick={() => { queue(requestDotCard(draft)); setDraft(""); }}>
+                  Make Dot card
+                </button>
+              </div>
               <AttachBar files={att.files} busy={att.busy} onRemove={att.remove} />
               <div className="flex items-end gap-2">
                 <textarea
@@ -579,6 +589,7 @@ export function modelLabel(model: string): string {
 }
 
 function NewChat({ onDone }: { onDone: (id: string) => void }) {
+  const [dotSlot, setDotSlot] = useState<DotSlot | null>(null);
   const toast = useStore((s) => s.toast);
   const [cwd, setCwd] = useState("");
   useEffect(() => void api.homeDir().then((h) => setCwd((c) => c || h)), []);
@@ -600,6 +611,7 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
     };
   }, [cwd, engine]);
   async function start() {
+    if (dotSlot) return;
     const text = attachBlock(prompt, att.files);
     if (!text || busy || att.busy || !cwd.trim()) return;
     setBusy(true);
@@ -617,10 +629,14 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
     }
   }
   return (
-    <div className="absolute inset-0 overflow-y-auto" {...att.dropProps}>
+    <div className="absolute inset-0 overflow-y-auto" {...(dotSlot ? {} : att.dropProps)}>
       {att.dragging && <DropHint />}
       <div className="max-w-2xl mx-auto px-6 pt-14 pb-8 space-y-4 text-[13.5px]">
         <h2 className="text-[22px] font-semibold">New chat</h2>
+        {dotSlot ? (
+          <DotComposer slot={dotSlot} select={setDotSlot} prompt={prompt} edit={setPrompt} blocked={att.busy || !!att.files.length} />
+        ) : <>
+        <DotChoices select={setDotSlot} disabled={busy} />
         <div className="grid grid-cols-2 gap-2" role="group" aria-label="Assistant">
           {["Claude", "Codex"].map(label => <button key={label} aria-pressed={engine === label.toLowerCase()}
             onClick={() => setEngine(label.toLowerCase())}
@@ -669,6 +685,7 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
             {busy ? "Starting…" : "Start chat"}
           </button>
         </div>
+        </>}
       </div>
     </div>
   );
