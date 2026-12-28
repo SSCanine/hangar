@@ -455,7 +455,8 @@ fn submit(
 }
 
 fn thread_request(cwd: &str, thread: Option<&str>) -> (&'static str, Value) {
-    let mut settings = json!({"cwd":cwd,"sandbox":"workspace-write","approvalPolicy":"never"});
+    let mut settings = json!({"cwd":cwd,"sandbox":"workspace-write","approvalPolicy":"never",
+        "developerInstructions": crate::dots::CONTINUE_WORK});
     if let Some(id) = thread {
         settings["threadId"] = json!(id);
         ("thread/resume", settings)
@@ -761,6 +762,7 @@ mod tests {
             let (method, settings) = thread_request("test", t);
             assert_eq!(settings["sandbox"], "workspace-write");
             assert_eq!(settings["approvalPolicy"], "never");
+            assert_eq!(settings["developerInstructions"], crate::dots::CONTINUE_WORK);
             assert_eq!(method == "thread/resume", t.is_some());
             assert_eq!(settings["threadId"].as_str(), t);
         }

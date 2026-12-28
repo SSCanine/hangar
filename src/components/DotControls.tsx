@@ -1,3 +1,4 @@
+import { MailLaunch } from "./DotMail";
 import { useState } from "react";
 import { CircleDot, Copy, ExternalLink, ArrowLeft } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
@@ -49,6 +50,7 @@ export function DotLaunch({ message, slot, onOpened, disabled }: {
     {(slot ? [slot] : dotSlots).map(n => <button type="button" key={n} disabled={disabled || busy || !message}
       className={solid} title="Copy the prompt, then open this profile. Check the signed-in account before pasting."
       onClick={() => void launch(n)}><ExternalLink size={14} /> Copy &amp; open Dot {n}</button>)}
+    <MailLaunch slot={slot} body={message} blocked={disabled || busy} />
     {opened && opened.message === message && (!slot || slot === opened.n) &&
       <span role="status" className="text-xs text-dim">Copied for Dot {opened.n}. Paste and send in ChatGPT.</span>}
   </div>;
@@ -80,6 +82,6 @@ export function DotComposer({ slot, select, prompt, edit, blocked }: {
       <button type="button" className={soft} disabled={blocked || !message}
         onClick={() => void copyDot(message).then(() => toast("Prompt copied", "ok"), e => toast(errText(e), "bad"))}><Copy size={14} /> Copy only</button>
     </div>
-    <p className="text-xs text-dim">Check the account in ChatGPT, then paste and send. The result stays in Dots. Your local draft is kept.</p>
+    <p className="text-xs text-dim">Choose email to work here. For browser handoffs, check the account in ChatGPT, paste and send. Your local draft is kept.</p>
   </section>;
 }

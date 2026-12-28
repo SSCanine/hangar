@@ -1,3 +1,4 @@
+import { DotMailDialog, DotInbox } from "../components/DotMail";
 import { DotChoices, DotComposer } from "../components/DotControls";
 import { requestDotCard, type DotSlot } from "../lib/dotCore";
 import { CrewFile } from "../components/CrewFile";
@@ -588,17 +589,21 @@ export function modelLabel(model: string): string {
   return /^[a-z]+$/i.test(m) ? `${m[0].toUpperCase()}${m.slice(1)}` : m;
 }
 
-function NewChat({ onDone }: { onDone: (id: string) => void }) {
+function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => void }) {
   const [dotSlot, setDotSlot] = useState<DotSlot | null>(null);
   const toast = useStore((s) => s.toast);
   const [cwd, setCwd] = useState("");
   useEffect(() => void api.homeDir().then((h) => setCwd((c) => c || h)), []);
   const profile = useCodexProfile();
   const [engine, setEngine] = useState(() => localStorage.getItem("chat.engine") === "codex" ? "codex" : "claude");
-  const [name, setName] = useDraft("new-chat:name");
-  const [prompt, setPrompt] = useDraft("new-chat");
+  const [keepName, saveName] = useDraft("new-chat:name");
+  const [reviewName, editName] = useState("Dot review");
+  const [name, setName] = review ? [reviewName, editName] as const : [keepName, saveName] as const;
+  const [kept, editKept] = useDraft("new-chat");
+  const [prepared, editPrepared] = useState(review ?? "");
+  const [prompt, setPrompt] = review ? [prepared, editPrepared] as const : [kept, editKept] as const;
   const [busy, setBusy] = useState(false);
-  const att = useAttachments("new-chat");
+  const att = useAttachments(review ? "dot-review" : "new-chat");
   // The model this chat will run on: Claude Code's setting for this folder (it can differ per folder).
   const [model, setModel] = useState<{ model: string; source: string } | null>(null);
   useEffect(() => {
@@ -618,8 +623,8 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
     try {
       const auto = (prompt.trim() || baseName(att.files[0] ?? "")).split("\n")[0].slice(0, 48).trim();
       const id = await api.chatsNew(cwd.trim(), name.trim() || auto, text, engine, profile);
-      clearDraft("new-chat");
-      clearDraft("new-chat:name");
+      if (review) clearDraft("dot-review");
+      else { clearDraft("new-chat"); clearDraft("new-chat:name"); }
       localStorage.setItem("chat.engine", engine);
       onDone(id);
     } catch (e) {
@@ -636,7 +641,7 @@ function NewChat({ onDone }: { onDone: (id: string) => void }) {
         {dotSlot ? (
           <DotComposer slot={dotSlot} select={setDotSlot} prompt={prompt} edit={setPrompt} blocked={att.busy || !!att.files.length} />
         ) : <>
-        <DotChoices select={setDotSlot} disabled={busy} />
+        {review ? <p className="text-gold">Review this email and choose the local assistant. Starting the chat will share the text below with that assistant.</p> : <DotChoices select={setDotSlot} disabled={busy} />}
         <div className="grid grid-cols-2 gap-2" role="group" aria-label="Assistant">
           {["Claude", "Codex"].map(label => <button key={label} aria-pressed={engine === label.toLowerCase()}
             onClick={() => setEngine(label.toLowerCase())}
@@ -1488,6 +1493,7 @@ export function ChatsView() {
           >
             <Plus size={15} /> New chat
           </button>
+          <DotInbox />
           <PhoneAccess />
           <p className="text-dim text-[13px] num">{list ? `${all.filter((c) => c.running).length} running · ${groups[3].items.length} done` : "Looking for chats…"}</p>
           {anyColored && (
@@ -1707,6 +1713,10 @@ export function ChatsView() {
         )}
         <div className="flex-1 min-h-0 flex">
         <div className="relative flex-1 min-h-0 min-w-0">
+          <DotMailDialog
+            openLocal={(id) => void refresh().then(() => select(id))}
+            local={(text, done) => <NewChat review={text} onDone={done} />}
+          />
           {live.map((id) => {
             const c = byId.get(id);
             return c && !isCodex(c) ? <TermPane key={id} c={c} visible={!newOpen && sel === id && (mode[id] ?? "chat") === "term"} onExit={() => detach(id)} /> : null;

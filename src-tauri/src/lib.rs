@@ -10,6 +10,7 @@ mod accounts;
 mod codex_meter;
 mod chats;
 mod dots;
+mod dot_mail;
 mod closeout;
 mod crew_app;
 mod fsx;
@@ -230,6 +231,7 @@ pub fn run() {
             chats::codex_chat_stop,
             chats::chats_new,
             dots::dot_open,
+            dot_mail::dot_mail,
             chats::chats_send,
             attach::clipboard_grab,
             attach::attach_save,
