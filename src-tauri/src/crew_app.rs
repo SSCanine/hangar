@@ -143,6 +143,23 @@ pub fn chat_moved(old_id: &str, old_session: &str, id: &str, session_id: &str, c
     });
 }
 
+fn crew_now() -> Option<Crew> {
+    let app = APP.get()?;
+    tauri::async_runtime::block_on(async { app.state::<CrewState>().crew.lock().await.clone() })
+}
+
+/// The folder a Codex chat on this link sends through. None while Crew is off. Not for the async
+/// runtime's own threads.
+pub fn codex_out(link: &str) -> Option<PathBuf> {
+    crew_now()?.partner_out(link).ok()
+}
+
+/// The same for every link a Codex chat of mine is on.
+pub fn codex_outs(chat: &str) -> Vec<PathBuf> {
+    let Some(c) = crew_now() else { return vec![] };
+    c.partner_codex_links(chat).iter().filter_map(|l| c.partner_out(l).ok()).collect()
+}
+
 /// Crew's folder for the command line (`hangar.exe crew ...`), which runs without Tauri:
 /// the app's data folder (%APPDATA%\<app id>) plus `crew`, as Tauri itself names it.
 pub fn cli_dir(app_id: &str) -> PathBuf {
@@ -160,6 +177,9 @@ async fn start(app: &tauri::AppHandle) -> Result<(), String> {
     let r = Crew::start(&st.dir, &format!("Hangar {version}"), host, Net::Internet).await.map_err(|e| format!("{e:#}"));
     *st.failed.lock().unwrap_or_else(|e| e.into_inner()) = r.as_ref().err().cloned().unwrap_or_default();
     *slot = Some(r?);
+    drop(slot);
+    // Messages kept from last time show now, not at the next change.
+    let _ = app.emit("hangar://crew", Change::Partner);
     Ok(())
 }
 
@@ -852,23 +872,36 @@ pub struct Joined {
 /// Links my own Claude to a chat `peer` shares with me: asks their app, then starts my partner
 /// chat in `cwd` with the link explained in its system prompt.
 #[tauri::command]
-pub async fn crew_partner_join(app: tauri::AppHandle, peer: String, share: String, cwd: String) -> Result<Joined, String> {
+pub async fn crew_partner_join(app: tauri::AppHandle, peer: String, share: String, cwd: String, engine: String, account: String) -> Result<Joined, String> {
     let c = get(&app).await?;
+    let codex = match engine.as_str() {
+        "codex" => true,
+        "claude" => false,
+        _ => return Err("Pick Claude or Codex".into()),
+    };
     if !std::path::Path::new(&cwd).is_dir() {
-        return Err("Pick a folder for your Claude to work in".into());
+        return Err("Pick a folder for your assistant to work in".into());
     }
     let v = c.partner_join(&peer, &share).await.map_err(e)?;
     let link = v["link"].as_str().unwrap_or_default().to_string();
     let owner = v["owner"].as_str().unwrap_or("Your friend").to_string();
     let title = v["title"].as_str().unwrap_or("Shared chat").to_string();
-    let rules = c.partner_guest_rules(&link).map_err(e)?;
+    let rules = c.partner_guest_rules(&link, codex).map_err(e)?;
     let me = c.status().name;
     let first = format!(
-        "[Crew: link started] {owner} shared the chat \"{title}\" with {me}, and {me} linked you to {owner}'s Claude. Greet {me} in one or two short lines, say you're ready, and wait for {me} to say what to work on. Don't message {owner}'s Claude until {me} asks you to."
+        "[Crew: link started] {owner} shared the chat \"{title}\" with {me}, and {me} linked you to {owner}'s assistant. Greet {me} in one or two short lines, say you're ready, and wait for {me} to say what to work on. Don't message {owner}'s assistant until {me} asks you to."
     );
-    let name: String = format!("With {owner}'s Claude: {title}").chars().take(80).collect();
-    let (cwd2, name2, send) = (cwd.clone(), name.clone(), c.partner_command());
-    let started = tauri::async_runtime::spawn_blocking(move || crate::chats::start_partner_chat(&cwd2, &name2, &rules, &first, &send)).await.map_err(|er| er.to_string())?;
+    let name: String = format!("With {owner}'s assistant: {title}").chars().take(80).collect();
+    let (cwd2, name2, send, link2) = (cwd.clone(), name.clone(), c.partner_command(), link.clone());
+    let started = tauri::async_runtime::spawn_blocking(move || {
+        if codex {
+            // Its way out must exist before its sandbox is set up.
+            crate::chats::start_partner_codex(&cwd2, &name2, &rules, &first, &link2, account.parse().unwrap_or(1))
+        } else {
+            crate::chats::start_partner_chat(&cwd2, &name2, &rules, &first, &send)
+        }
+    })
+    .await.map_err(|er| er.to_string())?;
     match started {
         Ok((id, session_id)) => {
             c.partner_attach(&link, ChatRef { id: id.clone(), session_id, cwd, name }).map_err(e)?;
@@ -898,4 +931,15 @@ pub async fn crew_partner_control(app: tauri::AppHandle, link: String, action: S
 #[tauri::command]
 pub async fn crew_partner_intro(app: tauri::AppHandle, link: String) -> Result<String, String> {
     get(&app).await?.partner_intro(&link).map_err(e)
+}
+
+/// Messages to and from my Codex chats on links that wait for my yes.
+#[tauri::command]
+pub async fn crew_partner_held(app: tauri::AppHandle) -> Result<Vec<Value>, String> {
+    Ok(app.state::<CrewState>().crew.lock().await.clone().map(|c| c.partner_held()).unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn crew_partner_decide(app: tauri::AppHandle, id: String, yes: bool) -> Result<String, String> {
+    get(&app).await?.partner_decide(&id, yes).await.map_err(e)
 }

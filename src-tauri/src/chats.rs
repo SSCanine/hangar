@@ -648,6 +648,13 @@ pub fn start_partner_chat(cwd: &str, name: &str, rules: &str, first: &str, send:
     }
 }
 
+/// [`start_partner_chat`] with Codex: its sandbox keeps it in `cwd`, and Crew holds every message
+/// to and from it for its owner.
+pub fn start_partner_codex(cwd: &str, name: &str, rules: &str, first: &str, link: &str, profile: u8) -> Result<(String, String), String> {
+    let id = codex_chat::new_partner(cwd, name, first, profile, link, rules)?;
+    Ok((id.clone(), id))
+}
+
 /// The model a new chat started in a folder will use, and where that is set.
 #[derive(Serialize, Debug, PartialEq)]
 pub struct DefaultModel {

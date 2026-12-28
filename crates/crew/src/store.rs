@@ -39,6 +39,9 @@ pub struct State {
     /// Partner Claude links this machine joined, on chats someone else shares.
     #[serde(default)]
     pub joined: Vec<Joined>,
+    /// Messages to or from my Codex chats on a link, until I say yes or no.
+    #[serde(default)]
+    pub held: Vec<Held>,
     /// Folders this machine shares. Kept apart from `shares` so an older app can still read this file.
     #[serde(default)]
     pub folders: Vec<FolderShare>,
@@ -277,6 +280,20 @@ pub struct Link {
     #[serde(default)]
     pub intro_sent: bool,
     pub created: i64,
+}
+
+/// A message on a link that waits for this machine's person, because my chat on it is a Codex chat.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Held {
+    pub id: String,
+    pub link: String,
+    /// From my Codex to the other person's assistant; else from theirs to my Codex.
+    pub out: bool,
+    pub text: String,
+    pub at: i64,
+    /// I said yes, and the connection dropped before the answer: it may have arrived.
+    #[serde(default)]
+    pub unsure: bool,
 }
 
 /// A link this machine joined: my own Claude chat, linked to a chat `peer` shares with me.

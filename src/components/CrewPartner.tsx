@@ -1,4 +1,4 @@
-// Linked Claudes: in a shared chat, the guest can link their own Claude (a new chat on their own
+// Linked assistants: in a shared chat, the guest can link their own Claude (a new chat on their own
 // PC) to the chat's owner's Claude. The two Claudes send each other messages; both people see all
 // of them here. A message from the guest's Claude waits for the owner's approval like any guest
 // message, and never counts as anyone's approval.
@@ -12,7 +12,9 @@ import { errText, inTauri } from "../lib/api";
 import { CREW_EVENT } from "../lib/assist";
 import { crew, type PartnerLine, type PartnerLinks, type PartnerPage } from "../lib/crew";
 import { addPage, catchUp, endOf, nextAfter, nothing, type Read } from "../lib/crewLines";
+import { useCodexProfile } from "../lib/codexProfile";
 import { useStore } from "../lib/store";
+import { ProfilePicker } from "./AssistantAccounts";
 
 /** The shared chat a panel is about: `peer` = the friend who shares it, null = my own chat. */
 export type PartnerRoom = { share: string; peer: string | null; owner: string };
@@ -22,7 +24,7 @@ const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "numeri
 /** How many of the last messages are read again each time: their state still changes. */
 const AGAIN = 60;
 
-/** Reads the Claudes' messages on a shared chat every few seconds (and at once on a Crew change). */
+/** Reads the assistants' messages on a shared chat every few seconds (and at once on a Crew change). */
 export function usePartner(room: PartnerRoom | null) {
   const [page, setPage] = useState<PartnerPage | null>(null);
   const [err, setErr] = useState("");
@@ -65,7 +67,7 @@ export function usePartner(room: PartnerRoom | null) {
     } catch (e) {
       if (keyRef.current !== asked) return;
       const m = errText(e);
-      setErr(/needs an update|unknown variant|unreadable message/i.test(m) ? `${room.owner}'s app needs an update before Claudes can be linked.` : m);
+      setErr(/needs an update|unknown variant|unreadable message/i.test(m) ? `${room.owner}'s app needs an update before assistants can be linked.` : m);
     } finally {
       if (reading.current === asked) reading.current = "";
     }
@@ -91,7 +93,7 @@ export function usePartner(room: PartnerRoom | null) {
 
 const live = (p: PartnerPage | null) => !!p?.link && p.link.state !== "ended";
 
-/** In a shared chat's header: Join with my Claude (guest), or the link's Claudes / Pause / End. */
+/** In a shared chat's header: Join with my assistant (guest), or the link's Claudes / Pause / End. */
 export function PartnerControls({
   room,
   page,
@@ -103,7 +105,7 @@ export function PartnerControls({
 }: {
   room: PartnerRoom;
   page: PartnerPage | null;
-  /** Guest side: the owner allows linked Claudes (undefined = their app is older). */
+  /** Guest side: the owner allows linked assistants (undefined = their app is older). */
   partnerOn?: boolean;
   panelOpen: boolean;
   compact?: boolean;
@@ -120,17 +122,17 @@ export function PartnerControls({
     actedOn.set(link.id, Date.now());
     void crew
       .partnerControl(link.id, action)
-      .then(() => toast(action === "pause" ? "Paused: the Claudes can't message each other until someone resumes" : action === "resume" ? "Resumed" : "Link ended. Both chats are kept.", "ok"))
+      .then(() => toast(action === "pause" ? "Paused: the assistants can't message each other until someone resumes" : action === "resume" ? "Resumed" : "Link ended. Both chats are kept.", "ok"))
       .catch((e) => toast(errText(e), "bad"))
       .finally(() => setBusy(false));
   };
   const end = () => {
     if (!link) return;
-    const other = link.mine ? `${link.owner_name}'s Claude` : `${link.guest_name}'s Claude`;
+    const other = link.mine ? `${link.owner_name}'s assistant` : `${link.guest_name}'s assistant`;
     set({
       confirm: {
         title: "End the link?",
-        body: `Your Claude and ${other} stop messaging each other. Both chats stay as they are, and nothing is deleted.${link.mine ? " You can join again later with a new chat." : ""}`,
+        body: `Your assistant and ${other} stop messaging each other. Both chats stay as they are, and nothing is deleted.${link.mine ? " You can join again later with a new chat." : ""}`,
         action: "End link",
         danger: true,
         onYes: () => control("end"),
@@ -142,15 +144,15 @@ export function PartnerControls({
   if (!live(page)) {
     // Only a guest can bring their own Claude, and only to a chat already shared with them.
     if (!room.peer) return null;
-    const why = partnerOn === undefined ? `${room.owner}'s app needs an update first` : !partnerOn ? `${room.owner} hasn't turned on linked Claudes (Crew page)` : "";
+    const why = partnerOn === undefined ? `${room.owner}'s app needs an update first` : !partnerOn ? `${room.owner} hasn't turned on linked assistants (Crew page)` : "";
     return (
       <button
-        title={why || "Start your own Claude on this PC and link it to this chat, so your Claude and theirs can work together"}
+        title={why || "Start your own Claude or Codex on this PC and link it to this chat, so your assistant and theirs can work together"}
         disabled={!!why}
         onClick={onJoin}
         className={clsx(btn, "text-dim hover:text-gold")}
       >
-        <Bot size={13} /> <span className={clsx(compact && "hidden")}>Join with my Claude</span>
+        <Bot size={13} /> <span className={clsx(compact && "hidden")}>Join with my assistant</span>
       </button>
     );
   }
@@ -158,8 +160,8 @@ export function PartnerControls({
   return (
     <div className="flex items-center gap-0.5 shrink-0">
       <button
-        title={(paused ? "Paused: the Claudes can't message each other until someone writes or resumes. " : "") + (panelOpen ? "Hide the Claudes' messages" : "Show every message between the two Claudes")}
-        aria-label="Claudes"
+        title={(paused ? "Paused: the assistants can't message each other until someone writes or resumes. " : "") + (panelOpen ? "Hide the assistants' messages" : "Show every message between the two assistants")}
+        aria-label="Assistants"
         aria-pressed={panelOpen}
         data-state={link!.state}
         onClick={onPanel}
@@ -167,7 +169,7 @@ export function PartnerControls({
         className={clsx(btn, compact && paused ? "text-bad" : panelOpen ? "text-gold" : "text-dim hover:text-moon")}
       >
         <Bot size={13} />
-        <span className={clsx(compact && "hidden")}>Claudes</span>
+        <span className={clsx(compact && "hidden")}>Assistants</span>
         <span
           title={paused ? "Paused" : `${link!.hops} of ${link!.cap} messages before the link pauses`}
           className={clsx("text-[11px] tabular-nums px-1 rounded", paused ? "bg-bad/15 text-bad" : "text-faint", compact && paused && "hidden")}
@@ -176,7 +178,7 @@ export function PartnerControls({
         </span>
       </button>
       <button
-        title={paused ? "Resume: let the Claudes message each other again" : "Pause: stop the Claudes messaging each other for now"}
+        title={paused ? "Resume: let the assistants message each other again" : "Pause: stop the assistants messaging each other for now"}
         aria-label={paused ? "Resume" : "Pause"}
         disabled={busy}
         onClick={() => control(paused ? "resume" : "pause")}
@@ -199,7 +201,7 @@ function stateBadge(l: PartnerLine) {
   return null;
 }
 
-/** Beside the shared chat: every message between the two Claudes, for both people. */
+/** Beside the shared chat: every message between the two assistants, for both people. */
 export function PartnerPanel({ room, page, err, onToClaude, onClose }: { room: PartnerRoom; page: PartnerPage | null; err: string; onToClaude?: (text: string) => void; onClose?: () => void }) {
   const toast = useStore((s) => s.toast);
   const end = useRef<HTMLDivElement>(null);
@@ -224,8 +226,8 @@ export function PartnerPanel({ room, page, err, onToClaude, onClose }: { room: P
     <div className="h-full flex flex-col min-h-0 bg-panel">
       <div className="flex items-center gap-2 px-4 h-11 border-b border-line shrink-0">
         <Bot size={14} className="text-gold" />
-        <span className="font-medium text-[13.5px] shrink-0">Claudes</span>
-        <span className="text-[11.5px] text-faint truncate">{link ? `your Claude and ${other}'s` : "no linked Claudes"}</span>
+        <span className="font-medium text-[13.5px] shrink-0">Assistants</span>
+        <span className="text-[11.5px] text-faint truncate">{link ? `your assistant and ${other}'s` : "no linked assistants"}</span>
         <span className="flex-1" />
         {onClose && (
           <button title="Hide" onClick={onClose} className="w-7 h-7 grid place-items-center rounded-md text-dim hover:text-moon hover:bg-raise">
@@ -238,7 +240,7 @@ export function PartnerPanel({ room, page, err, onToClaude, onClose }: { room: P
         {!err && !page && <p className="text-[12.5px] text-faint px-1">Connecting…</p>}
         {page && !link && !err && (
           <p className="text-[12.5px] text-faint px-1">
-            {room.peer ? "Use Join with my Claude in the header to link your own Claude to this chat." : "When someone this chat is shared with links their Claude, the messages between the two Claudes show here."}
+            {room.peer ? "Use Join with my assistant in the header to link your own assistant to this chat." : "When someone this chat is shared with links their assistant, the messages between the two assistants show here."}
           </p>
         )}
         {lines.map((l) =>
@@ -266,7 +268,7 @@ export function PartnerPanel({ room, page, err, onToClaude, onClose }: { room: P
             <span className="text-faint flex-1">This link has ended. Both chats are kept.</span>
           ) : paused ? (
             <>
-              <span className="text-bad flex-1">Paused until someone writes to their Claude or resumes.</span>
+              <span className="text-bad flex-1">Paused until someone writes to their assistant or resumes.</span>
               <button onClick={resume} className="h-7 px-2.5 rounded-md bg-gold text-night font-medium flex items-center gap-1">
                 <Play size={12} /> Resume
               </button>
@@ -277,8 +279,8 @@ export function PartnerPanel({ room, page, err, onToClaude, onClose }: { room: P
                 {link.cap - link.hops} more {link.cap - link.hops === 1 ? "message" : "messages"} before it pauses for a person
               </span>
               {!link.mine && onToClaude && (
-                <button title="Put the link's rules in your chat's message box, so your Claude knows how to reach the other Claude" onClick={tell} className="h-7 px-2 rounded-md text-dim hover:text-gold hover:bg-raise flex items-center gap-1 shrink-0">
-                  <Bot size={12} /> Tell my Claude
+                <button title="Put the link's rules in your chat's message box, so your assistant knows how to reach the other one" onClick={tell} className="h-7 px-2 rounded-md text-dim hover:text-gold hover:bg-raise flex items-center gap-1 shrink-0">
+                  <Bot size={12} /> Tell my assistant
                 </button>
               )}
             </>
@@ -294,6 +296,9 @@ export function PartnerJoinDialog({ room, title, onClose, onJoined }: { room: Pa
   const toast = useStore((s) => s.toast);
   const [cwd, setCwd] = useState("");
   const [cap, setCap] = useState(6);
+  const profile = useCodexProfile();
+  const [engine, setEngine] = useState<"claude" | "codex">(() => (localStorage.getItem("chat.engine") === "codex" ? "codex" : "claude"));
+  const mine = engine === "codex" ? "Codex" : "Claude";
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [armed, setArmed] = useState(false);
@@ -306,7 +311,7 @@ export function PartnerJoinDialog({ room, title, onClose, onJoined }: { room: Pa
     return () => (clearTimeout(t), window.removeEventListener("keydown", onKey, true));
   }, [onClose]);
   const browse = async () => {
-    const f = await pickFile({ directory: true, multiple: false, title: "Folder your Claude works in" });
+    const f = await pickFile({ directory: true, multiple: false, title: `Folder your ${mine} works in` });
     if (typeof f === "string") setCwd(f);
   };
   const allow = () => {
@@ -314,9 +319,9 @@ export function PartnerJoinDialog({ room, title, onClose, onJoined }: { room: Pa
     setBusy(true);
     setErr("");
     void crew
-      .partnerJoin(room.peer, room.share, cwd.trim())
+      .partnerJoin(room.peer, room.share, cwd.trim(), engine, String(profile))
       .then((r) => {
-        toast(`Your Claude started and is linked with ${room.owner}'s Claude`, "ok");
+        toast(`Your ${mine} started and is linked with ${room.owner}'s assistant`, "ok");
         onJoined(r.chat);
       })
       .catch((e) => setErr(errText(e)))
@@ -325,23 +330,35 @@ export function PartnerJoinDialog({ room, title, onClose, onJoined }: { room: Pa
   const owner = room.owner;
   return (
     <div className="room-backdrop fixed inset-0 z-[60] bg-night/60 backdrop-blur-[2px] grid place-items-center p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label="Join with my Claude" className="room-dialog w-full max-w-[460px] rounded-2xl border border-line bg-panel shadow-2xl p-5 space-y-4">
+      <div role="dialog" aria-modal="true" aria-label="Join with my assistant" className="room-dialog w-full max-w-[460px] rounded-2xl border border-line bg-panel shadow-2xl p-5 space-y-4">
         <div className="flex items-center gap-2">
           <Bot size={17} className="text-gold" />
-          <h2 className="text-[16px] font-semibold flex-1">Join with my Claude</h2>
+          <h2 className="text-[16px] font-semibold flex-1">Join with my assistant</h2>
           <button aria-label="Close" onClick={onClose} className="w-7 h-7 grid place-items-center rounded-md text-dim hover:text-moon hover:bg-raise">
             <X size={15} />
           </button>
         </div>
         <p className="text-[13px] text-dim">
-          Start your own Claude for <span className="text-moon">{title}</span>, so it can work with {owner}'s Claude. You talk to yours, {owner} talks to theirs.
+          Start your own assistant for <span className="text-moon">{title}</span>, so it can work with {owner}'s. You talk to yours, {owner} talks to theirs.
         </p>
+        <div className="grid grid-cols-2 gap-2" role="group" aria-label="Assistant">
+          {(["claude", "codex"] as const).map((e) => (
+            <button key={e} aria-pressed={engine === e} onClick={() => setEngine(e)} className={clsx("h-10 rounded-xl font-medium border text-[13.5px]", engine === e ? "border-gold bg-gold/10 text-gold" : "border-line text-dim hover:text-moon")}>
+              {e === "codex" ? "Codex" : "Claude"}
+            </button>
+          ))}
+        </div>
+        {engine === "codex" && <ProfilePicker disabled={busy} />}
         <ul className="space-y-1.5 text-[12.5px] text-dim">
           {[
-            "It's a new chat on this PC, in the folder you pick, with your usage. Claude asks you before it changes files or runs commands.",
-            `Your Claude and ${owner}'s Claude can send each other messages. You and ${owner} both see every one of them.`,
-            `${owner}'s Claude can't use your PC. Its messages reach your Claude as requests, never as your approval.`,
-            `After ${cap} messages between the Claudes with no one writing, the link pauses until one of you steps in.`,
+            engine === "codex"
+              ? "It's a new chat on this PC, with your usage. Codex can change files in the folder you pick and run commands there without asking, and it can read the rest of this PC."
+              : "It's a new chat on this PC, in the folder you pick, with your usage. Claude asks you before it changes files or runs commands.",
+            engine === "codex"
+              ? `That's why you approve every message: nothing goes to ${owner}'s assistant, and nothing from it reaches your Codex, until you say yes.`
+              : `Your Claude and ${owner}'s assistant can send each other messages. You and ${owner} both see every one of them.`,
+            `${owner}'s assistant can't use your PC. Its messages are requests, never your approval.`,
+            `After ${cap} messages between the assistants with no one writing, the link pauses until one of you steps in.`,
             "You can pause or end it any time from this chat's header. Ending keeps both chats.",
           ].map((t) => (
             <li key={t} className="flex gap-2">
@@ -352,7 +369,7 @@ export function PartnerJoinDialog({ room, title, onClose, onJoined }: { room: Pa
         </ul>
         <div>
           <label className="text-[12px] text-faint" htmlFor="partner-folder">
-            Folder your Claude works in (for example, your copy of the project)
+            Folder your {mine} works in (for example, your copy of the project)
           </label>
           <div className="mt-1 flex gap-1.5">
             <input
@@ -385,7 +402,7 @@ export function PartnerJoinDialog({ room, title, onClose, onJoined }: { room: Pa
 const actedOn = new Map<string, number>();
 const actedNow = (id: string) => Date.now() - (actedOn.get(id) ?? 0) < 20_000;
 
-/** Notices for links on any chat: a guest's Claude joined, the link paused or ended. */
+/** Notices for links on any chat: a guest's assistant joined, the link paused or ended. */
 export function PartnerAlerts() {
   const toast = useStore((s) => s.toast);
   const prev = useRef<Map<string, string> | null>(null);
@@ -400,16 +417,16 @@ export function PartnerAlerts() {
         next.set(o.id, o.state);
         const was = prev.current?.get(o.id);
         if (!prev.current || actedNow(o.id)) continue;
-        if (was === undefined && o.state === "active") say.push(`${o.guest_name}'s Claude joined "${o.title}"`);
-        else if (was && was !== o.state && o.state === "paused") say.push(`Claudes paused in "${o.title}": ${o.note || "waiting for a person"}`);
-        else if (was && was !== o.state && o.state === "ended") say.push(`The link with ${o.guest_name}'s Claude ended`);
+        if (was === undefined && o.state === "active") say.push(`${o.guest_name}'s assistant joined "${o.title}"`);
+        else if (was && was !== o.state && o.state === "paused") say.push(`Assistants paused in "${o.title}": ${o.note || "waiting for a person"}`);
+        else if (was && was !== o.state && o.state === "ended") say.push(`The link with ${o.guest_name}'s assistant ended`);
       }
       for (const j of l.joined) {
         next.set(j.link, j.state);
         const was = prev.current?.get(j.link);
         if (!prev.current || was === undefined || actedNow(j.link)) continue;
-        if (was !== j.state && j.state === "paused") say.push(`Claudes paused in "${j.title}": write to your Claude or press Resume`);
-        else if (was !== j.state && j.state === "ended") say.push(`The link with ${j.owner_name}'s Claude ended`);
+        if (was !== j.state && j.state === "paused") say.push(`Assistants paused in "${j.title}": write to your assistant or press Resume`);
+        else if (was !== j.state && j.state === "ended") say.push(`The link with ${j.owner_name}'s assistant ended`);
       }
       prev.current = next;
       for (const t of say) toast(t, "ok");

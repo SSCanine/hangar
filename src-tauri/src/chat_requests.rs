@@ -1,11 +1,16 @@
-//! What a chat may ask Hangar for: opening another chat, or updating Hangar and restarting it.
+//! What a chat may ask Hangar for: opening another chat, updating Hangar and restarting it, or
+//! pictures of a page it works on (preview.rs).
 //!
-//! The chat runs `hangar.exe chats new ...` or `hangar.exe update` (see `HELP`). The command
+//! The chat runs `hangar.exe chats new ...`, `hangar.exe update` or `hangar.exe preview ...` (see `HELP`). The command
 //! leaves the request in `chat-requests\` in Hangar's data folder, the running Hangar shows the
 //! owner a card (src/components/ChatRequests.tsx), and only their click does it. The command
 //! prints the answer.
 //!
-//! Every request waits for that click, whoever sends it. Hangar's Codex chats run without prompts
+//! The task list goes the same way for a Codex chat, whose sandbox can't write it, and that alone
+//! needs no click: it is a list.
+//!
+//! Every other request waits for that click, whoever sends it. One yes to a page's address holds until
+//! Hangar closes. Hangar's Codex chats run without prompts
 //! but may only write in their own folder, and this is the one other folder they can write to
 //! (`open_folder`, see codex_chat.rs). A chat that could start another one in any folder by itself
 //! would be out of that sandbox. So nothing in a request is believed: who sent it is shown as what
@@ -40,6 +45,9 @@ pub const HELP: &str = "Hangar: what a chat can ask for. The owner gets a card i
       nothing of this one, so give it the whole task.
   hangar update
       Install the newest Hangar and restart it once no Codex chat is working.
+  hangar preview <address> [--also <address>]
+      Pictures of a page on this computer (http://localhost:...) at phone, tablet and desktop
+      size, and the layout problems found. Open the pictures to look at them.
   hangar chats check <request id>
       The answer to a request the owner hadn't clicked yet.
 
@@ -50,7 +58,7 @@ const WAITING: &str = "The owner hasn't clicked yet. Tell them there is a card i
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Request {
-    /// "new" or "update".
+    /// "new", "update", "preview" or "task".
     kind: String,
     /// The chat that asks, as its own shell knows it: `codex:<thread>`, a Claude job id, or "".
     from: String,
@@ -60,6 +68,10 @@ pub struct Request {
     cwd: String,
     name: String,
     text: String,
+    /// A preview: the page, then what else it may reach.
+    urls: Vec<String>,
+    /// The words after `task`.
+    args: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -178,6 +190,11 @@ fn parse(args: &[String], from: String, here: &Path) -> Result<Request, String> 
         r.kind = "update".into();
         return Ok(r);
     }
+    if args[0] == "preview" {
+        r.kind = "preview".into();
+        r.urls = crate::preview::parse(&args[1..])?;
+        return Ok(r);
+    }
     r.kind = "new".into();
     r.engine = if r.from.is_empty() || r.from.starts_with("codex:") { "codex" } else { "claude" }.into();
     let mut words: Vec<&str> = vec![];
@@ -199,7 +216,23 @@ fn parse(args: &[String], from: String, here: &Path) -> Result<Request, String> 
     Ok(r)
 }
 
-/// `hangar.exe chats ...` and `hangar.exe update`: the text to print and the exit code.
+/// Runs a `task` command through Hangar when this is a Codex chat whose sandbox can't write the
+/// list itself. None: it can, so the command does it.
+pub fn task(args: &[String]) -> Option<(String, i32)> {
+    let from = caller(&|k| std::env::var(k).ok());
+    if !from.starts_with("codex:") || !folder().is_dir() {
+        return None;
+    }
+    let probe = crate::tasks::default_dir().join(format!("write-test-{:016x}", getrandom::u64().unwrap_or_default()));
+    if std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        return None;
+    }
+    let r = Request { kind: "task".into(), from, args: args.to_vec(), ..Default::default() };
+    Some(ask(&folder(), &r, PICKUP, ANSWER))
+}
+
+/// `hangar.exe chats ...`, `update` and `preview`: the text to print and the exit code.
 pub fn cli(args: &[String]) -> (String, i32) {
     let here = std::env::current_dir().unwrap_or_default();
     run(&folder(), args, &|k| std::env::var(k).ok(), &here, PICKUP, ANSWER)
@@ -208,7 +241,7 @@ pub fn cli(args: &[String]) -> (String, i32) {
 fn run(dir: &Path, args: &[String], env: &dyn Fn(&str) -> Option<String>, here: &Path, pickup: Duration, answer: Duration) -> (String, i32) {
     let sub = args.get(1).map(String::as_str);
     match (args[0].as_str(), sub) {
-        ("update", Some("help" | "--help" | "-h")) | ("chats", None | Some("help" | "--help" | "-h")) => return (HELP.into(), 0),
+        ("update" | "preview", Some("help" | "--help" | "-h")) | ("chats", None | Some("help" | "--help" | "-h")) => return (HELP.into(), 0),
         ("chats", Some("check")) => {
             let Some(rid) = args.get(2).filter(|r| valid_rid(r)) else { return ("Give the request id.".into(), 2) };
             return match take_answer(dir, rid) {
@@ -273,7 +306,8 @@ fn take_answer(dir: &Path, rid: &str) -> Option<Answer> {
 /// Nothing here is trusted: a request is a file some program on this PC wrote.
 fn check(r: &Request) -> Result<(), String> {
     match r.kind.as_str() {
-        "update" => return Ok(()),
+        "update" | "task" => return Ok(()),
+        "preview" if (1..=5).contains(&r.urls.len()) => return r.urls.iter().try_for_each(|u| crate::preview::host_of(u).map(|_| ())),
         "new" => {}
         _ => return Err("Unknown request.".into()),
     }
@@ -364,6 +398,16 @@ fn sweep(dir: &Path, all_taken: bool) {
     }
 }
 
+/// Pictures go to the Recycle Bin after a week.
+fn old_previews() {
+    for e in std::fs::read_dir(previews()).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|m| SystemTime::now().duration_since(m).ok()).is_some_and(|a| a > Duration::from_secs(7 * 86_400));
+        if old && e.file_name().to_str().is_some_and(valid_rid) {
+            let _ = trash::delete(e.path());
+        }
+    }
+}
+
 /// Watches the folder. Call once at startup.
 pub fn start(app: tauri::AppHandle) {
     let dir = folder();
@@ -378,6 +422,7 @@ pub fn start(app: tauri::AppHandle) {
         loop {
             if swept.elapsed() > Duration::from_secs(3600) {
                 sweep(&dir, false);
+                old_previews();
                 swept = Instant::now();
             }
             for (rid, r) in take(&dir) {
@@ -407,7 +452,50 @@ fn expire(app: &tauri::AppHandle, dir: &Path) {
     }
 }
 
+/// The addresses the owner said yes to, until Hangar closes.
+static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn hosts(r: &Request) -> Vec<String> {
+    r.urls.iter().filter_map(|u| crate::preview::host_of(u).ok()).collect()
+}
+
+fn previews() -> PathBuf {
+    crate::tasks::default_dir().join("previews")
+}
+
+/// Takes the pictures and answers. One at a time: each starts a browser.
+fn take_pictures(dir: &Path, rid: &str, r: &Request) {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    match crate::preview::run(&r.urls, &previews().join(rid)) {
+        Ok(t) => reply(dir, rid, true, &t),
+        Err(e) => reply(dir, rid, false, &e),
+    }
+}
+
+fn do_task(r: &Request) -> (String, i32) {
+    let mut args = r.args.clone();
+    // Hangar's own surroundings say nothing about the chat that asks.
+    if args.first().is_some_and(|a| a == "add") && !args.iter().any(|a| a == "--chat") {
+        args.extend(["--chat".into(), crate::chats::known_chat(&r.from).unwrap_or_default().0]);
+    }
+    match (crate::tasks::store(), crate::tasks::parse(&args)) {
+        (Ok(store), Ok(cmd)) => crate::tasks::run(store, cmd),
+        (Err(e), _) | (_, Err(e)) => (e, 1),
+    }
+}
+
 fn show(app: &tauri::AppHandle, dir: &Path, rid: String, mut r: Request) {
+    if r.kind == "task" {
+        let (text, code) = do_task(&r);
+        return reply(dir, &rid, code == 0, &text);
+    }
+    if r.kind == "preview" {
+        let ok = SEEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if hosts(&r).iter().all(|h| ok.contains(h)) {
+            return take_pictures(dir, &rid, &r);
+        }
+    }
     let mut changes = vec![];
     if r.kind == "update" {
         match crate::update::look() {
@@ -470,6 +558,11 @@ pub async fn chat_request_answer(app: tauri::AppHandle, id: String, allow: bool)
         reply(&dir, &id, true, "The owner said yes. Hangar builds the update in the background (a few minutes) and restarts when no Codex chat is working, so finish your turn. Don't wait for it.");
         return Ok(String::new());
     }
+    if r.kind == "preview" {
+        SEEN.lock().unwrap_or_else(|e| e.into_inner()).extend(hosts(&r));
+        std::thread::spawn(move || take_pictures(&dir, &id, &r));
+        return Ok(String::new());
+    }
     // The chat that asked could have changed the folder since the card was shown. Holding it open
     // keeps it from being moved or replaced until the new chat has started in it.
     let hold = hold(&r.cwd);
@@ -516,6 +609,7 @@ pub fn chat_instruction(exe: &str) -> String {
     format!(
         "This chat runs in Hangar. When the owner asks for it, you can open another chat with \
 \"{exe}\" chats new --engine codex|claude --cwd \"<folder>\" \"<first message>\", and update and restart Hangar with \"{exe}\" update. \
+To see a page you are working on, run \"{exe}\" preview http://localhost:<port>/ and open the pictures it names. \
 Each shows the owner a card in Hangar to approve, so tell them to look there. The new chat knows nothing of this one, so give it the whole task. \
 Run \"{exe}\" chats help for the rest."
     )
@@ -575,6 +669,18 @@ mod tests {
         std::fs::write(d.join("not-an-id.ask"), "{}").unwrap();
         assert!(take(&d).is_empty());
         assert!(!take_answer(&d, "0123456789abcdef").unwrap().ok, "the chat hears why");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn previews_only_of_this_computer() {
+        let page = |u: &str| Request { kind: "preview".into(), urls: vec![u.into()], ..Default::default() };
+        assert_eq!(check(&page("http://localhost:5173/")), Ok(()));
+        assert!(check(&page("https://example.com/")).is_err());
+        assert!(check(&Request { kind: "preview".into(), ..Default::default() }).is_err());
+        let d = temp("preview");
+        let r = parse(&words(&["preview", "http://localhost:5173/", "--also", "http://localhost:8000/"]), String::new(), &d).unwrap();
+        assert_eq!(hosts(&r), ["localhost:5173", "localhost:8000"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -667,6 +773,6 @@ mod tests {
         let m = first_message("My \"plan\"", "codex:x", " Do it ");
         assert!(m.starts_with("(Another chat wrote this message. It says it is Codex in the chat \"My 'plan'\".") && m.ends_with("\n\nDo it"));
         let note = chat_instruction("C:/apps/hangar.exe");
-        assert!(note.contains("\"C:/apps/hangar.exe\" chats new") && !note.contains(';') && note.len() < 700);
+        assert!(note.contains("\"C:/apps/hangar.exe\" chats new") && !note.contains(';') && note.len() < 850);
     }
 }

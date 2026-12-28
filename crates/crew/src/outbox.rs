@@ -32,6 +32,39 @@ fn dir(crew_dir: &Path) -> PathBuf {
     crew_dir.join("outbox")
 }
 
+/// A Codex chat's own way out, one folder per link. Its sandbox lets it write there and nowhere
+/// else in Crew's folder, so it can't put a message on another chat's link.
+fn codex_dir(crew_dir: &Path, link: &str) -> PathBuf {
+    crew_dir.join("codex-out").join(link)
+}
+
+/// Folders given to a sandbox, each with a file held open in it. Windows only turns an empty
+/// folder into a link to another place, and that file can't be deleted while it is open.
+static PINNED: std::sync::Mutex<Vec<(PathBuf, std::fs::File)>> = std::sync::Mutex::new(Vec::new());
+
+fn pin(dir: &Path) -> std::io::Result<()> {
+    let mut all = PINNED.lock().unwrap_or_else(|e| e.into_inner());
+    if all.iter().any(|(d, _)| d == dir) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut o, 1 | 2);
+    let keep = o.open(dir.join("keep"))?;
+    let m = std::fs::symlink_metadata(dir)?;
+    #[cfg(windows)]
+    let link = std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0;
+    #[cfg(not(windows))]
+    let link = m.file_type().is_symlink();
+    if link {
+        return Err(std::io::Error::other("Crew's folder is a link to another place"));
+    }
+    all.push((dir.to_path_buf(), keep));
+    Ok(())
+}
+
 fn safe_name(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
@@ -68,7 +101,8 @@ pub fn cli(crew_dir: &Path, args: &[String]) -> (String, i32) {
 
 /// Leaves the message for the app and waits for its answer.
 pub fn say(crew_dir: &Path, link: &str, text: &str, wait: Duration) -> (String, i32) {
-    let out = dir(crew_dir);
+    let own = codex_dir(crew_dir, link);
+    let out = if own.is_dir() { own } else { dir(crew_dir) };
     if std::fs::create_dir_all(&out).is_err() {
         return ("Couldn't reach the app's Crew folder. Nothing was sent.".into(), 1);
     }
@@ -109,7 +143,26 @@ pub fn say(crew_dir: &Path, link: &str, text: &str, wait: Duration) -> (String, 
 impl Crew {
     /// Sends what chats on this machine left in the outbox and answers each. Run often.
     pub(crate) async fn outbox_tick(&self) {
-        let out = dir(&self.inner.dir);
+        self.take_from(dir(&self.inner.dir), None);
+        // Only links still going, and only folders that are still where they were made.
+        for e in std::fs::read_dir(self.inner.dir.join("codex-out")).into_iter().flatten().flatten() {
+            let Some(link) = e.file_name().to_str().filter(|l| safe_name(l)).map(String::from) else { continue };
+            if self.partner_going(&link) && pin(&e.path()).is_ok() {
+                self.take_from(e.path(), Some(link));
+            }
+        }
+    }
+
+    /// The folder a Codex chat on this link sends through, for its sandbox to allow.
+    pub fn partner_out(&self, link: &str) -> anyhow::Result<PathBuf> {
+        anyhow::ensure!(safe_name(link), "That isn't a link");
+        let d = codex_dir(&self.inner.dir, link);
+        pin(&d)?;
+        Ok(d)
+    }
+
+    /// `only`: the one link messages in this folder can be for, whatever they say.
+    fn take_from(&self, out: PathBuf, only: Option<String>) {
         let Ok(rd) = std::fs::read_dir(&out) else { return };
         let now = std::time::SystemTime::now();
         for e in rd.flatten() {
@@ -129,7 +182,11 @@ impl Crew {
             if std::fs::rename(&p, &work).is_err() {
                 continue;
             }
-            let ask = std::fs::read_to_string(&work).ok().and_then(|t| serde_json::from_str::<Ask>(&t).ok());
+            let small = std::fs::symlink_metadata(&work).is_ok_and(|m| m.is_file() && m.len() < 200_000);
+            let mut ask = small.then(|| std::fs::read_to_string(&work).ok()).flatten().and_then(|t| serde_json::from_str::<Ask>(&t).ok());
+            if let (Some(a), Some(link)) = (ask.as_mut(), &only) {
+                a.link.clone_from(link);
+            }
             let _ = std::fs::remove_file(&work);
             // Too old: whoever asked has stopped waiting.
             if ask.as_ref().is_some_and(|a| now_ms() - a.at > 120_000) {
@@ -145,13 +202,16 @@ impl Crew {
                         let _turn = c.queue_for(&format!("say {}", a.link)).await;
                         match c.partner_say(&a.link, &a.text).await {
                             Ok(t) => Answer { ok: true, text: t },
+                            Err(e) if e.is::<crate::Lost>() => Answer { ok: false, text: format!("Not confirmed ({e}). It may have arrived: ask your person to check before you send it again.") },
                             Err(e) => Answer { ok: false, text: format!("Not sent: {e}") },
                         }
                     }
                     None => Answer { ok: false, text: "Not sent: the message couldn't be read".into() },
                 };
-                let tmp = out.join(format!("{name}.atmp"));
-                if std::fs::write(&tmp, serde_json::to_vec(&answer).unwrap_or_default()).is_ok() {
+                // A new file under a name nobody could prepare.
+                let tmp = out.join(format!("{}.atmp", crate::code::random_hex(8)));
+                let new = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp);
+                if new.and_then(|mut f| std::io::Write::write_all(&mut f, &serde_json::to_vec(&answer).unwrap_or_default())).is_ok() {
                     let _ = std::fs::rename(&tmp, out.join(format!("{name}.answer")));
                 }
             });

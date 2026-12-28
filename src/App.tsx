@@ -22,6 +22,8 @@ import { ChatsView } from "./views/ChatsView";
 import { CrewView } from "./views/CrewView";
 import { NotesView } from "./views/NotesView";
 import { TasksView } from "./views/TasksView";
+import { SoundPickerView } from "./views/SoundPickerView";
+import { CrewHeld } from "./components/CrewHeld";
 import { crew } from "./lib/crew";
 import { InboxPanel } from "./components/InboxPanel";
 import { ConversationModal } from "./components/ConversationModal";
@@ -304,6 +306,7 @@ export default function App() {
           {view.type === "crew" && <CrewView />}
           {view.type === "notes" && <NotesView />}
           {view.type === "tasks" && <TasksView />}
+          {view.type === "soundpicker" && <SoundPickerView />}
           <ToolHost />
           {registry && view.type === "tool" && !registry.tools.some((t) => t.id === view.id) && (
             <div className="p-10 text-dim">That tool isn't in the tool list ({registryPath}).</div>
@@ -321,6 +324,7 @@ export default function App() {
       <ContextMenu />
       <DotMailSync />
       <Toasts />
+      <CrewHeld />
       <ChatRequests />
       <RoomAlerts />
       <PartnerAlerts />

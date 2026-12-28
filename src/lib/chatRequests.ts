@@ -4,7 +4,7 @@
 
 export interface ChatRequest {
   id: string;
-  kind: "new" | "update";
+  kind: "new" | "update" | "preview";
   from: string;
   engine: "codex" | "claude" | "";
   account: number;
@@ -19,6 +19,8 @@ export interface ChatRequest {
   /** The folder has Claude settings of its own. */
   folder_settings: boolean;
   changes: string[];
+  /** A preview: the page, then what else it may reach. */
+  urls: string[];
 }
 
 /** Who the request says it comes from: any program on this PC can write one. */

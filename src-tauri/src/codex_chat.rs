@@ -28,6 +28,17 @@ struct Record {
     archived: bool,
     stopped: bool,
     failed: bool,
+    /// Set for a chat linked with a friend's assistant through Crew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    partner: Option<Partner>,
+}
+
+/// Such a chat gets the link's rules, may write in its own folder and the link's way out, and has
+/// no network, no task list and no requests to Hangar.
+#[derive(Serialize, Deserialize, Clone)]
+struct Partner {
+    link: String,
+    rules: String,
 }
 
 struct Turn {
@@ -249,6 +260,18 @@ pub(super) fn read(id: &str, limit: usize, tools: bool) -> Result<Value, String>
 }
 
 pub(super) fn new(cwd: &str, name: &str, prompt: &str, profile: u8) -> Result<String, String> {
+    start(cwd, name, prompt, profile, None)
+}
+
+/// The chat for a Crew link. `rules` explains the link, `first` is its first message.
+pub(super) fn new_partner(cwd: &str, name: &str, first: &str, profile: u8, link: &str, rules: &str) -> Result<String, String> {
+    if !matches!(profile, 1 | 2) {
+        return Err("Pick Codex 1 or Codex 2.".into());
+    }
+    start(cwd, name, first, profile, Some(Partner { link: link.into(), rules: rules.into() }))
+}
+
+fn start(cwd: &str, name: &str, prompt: &str, profile: u8, partner: Option<Partner>) -> Result<String, String> {
     if cwd.trim().is_empty() {
         return Err("Choose a workspace before starting Codex.".into());
     }
@@ -277,6 +300,7 @@ pub(super) fn new(cwd: &str, name: &str, prompt: &str, profile: u8) -> Result<St
         archived: false,
         stopped: false,
         failed: false,
+        partner,
     };
     if prompt.trim().is_empty() {
         r.save()?;
@@ -604,9 +628,16 @@ impl Session {
             let prior = params["developerInstructions"].as_str().unwrap_or_default();
             params["developerInstructions"] = json!(format!("{prior}{guidance}"));
         }
-        if let Some(requests) = crate::chat_requests::open_folder() {
+        if let Some(p) = &r.partner {
+            // Not the owner's own extra folders either: a friend's assistant writes to this chat.
+            let out: Vec<String> = crate::crew_app::codex_out(&p.link).map(|d| d.display().to_string()).into_iter().collect();
+            params["developerInstructions"] = json!(format!("{}\n\n{}", p.rules, signature("Codex")));
+            params["config"] = json!({"sandbox_workspace_write.writable_roots": out, "sandbox_workspace_write.network_access": false});
+        } else if let Some(requests) = crate::chat_requests::open_folder() {
             let config = self.rpc(r, "config/read", json!({"cwd": r.cwd}))?;
-            if let Some(roots) = writable_roots(&config, &requests.display().to_string()) {
+            if let Some(mut roots) = writable_roots(&config, &requests.display().to_string()) {
+                // A chat shared through Crew answers its partner from its own folder.
+                roots.extend(crate::crew_app::codex_outs(&r.id).iter().map(|d| d.display().to_string()));
                 params["config"] = json!({"sandbox_workspace_write.writable_roots": roots});
                 let prior = params["developerInstructions"].as_str().unwrap_or_default();
                 params["developerInstructions"] = json!(format!("{prior}\n\n{}", crate::chat_requests::chat_instruction(&crate::tasks::exe_path())));
@@ -685,7 +716,7 @@ impl Session {
     }
 
     fn drive(&mut self, r: &mut Record, first: &Submission) -> Result<bool, String> {
-        let context = r.thread.is_none().then(|| {
+        let context = (r.thread.is_none() && r.partner.is_none()).then(|| {
             let mut note = format!("{}\n{}", signature("Codex"), crate::dots::INSTRUCTION);
             if super::track_tasks() {
                 note.push('\n');
@@ -831,7 +862,7 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         let ids = ["codex:1-00000000-0000-0000-0000-000000000001", "codex:1-00000000-0000-0000-0000-000000000002"];
         for id in ids {
-            Record { id: id.into(), cwd: String::new(), name: "Made-up chat".into(), thread: None, updated: 1, archived: false, stopped: false, failed: false }.save().unwrap();
+            Record { id: id.into(), cwd: String::new(), name: "Made-up chat".into(), thread: None, updated: 1, archived: false, stopped: false, failed: false, partner: None }.save().unwrap();
         }
         let archived = |id: &str| Record::load(id).unwrap().archived;
         let ask = |fingerprint: &str| Approval { fingerprint: fingerprint.into(), note: "What finished".into(), recycle: false, terminals: false };
@@ -929,6 +960,7 @@ mod tests {
             finished: None,
         };
         let mut record = Record {
+            partner: None,
             id: "mock".into(),
             name: "".into(),
             cwd: "".into(),
@@ -986,6 +1018,7 @@ mod tests {
             finished: None,
         };
         let mut record = Record {
+            partner: None,
             id: "mock".into(),
             name: "".into(),
             cwd: "".into(),

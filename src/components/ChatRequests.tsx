@@ -1,12 +1,13 @@
 // A chat asked Hangar for something (src-tauri/src/chat_requests.rs): the card to allow it, and the
 // small bar that follows an update a chat asked for and restarts Hangar once nothing is working.
 import clsx from "clsx";
-import { Download, Loader2, MessageSquarePlus, RotateCw } from "lucide-react";
+import { Download, Eye, Loader2, MessageSquarePlus, RotateCw } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import { api, errText, inTauri, type UpdateState } from "../lib/api";
 import { askedBy, mayDo, RETURN_KEY, restartWaits, returnTo, type ChatRequest } from "../lib/chatRequests";
 import { useStore } from "../lib/store";
+import { useOtherCard } from "./CrewHeld";
 
 const btn = "h-9 px-4 rounded-lg text-[13.5px] font-medium disabled:opacity-40";
 const COUNTDOWN = 10;
@@ -36,6 +37,7 @@ export function ChatRequests() {
   }, [set]);
 
   const card = cards[0];
+  useEffect(() => useOtherCard.setState({ on: !!card }), [card]);
   useEffect(() => {
     setArmed(false);
     if (!card?.id) return;
@@ -64,15 +66,26 @@ export function ChatRequests() {
 
   if (!card) return <UpdateBar key={follow} />;
   const isNew = card.kind === "new";
+  const isLook = card.kind === "preview";
+  const title = isLook ? "Take pictures of this page?" : isNew ? `Start a new ${card.engine === "codex" ? "Codex" : "Claude"} chat?` : card.changes.length ? "Update and restart Hangar?" : "Restart Hangar into the update?";
+  const Icon = isLook ? Eye : isNew ? MessageSquarePlus : Download;
   const engine = card.engine === "codex" ? `Codex ${card.account}` : "Claude";
   return (
-    <div role="dialog" aria-label={isNew ? "Start a new chat?" : "Update Hangar?"} className="room-dialog fixed z-[64] bottom-6 inset-x-0 mx-auto w-[min(560px,calc(100vw-32px))] rounded-2xl border border-gold/50 bg-panel shadow-2xl p-5 text-[13.5px]">
+    <div role="dialog" aria-label={title} className="room-dialog fixed z-[64] bottom-6 inset-x-0 mx-auto w-[min(560px,calc(100vw-32px))] rounded-2xl border border-gold/50 bg-panel shadow-2xl p-5 text-[13.5px]">
       <h2 className="text-[16px] font-semibold flex items-center gap-2">
-        {isNew ? <MessageSquarePlus size={17} className="text-gold" /> : <Download size={17} className="text-gold" />}
-        {isNew ? `Start a new ${card.engine === "codex" ? "Codex" : "Claude"} chat?` : card.changes.length ? "Update and restart Hangar?" : "Restart Hangar into the update?"}
+        <Icon size={17} className="text-gold" /> {title}
       </h2>
       <p className="text-dim mt-1">The request says it comes from {askedBy(card)}.</p>
-      {isNew ? (
+      {isLook ? (
+        <>
+          <ul className="mt-3 rounded-xl bg-night border border-line px-3 py-2 space-y-0.5 font-mono text-[12.5px] break-all">
+            {card.urls.map((u, i) => (
+              <li key={u}>{u}{i > 0 && <span className="font-sans text-faint"> (the page may use it)</span>}</li>
+            ))}
+          </ul>
+          <p className="text-dim mt-3">Hangar opens it in a hidden browser without your sign-ins, takes pictures at phone, tablet and desktop size, and gives them to the assistant. Your yes counts for {card.urls.length > 1 ? "these addresses" : "this address"} until Hangar closes.</p>
+        </>
+      ) : isNew ? (
         <>
           <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
             <dt className="text-faint">Folder</dt>
@@ -104,7 +117,7 @@ export function ChatRequests() {
           No
         </button>
         <button className={clsx(btn, "bg-gold text-night")} disabled={!armed || busy} onClick={() => void answer(true)}>
-          {busy ? "Starting…" : isNew ? "Start chat" : card.changes.length ? "Update and restart" : "Restart"}
+          {busy ? "Starting…" : isLook ? "Take pictures" : isNew ? "Start chat" : card.changes.length ? "Update and restart" : "Restart"}
         </button>
       </div>
     </div>

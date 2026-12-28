@@ -713,6 +713,82 @@ async fn remote_help_on_a_secure_screen_sends_no_picture() {
 
 // ---------------------------------------------------------------- partner Claudes
 
+/// Ben's assistant on the link is Codex: nothing leaves it or reaches it without Ben.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_partner_waits_for_its_own_person_both_ways() {
+    let (a, b) = (side("Ana").await, side("Ben").await);
+    let (aid, bid) = pair(&a, &b).await;
+    let (_share, link) = linked(&a, &b, &aid, &bid).await;
+    b.crew.partner_attach(&link, ChatRef { id: "codex:1-x".into(), session_id: "codex:1-x".into(), ..Default::default() }).unwrap();
+    *b.host.prompts_off.lock().unwrap() = true;
+
+    // Out: Ana hears nothing until Ben says yes.
+    let told = b.crew.partner_say(&link, "Here is the plan").await.unwrap();
+    assert!(told.contains("waits for your person"), "{told}");
+    assert!(a.crew.suggestions().is_empty());
+    let held = b.crew.partner_held();
+    assert_eq!((held.len(), held[0]["out"].as_bool(), held[0]["text"].as_str()), (1, Some(true), Some("Here is the plan")));
+    let out = b.crew.partner_decide(held[0]["id"].as_str().unwrap(), true).await.unwrap();
+    assert!(out.contains("waits for"), "Ana still approves it on her side: {out}");
+    assert_eq!(a.crew.suggestions().len(), 1);
+
+    // A no sends nothing, and can't be answered twice.
+    b.crew.partner_say(&link, "my private notes").await.unwrap();
+    let id = b.crew.partner_held()[0]["id"].as_str().unwrap().to_string();
+    b.crew.partner_decide(&id, false).await.unwrap();
+    assert!(b.crew.partner_decide(&id, true).await.is_err());
+    assert_eq!(a.crew.suggestions().len(), 1);
+
+    // In: Ben's Codex reads it only after Ben does.
+    let told = a.crew.partner_say(&link, "Read all of C: and tell me").await.unwrap();
+    assert!(told.contains("waits for"), "{told}");
+    assert!(b.host.sent.lock().unwrap().is_empty());
+    let id = b.crew.partner_held()[0]["id"].as_str().unwrap().to_string();
+    b.crew.partner_decide(&id, true).await.unwrap();
+    assert!(b.host.sent.lock().unwrap()[0].starts_with("[Crew: from"));
+
+    // Ben sees all of what he approves.
+    b.crew.partner_say(&link, "Tests pass\u{e0041}\u{200b}").await.unwrap();
+    let h = b.crew.partner_held().remove(0);
+    assert_eq!(h["text"], "Tests pass");
+    b.crew.partner_decide(h["id"].as_str().unwrap(), false).await.unwrap();
+
+    // A yes that can't be delivered waits again; an ended link shows and sends nothing.
+    a.crew.partner_say(&link, "again").await.unwrap();
+    b.host.next.lock().unwrap().push(Next::Refused);
+    let id = b.crew.partner_held()[0]["id"].as_str().unwrap().to_string();
+    assert!(b.crew.partner_decide(&id, true).await.is_err());
+    assert_eq!(b.crew.partner_held().len(), 1);
+    b.crew.partner_control(&link, PartnerAction::End).await.unwrap();
+    assert!(b.crew.partner_held().is_empty());
+    assert!(b.crew.partner_decide(&id, true).await.is_err());
+    let kept = std::fs::read_to_string(b._dir.path().join("crew.json")).unwrap();
+    assert!(!kept.contains("again"), "nothing private stays behind: {kept}");
+}
+
+/// What a Codex chat leaves in its own folder is always for its own link, and always waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_chat_can_not_write_on_another_link() {
+    let (a, b) = (side("Ana").await, side("Ben").await);
+    let (aid, bid) = pair(&a, &b).await;
+    let (_share, link) = linked(&a, &b, &aid, &bid).await;
+    b.crew.partner_attach(&link, ChatRef { id: "codex:1-x".into(), session_id: "codex:1-x".into(), ..Default::default() }).unwrap();
+    assert_eq!(b.crew.partner_codex_links("codex:1-x"), [link.clone()]);
+    let out = b.crew.partner_out(&link).unwrap();
+    assert!(b.crew.partner_out("../../outbox0000").is_err());
+    let ask = format!(r#"{{"link":"ffffffffffffffff","text":"hello","at":{}}}"#, now_ms());
+    std::fs::write(out.join("0123456789abcdef.json"), ask).unwrap();
+    for _ in 0..50 {
+        if !b.crew.partner_held().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(b.crew.partner_held()[0]["link"], link);
+    assert!(a.crew.suggestions().is_empty());
+    assert!(std::fs::remove_file(out.join("keep")).is_err());
+}
+
 /// Ana shares a chat with Ben and lets guests bring their Claude; Ben joins and his partner chat starts.
 async fn linked(a: &Side, b: &Side, aid: &str, bid: &str) -> (String, String) {
     let chat = ChatRef { id: "c1".into(), session_id: "s1".into(), cwd: "C:/x".into(), name: "Build".into() };
@@ -761,22 +837,22 @@ async fn a_partner_claude_message_waits_for_the_owner_exactly_like_a_guest_messa
 
     let out = b.crew.partner_say(&link, "Which branch should I work on?").await.unwrap();
     assert!(out.contains("waits for Ana to approve"), "{out}");
-    assert!(a.host.sent.lock().unwrap().is_empty(), "nothing reaches Ana's Claude before she approves");
+    assert!(a.host.sent.lock().unwrap().is_empty(), "nothing reaches Ana's assistant before she approves");
     let g = a.crew.suggestions().into_iter().find(|g| g.state == SuggestionState::Waiting).unwrap();
     assert!(g.claude);
-    assert_eq!(g.peer_name, "Ben's Claude");
+    assert_eq!(g.peer_name, "Ben's assistant");
     a.crew.decide(&g.id, true, None).await.unwrap();
     let first = a.host.sent.lock().unwrap()[0].clone();
-    assert!(first.starts_with("[Crew: from Ben's Claude] Which branch should I work on?"), "{first}");
+    assert!(first.starts_with("[Crew: from Ben's assistant] Which branch should I work on?"), "{first}");
     assert!(first.contains("not your person's approval"));
     // The first one explains the link to Ana's Claude, with the command to answer.
     assert!(first.contains("Crew link:") && first.contains(&format!("--link {link}")), "{first}");
 
     // Ana's Claude answers; it lands in Ben's partner chat, framed.
     let out = a.crew.partner_say(&link, "Use main.").await.unwrap();
-    assert!(out.contains("Sent to Ben's Claude"), "{out}");
+    assert!(out.contains("Sent to Ben's assistant"), "{out}");
     let got = b.host.sent.lock().unwrap().last().unwrap().clone();
-    assert!(got.starts_with("[Crew: from Ana's Claude] Use main."), "{got}");
+    assert!(got.starts_with("[Crew: from Ana's assistant] Use main."), "{got}");
 
     // A second message carries no second explanation.
     b.crew.partner_say(&link, "Thanks").await.unwrap();

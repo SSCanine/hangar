@@ -12,6 +12,14 @@ pub struct ChatRef {
     pub name: String,
 }
 
+impl ChatRef {
+    /// A Codex chat. It runs without permission prompts, so nothing goes from it to another person's
+    /// assistant, or from theirs into it, without this machine's person (see `partner.rs`).
+    pub fn is_codex(&self) -> bool {
+        [&self.id, &self.session_id].iter().any(|s| s.trim().to_ascii_lowercase().starts_with("codex:"))
+    }
+}
+
 /// One message in a chat.
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub struct ChatLine {

@@ -29,6 +29,8 @@ mod panel;
 mod pcsound;
 mod ptt;
 mod phone;
+mod preview;
+mod sound_picker;
 mod procs;
 mod programs;
 mod recent;
@@ -57,7 +59,8 @@ pub fn cli(args: &[String]) -> Option<i32> {
             attach_console();
             let store = tasks::Tasks::new(tasks::default_dir().join("tasks.json"));
             match tasks::parse(&args[2..]) {
-                Ok(cmd) => tasks::run(&store, cmd),
+                // In a Codex chat's sandbox the running Hangar writes the list.
+                Ok(cmd) => chat_requests::task(&args[2..]).unwrap_or_else(|| tasks::run(&store, cmd)),
                 Err(e) => (format!("{e}\n\n{}", tasks::USAGE), 2),
             }
         }
@@ -68,7 +71,7 @@ pub fn cli(args: &[String]) -> Option<i32> {
             crew::outbox::cli(&crew_app::cli_dir(&context().config().identifier), &args[2..])
         }
         // `hangar.exe chats new ...` and `hangar.exe update`: a chat asks the running Hangar.
-        Some("chats" | "update") => {
+        Some("chats" | "update" | "preview") => {
             attach_console();
             chat_requests::cli(&args[1..])
         }
@@ -266,6 +269,12 @@ pub fn run() {
             update::update_restart_cancel,
             chats::codex_working,
             chat_requests::chat_requests,
+            sound_picker::picker_folders,
+            sound_picker::picker_set_folders,
+            sound_picker::picker_search,
+            sound_picker::picker_read,
+            sound_picker::picker_online,
+            sound_picker::picker_import,
             chat_requests::chat_request_answer,
             closeout::chats_procs,
             closeout::chats_close,
@@ -375,6 +384,8 @@ pub fn run() {
             crew_app::crew_partner_join,
             crew_app::crew_partner_control,
             crew_app::crew_partner_intro,
+            crew_app::crew_partner_held,
+            crew_app::crew_partner_decide,
             crew_app::crew_assist_request,
             crew_app::crew_assist_answer,
             crew_app::crew_assist_ask,

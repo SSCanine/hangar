@@ -440,6 +440,9 @@ impl Crew {
         let mut st = self.lock();
         let mut next = st.clone();
         let out = f(&mut next)?;
+        // What waits on a link that is over is private text nobody will send: it goes with the link.
+        let going: Vec<String> = next.links.iter().filter(|l| l.state != store::LinkState::Ended).map(|l| l.id.clone()).chain(next.joined.iter().filter(|j| j.state != store::LinkState::Ended).map(|j| j.link.clone())).collect();
+        next.held.retain(|h| going.contains(&h.link));
         store::save(&self.inner.dir, &next).context("couldn't save Crew's settings")?;
         *st = next;
         Ok(out)
@@ -754,10 +757,23 @@ async fn exchange(conn: &Connection, req: &Request, blob: &[u8]) -> Result<(Valu
     exchange_max(conn, req, blob, wire::MAX_BLOB).await
 }
 
+/// The connection went away after something was sent and before the answer came: it may have
+/// arrived. Every other error means it didn't.
+#[derive(Debug)]
+pub(crate) struct Lost(String);
+
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Lost {}
+
 async fn exchange_max(conn: &Connection, req: &Request, blob: &[u8], max: u64) -> Result<(Value, Vec<u8>)> {
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| anyhow!("connection lost: {e}"))?;
-    wire::write_frame(&mut send, req, blob).await?;
-    let (v, n): (Value, u64) = wire::read_head(&mut recv).await?;
+    let lost = |e: anyhow::Error| anyhow::Error::new(Lost(e.to_string()));
+    wire::write_frame(&mut send, req, blob).await.map_err(lost)?;
+    let (v, n): (Value, u64) = wire::read_head(&mut recv).await.map_err(lost)?;
     if n > max {
         bail!("the other side sent more than it said");
     }

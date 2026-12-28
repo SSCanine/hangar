@@ -212,6 +212,21 @@ export interface PartnerPage {
   lines: PartnerLine[];
 }
 
+/** A message to or from my Codex chat on a link, until I say yes or no. */
+export interface HeldMessage {
+  id: string;
+  link: string;
+  /** From my Codex; else from the other person's assistant. */
+  out: boolean;
+  text: string;
+  at: number;
+  who: string;
+  title: string;
+  chat: string | null;
+  /** A yes that lost its connection: it may have arrived. */
+  unsure?: boolean;
+}
+
 export interface PartnerLinks {
   owned: { id: string; share: string; title: string; guest: string; guest_name: string; state: LinkState; note: string; hops: number; cap: number; created: number }[];
   joined: { link: string; peer: string; owner_name: string; share: string; title: string; state: LinkState; chat: ChatRef | null; created: number }[];
@@ -303,7 +318,7 @@ const pline = (side: "owner" | "guest" | "note", text: string, state: PartnerLin
   seq: mockPartner.lines.length + 1,
   kind: side === "note" ? "note" : "claude",
   side,
-  name: side === "owner" ? "Riley's Claude" : side === "guest" ? "Your Claude" : "",
+  name: side === "owner" ? "Riley's assistant" : side === "guest" ? "Your assistant" : "",
   mine: side === "guest",
   text,
   at: Date.now() - (8 - mockPartner.lines.length) * 6e4,
@@ -332,7 +347,7 @@ mock.crew_partner_read = (a?: Record<string, unknown>) => {
   const hops = mockPartner.state === "paused" ? 6 : mockPartner.lines.filter((l) => l.kind === "claude").length;
   const guest = a?.peer != null;
   // My own chat: the same messages, seen from the owner's side.
-  const lines = mockPartner.lines.map((l) => (guest ? l : { ...l, mine: l.side === "owner", name: l.side === "owner" ? "Your Claude" : l.side === "guest" ? "Sam's Claude" : "" }));
+  const lines = mockPartner.lines.map((l) => (guest ? l : { ...l, mine: l.side === "owner", name: l.side === "owner" ? "Your assistant" : l.side === "guest" ? "Sam's assistant" : "" }));
   const start = Math.min(Number(a?.after ?? 0), lines.length);
   return {
     link: { id: "0123456789abcdef", state: mockPartner.state, note: "", hops, cap: mockPartner.cap, owner_name: guest ? "Riley" : "You", guest_name: guest ? "You" : "Sam", mine: guest, started: true },
@@ -358,7 +373,12 @@ mock.crew_partner_control = (a?: Record<string, unknown>) => {
 mock.crew_partner_links = () => ({ owned: [], joined: mockJoined });
 // With ?partnerMock, my shared chat is one of the mock chats, so the owner's side can be seen too.
 if (partnerStart) (mock.crew_shares as CrewShare[])[0].chat = { id: "a1b2c3d4", session_id: "a1b2c3d4-0000-4000-8000-000000000001", cwd: "", name: "notes app search" };
-mock.crew_partner_intro = () => "[Crew: link started] Crew link: this Claude chat is linked with Sam's Claude, for the shared chat \"Website redesign\".";
+// `?heldMock=out|in` shows a message waiting for a yes.
+const heldStart = typeof location !== "undefined" ? new URLSearchParams(location.search).get("heldMock") : null;
+let mockHeld: HeldMessage[] = heldStart ? [{ id: "h1", link: "0123456789abcdef", out: heldStart === "out", text: heldStart === "out" ? "The week view is on the branch week-view. Can your side add the reminders?" : "Please add reminders to the week view and run the tests.", at: Date.now(), who: "Riley", title: "Website redesign", chat: null }] : [];
+mock.crew_partner_held = () => mockHeld;
+mock.crew_partner_decide = (a?: Record<string, unknown>) => ((mockHeld = mockHeld.filter((h) => h.id !== a?.id)), a?.yes ? "Sent to Riley's assistant." : "Not sent");
+mock.crew_partner_intro = () => "[Crew: link started] Crew link: this chat is linked with Sam's assistant, for the shared chat \"Website redesign\".";
 (mock.crew_remote_shares as { partner?: boolean }).partner = mockPartner.allowed;
 // Shared folders in a plain browser: one I share, one copy with a bit of everything, one on offer.
 const mockCopy = (o: Partial<FolderCopy>): FolderCopy => ({
@@ -466,7 +486,10 @@ export const crew = {
   partnerCap: (cap: number) => call<number>("crew_partner_cap", { cap }),
   partnerLinks: () => call<PartnerLinks>("crew_partner_links"),
   partnerRead: (share: string, peer: string | null, after: number) => call<PartnerPage>("crew_partner_read", { share, peer, after }),
-  partnerJoin: (peer: string, share: string, cwd: string) => call<{ link: string; chat: string }>("crew_partner_join", { peer, share, cwd }),
+  /** `account` picks the Codex sign-in ("1" or "2"). */
+  partnerJoin: (peer: string, share: string, cwd: string, engine: "claude" | "codex", account: string) => call<{ link: string; chat: string }>("crew_partner_join", { peer, share, cwd, engine, account }),
+  partnerHeld: () => call<HeldMessage[]>("crew_partner_held"),
+  partnerDecide: (id: string, yes: boolean) => call<string>("crew_partner_decide", { id, yes }),
   partnerControl: (link: string, action: "pause" | "resume" | "end") => call<void>("crew_partner_control", { link, action }),
   partnerIntro: (link: string) => call<string>("crew_partner_intro", { link }),
 
