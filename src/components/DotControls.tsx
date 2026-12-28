@@ -67,7 +67,7 @@ export function DotComposer({ slot, select, prompt, edit, blocked }: {
       {dotSlots.map(n => <button key={n} type="button" className={n === slot ? solid : soft}
         aria-pressed={n === slot} onClick={() => select(n)}>Dot {n}</button>)}
     </div>
-    <p className="text-dim">Sign in once per profile with the corresponding ChatGPT account. Dot can choose when to involve Codex or ChatGPT. Delegated work uses your plan.</p>
+    <p className="text-dim">Sign in once per profile with the corresponding ChatGPT account. Research stays with Dot unless you request another agent. Extra tasks can use your plan limits.</p>
     <button type="button" className={soft} onClick={() => void openDot(slot).catch(e => toast(errText(e), "bad"))}>
       <ExternalLink size={14} /> Open Dot {slot} without copying</button>
     <textarea autoFocus rows={6} value={prompt} aria-label="Dot task" onChange={e => edit(e.target.value)}

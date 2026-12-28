@@ -1,4 +1,4 @@
-import { DotMailDialog, DotInbox } from "../components/DotMail";
+import { DotMailDialog, DotInbox, DotOrigin, DotBriefs } from "../components/DotMail";
 import { DotChoices, DotComposer } from "../components/DotControls";
 import { requestDotCard, type DotSlot } from "../lib/dotCore";
 import { CrewFile } from "../components/CrewFile";
@@ -474,11 +474,13 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
           {msgs === null && !err && <p className="text-dim text-[13.5px]">Loading the conversation…</p>}
           {err && <p className="text-dim text-[13.5px]">{err}</p>}
           {msgs?.length === 0 && pending.length === 0 && <p className="text-dim text-[13.5px]">No messages yet.</p>}
+          <DotOrigin.Provider value={readOnly ? undefined : c.id}>
           <DuetSendContext.Provider value={duetSend}>
             {blocks(msgs ?? []).map((b, i) =>
               b.kind === "tools" ? <Steps key={i} lines={b.lines} /> : <Bubble key={i} m={b.m} speakId={replyKey(c.id, b.m.at, i)} speakSource={{ label: c.name || c.id, chat: { id: c.id, session_id: c.session_id } }} />,
             )}
           </DuetSendContext.Provider>
+          </DotOrigin.Provider>
           {pending.map((p) => (
             <div key={p.key} className={clsx(p.state === "failed" && "opacity-90")}>
               <Bubble m={{ role: "user", text: p.text, at: "" }} note={p.idleOnly && (p.state === "waiting" || p.state === "sending") ? "Queued for the next Codex turn" : OUT_NOTE[p.state]} />
@@ -541,6 +543,8 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
                   Make Dot card
                 </button>
               </div>
+              <DotBriefs origin={c.id} blocked={!!draft || !!att.files.length || att.busy}
+                draft={(text) => setDraft((current) => current || text)} />
               <AttachBar files={att.files} busy={att.busy} onRemove={att.remove} />
               <div className="flex items-end gap-2">
                 <textarea

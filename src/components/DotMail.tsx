@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, CircleDot, ChevronLeft, Mail, Plus, RefreshCw, Send, Settings2, X } from "lucide-react";
 import { closeMail, draftKey, mailAction, showMail, startMailSync, useMail, writeMailDraft } from "../lib/dotMail";
-import { mailState, mailText, reviewMail, threadOrder, type Mailbox } from "../lib/dotMailCore";
+import { reviewing, sourceBriefs, mailState, mailText, reviewMail, threadOrder, type Mailbox } from "../lib/dotMailCore";
 import { dotSlots, type DotSlot } from "../lib/dotCore";
 
 const chip =
@@ -29,12 +29,15 @@ export function DotInbox() {
     </button>
   );
 }
+export const DotOrigin = createContext<string | undefined>(undefined);
+
 export function MailLaunch({ slot, body, blocked }: { slot?: DotSlot; body: string; blocked?: boolean }) {
   const slots = useMail((s) => s.slots);
+  const origin = useContext(DotOrigin);
   return (
     <>
       {(slot ? [slot] : dotSlots).map((n) => (
-        <button key={n} type="button" disabled={blocked} className={plain} onClick={() => showMail(n, "", body)}>
+        <button key={n} type="button" disabled={blocked} className={plain} onClick={() => showMail(n, "", body, false, origin)}>
           <Mail size={14} />
           {slots[n].box?.owner ? "Chat by email" : "Set up email"} · Dot {n}
         </button>
@@ -150,6 +153,7 @@ function Inbox({ slot, id, setup, local, openLocal }: Props & { slot: DotSlot; i
   const { box, busy, error } = useMail((s) => s.slots[slot]);
   const key = draftKey(slot, id);
   const draft = useMail((s) => s.drafts[key] ?? "");
+  const origin = useMail((s) => s.sources[key]);
   const [review, setReview] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
@@ -173,7 +177,7 @@ function Inbox({ slot, id, setup, local, openLocal }: Props & { slot: DotSlot; i
     if (blocked) return;
     const body = mailText(draft);
     const request = crypto.randomUUID();
-    const result = await mailAction(slot, "send", { id, body, request, expected: last?.id ?? "" });
+    const result = await mailAction(slot, "send", { id, body, request, expected: last?.id ?? "", ...(!id && origin ? { origin } : {}) });
     const current = useMail.getState();
     const record = (result ?? current.slots[slot].box)?.threads.find((t) => t.id === (id || request));
     if (!result && !record?.messages.some((m) => m.id === request && m.uncertain)) return;
@@ -357,8 +361,8 @@ function Inbox({ slot, id, setup, local, openLocal }: Props & { slot: DotSlot; i
               <div className="flex items-center gap-3">
                 <p className="flex-1 text-xs leading-relaxed text-dim">
                   {draft.length > 11000 ? [...draft].length + " / 12000 characters. " : ""}Only the text above goes
-                  to {box.dot}. Replies sync every 90 seconds while the app is open. Check Gmail for separate or
-                  unmatched replies.
+                  to {box.dot}. {origin && "A reply will be available to review in the requesting chat. "}
+                  Checks every 10 seconds for five minutes after sending, then every 90 seconds while open.
                 </p>
                 <button className={primary + " shrink-0"} disabled={blocked} onClick={() => void send()}>
                   <Send size={14} />
@@ -371,4 +375,55 @@ function Inbox({ slot, id, setup, local, openLocal }: Props & { slot: DotSlot; i
       </div>
     </dialog>
   );
+}
+
+/** Keep verified replies in the source conversation, outside the transcript
+ * and the model context until the user asks for a second pass. */
+export function DotBriefs({ origin, blocked, draft }: {
+  origin: string;
+  blocked: boolean;
+  draft: (text: string) => void;
+}) {
+  const slots = useMail(s => s.slots);
+  const [open, setOpen] = useState(false);
+  const briefs = dotSlots.flatMap(slot =>
+    sourceBriefs(slots[slot].box?.threads ?? [], origin).map(thread => ({ slot, thread }))
+  ).sort((a, b) => b.thread.messages.at(-1)!.at - a.thread.messages.at(-1)!.at);
+  if (!briefs.length) return null;
+  const unread = briefs.filter(b => b.thread.unread).length;
+  const latest = briefs[0];
+  const status = unread ? unread + " new" : mailState(latest.thread);
+  return <div className="mb-2 rounded-xl border border-line bg-raise/60 text-xs">
+    <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
+      className="flex w-full items-center gap-2 px-3 py-2 text-left text-dim hover:text-moon">
+      <Mail size={14} className="shrink-0 text-gold" />
+      <strong className="text-moon">Dot research</strong>
+      <span className="flex-1 truncate">{latest.thread.title}</span>
+      <span className="shrink-0 text-gold">{status}</span>
+      <span aria-hidden>{open ? "−" : "+"}</span>
+    </button>
+    {open && <div className="max-h-48 space-y-2 overflow-auto border-t border-line p-2">
+      {briefs.map(({ slot, thread }) => {
+        const last = thread.messages.at(-1)!;
+        const ready = !last.mine && !thread.messages.some(m => m.uncertain);
+        return <div key={slot + ":" + thread.id} className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => showMail(slot, thread.id)}
+            className="min-w-0 flex-1 truncate text-left text-moon hover:text-gold" title={thread.title}>
+            Dot {slot} · {thread.title}
+          </button>
+          {slots[slot].error && <span className="text-warn">Check connection</span>}
+          {ready ? <button type="button" className={plain} disabled={blocked}
+            title="Prepare a verification request in this chat. You can edit it before sending."
+            onClick={() => {
+              const text = reviewing(thread, crypto.randomUUID());
+              if (!text) { showMail(slot, thread.id); return; }
+              draft(text);
+              setOpen(false);
+            }}>Draft review here</button> : <span className="text-dim">{mailState(thread)}</span>}
+        </div>;
+      })}
+      <p className="text-dim">{blocked ? "Finish your current draft or attachments first." :
+        "Open a title to read the thread. Review drafts stay unsent until you send them."}</p>
+    </div>}
+  </div>;
 }
