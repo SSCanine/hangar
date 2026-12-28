@@ -57,7 +57,16 @@ fn codex_messages(_app: &tauri::AppHandle, chat: &ChatRef) -> Result<Vec<ChatLin
 }
 
 fn device_counts() -> Value {
-    crew::codex_counts((1..=2).filter_map(|p| crate::accounts::codex_home(p).ok()).collect())
+    let profiles:Vec<_>=(1..=2).filter_map(|p| crate::accounts::codex_home(p).ok().map(|home|(p.to_string(),home))).collect();
+    let (ids, roots): (Vec<_>,Vec<_>) = profiles.into_iter().unzip();
+    let mut totals = crew::codex_counts(roots);
+    // Profile labels are used by the local dropdown only. The wire projection drops this map.
+    let mut local = serde_json::Map::new();
+    if let Some(rows) = totals["profiles"].as_array() {
+        for (key, row) in ids.into_iter().zip(rows) { local.insert(key, row.clone()); }
+    }
+    totals["profiles"] = Value::Object(local);
+    totals
 }
 
 impl crew::Host for HangarHost {
@@ -363,7 +372,7 @@ pub async fn crew_talk_picture(app: tauri::AppHandle, share: String, peer: Optio
     .map_err(e)
 }
 
-/// Lets a friend see my Claude usage numbers, or stops it.
+/// Local profile details plus opt-in device summaries from Crew.
 #[tauri::command]
 pub async fn crew_codex_numbers(app: tauri::AppHandle) -> Result<Value, String> {
     let mine = tauri::async_runtime::spawn_blocking(device_counts).await.map_err(|e| e.to_string())?;
@@ -375,8 +384,8 @@ pub async fn crew_codex_numbers(app: tauri::AppHandle) -> Result<Value, String> 
 }
 
 #[tauri::command]
-pub async fn crew_share_codex(app: tauri::AppHandle, peer: String, on: bool) -> Result<(), String> {
-    get(&app).await?.set_share_codex_usage(&peer, on).map_err(e)
+pub async fn crew_share_codex(app: tauri::AppHandle, peer: String, on: bool, models: Option<bool>) -> Result<(), String> {
+    get(&app).await?.set_codex_sharing(&peer, on, models.unwrap_or(false)).map_err(e)
 }
 
 #[tauri::command]

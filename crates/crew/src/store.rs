@@ -110,6 +110,9 @@ pub struct Peer {
     /// Independent consent. Existing Claude grants never include Codex.
     #[serde(default)]
     pub share_codex_usage: bool,
+    /// Device model totals are a second, revocable opt-in.
+    #[serde(default)]
+    pub share_codex_models: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
