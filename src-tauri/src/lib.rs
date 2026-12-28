@@ -9,6 +9,7 @@ mod chat_thumbs;
 mod accounts;
 mod codex_meter;
 mod chats;
+mod dots;
 mod closeout;
 mod crew_app;
 mod fsx;
@@ -228,6 +229,7 @@ pub fn run() {
             chats::codex_chat_send,
             chats::codex_chat_stop,
             chats::chats_new,
+            dots::dot_open,
             chats::chats_send,
             attach::clipboard_grab,
             attach::attach_save,
