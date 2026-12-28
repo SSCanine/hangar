@@ -1,9 +1,11 @@
+import { MeterCheck, MeterHint, type MeterBars } from "./MeterBars";
+import { modelKey } from "../lib/usageLimits";
 import { FriendsUsage } from "./FriendsUsage";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { errText, inTauri } from "../lib/api";
-import { fresher, liveModels, type UsageLimits } from "../lib/usageLimits";
+import { liveModels, type UsageLimits } from "../lib/usageLimits";
 import { estimateSplit, type FamilyBuckets, type UsagePoint } from "../lib/usageSplit";
 
 // The panel behind the title-bar Claude meter: the account's limits (all models, then each model
@@ -103,13 +105,15 @@ const fetchLimitsSaved = (): Promise<UsageLimits | null> => (inTauri ? invoke<Us
 
 const fetchMachines = (force: boolean): Promise<Machines> => (inTauri ? invoke<Machines>("claude_usage_machines", { force }) : new Promise((r) => setTimeout(() => r(mockMachines()), 400)));
 
-function Limit({ label, w, withDay, note, title }: { label: string; w: UsageWindow | null; withDay: boolean; note?: string; title?: string }) {
+function Limit({ label, w, withDay, note, title, bars, metric }: { bars?: MeterBars; metric?: string; label: string; w: UsageWindow | null; withDay: boolean; note?: string; title?: string }) {
   const pct = w ? Math.max(0, Math.min(100, w.pct)) : 0;
   const tone = pct >= 90 ? "var(--color-bad)" : pct >= 70 ? "var(--color-warn)" : "var(--color-live)";
   return (
     <div className="flex-1 min-w-0" title={title}>
-      <div className="flex items-baseline gap-2">
-        <span className="text-[12px] text-faint truncate">{label}</span>
+      <div className="flex flex-col gap-0.5 text-[12px]">
+        {bars && metric
+          ? <MeterCheck bars={bars} metric={metric} label={label} initial={!metric.startsWith("model:")} />
+          : <span className="text-faint truncate">{label}</span>}
         <span className="text-[20px] font-semibold num">{w ? `${Math.round(w.pct)}%` : "--"}</span>
       </div>
       <div className="mt-1 h-1.5 rounded-full bg-raise overflow-hidden">
@@ -182,11 +186,10 @@ function MachineCard({ m, share }: { m: Machine; share: number | null }) {
   );
 }
 
-export function UsagePanel({ week, five, anchor, onClose }: { week: UsageWindow | null; five: UsageWindow | null; anchor: string; onClose: () => void }) {
+export function UsagePanel({ week, five, anchor, onClose, bars, limits, keep }: { bars: MeterBars; limits: UsageLimits | null; keep: (limits: UsageLimits) => void; week: UsageWindow | null; five: UsageWindow | null; anchor: string; onClose: () => void }) {
   const [data, setData] = useState<Machines | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const [limits, setLimits] = useState<UsageLimits | null>(null);
   const [limitsErr, setLimitsErr] = useState("");
   const [limitsBusy, setLimitsBusy] = useState(false);
   const [left, setLeft] = useState(240);
@@ -202,7 +205,7 @@ export function UsagePanel({ week, five, anchor, onClose }: { week: UsageWindow 
     setLimitsBusy(true);
     setLimitsErr("");
     try {
-      setLimits(await fetchLimits(force));
+      keep(await fetchLimits(force));
     } catch (e) {
       setLimitsErr(errText(e));
     } finally {
@@ -224,7 +227,7 @@ export function UsagePanel({ week, five, anchor, onClose }: { week: UsageWindow 
   }
 
   useEffect(() => {
-    void fetchLimitsSaved().then((l) => l && setLimits((now) => now ?? l)).catch(() => {});
+    void fetchLimitsSaved().then((l) => l && keep(l)).catch(() => {});
     void load(false);
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -233,9 +236,9 @@ export function UsagePanel({ week, five, anchor, onClose }: { week: UsageWindow 
   }, []);
 
   const now = Date.now() / 1000;
-  // The status line's numbers lag behind a busy session; Claude Code's own answer is fresher.
-  const weekNow = fresher(limits?.seven_day, week, now);
-  const fiveNow = fresher(limits?.five_hour, five, now);
+  // The parent has already reconciled the live and saved windows.
+  const weekNow = week;
+  const fiveNow = five;
   const models = liveModels(limits, now);
   const counted = (data?.machines ?? []).reduce((n, m) => n + (m.data ? weight(m.data) : 0), 0);
   const pc = data?.machines.find((m) => m.id === "pc")?.data;
@@ -259,13 +262,14 @@ export function UsagePanel({ week, five, anchor, onClose }: { week: UsageWindow 
         </div>
         <div className="overflow-y-auto px-4 py-3.5 space-y-3.5">
           <div>
-            <div className="flex gap-5">
-              <Limit label="Week · all models" w={weekNow} withDay title="Everything you use on any model this week" />
+            <MeterHint bars={bars} />
+            <div className="grid gap-3" style={{gridTemplateColumns: "repeat(auto-fit, minmax(124px, 1fr))"}}>
+              <Limit bars={bars} metric="week" label="Week · all models" w={weekNow} withDay title="Everything you use on any model this week" />
               {models.map((m) => (
-                <Limit key={m.name} label={`Week · ${m.name}`} w={m} withDay title={`${m.name} has its own weekly limit, counted separately from the all-models one`} />
+                <Limit bars={bars} metric={modelKey(m.name)} key={m.name} label={`Week · ${m.name}`} w={m} withDay title={`${m.name} has its own weekly limit, counted separately from the all-models one`} />
               ))}
               {models.length === 0 && limitsBusy && <Limit label="Week · by model" w={null} withDay note="Asking Claude Code…" />}
-              <Limit label="5 hours" w={fiveNow} withDay={false} />
+              <Limit bars={bars} metric="five" label="5 hours" w={fiveNow} withDay={false} />
             </div>
             <p className="mt-2 text-[12px] text-faint">
               These are your whole Claude account: every machine, the phone app and claude.ai together.
@@ -315,7 +319,9 @@ export function UsagePanel({ week, five, anchor, onClose }: { week: UsageWindow 
           <FriendsUsage
             mine={{
               week_pct: weekNow?.pct,
-              five_hour_pct: five?.pct,
+              five_hour_pct: fiveNow?.pct,
+              since: data?.since,
+              at: data?.at,
               output: pc?.output,
               messages: pc?.messages,
               models: Object.fromEntries(Object.entries(pc?.models ?? {}).map(([k, v]) => [k, v.output])),

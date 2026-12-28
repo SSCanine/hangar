@@ -1,3 +1,5 @@
+import { MeterCheck, MeterHint, useMeterBars } from "./MeterBars";
+import { windowKey } from "../lib/usageLimits";
 import { CodexDevices } from "./CodexDevices";
 import { useCodexProfile, type CodexProfile } from "../lib/codexProfile";
 import { invoke } from "@tauri-apps/api/core";
@@ -34,6 +36,7 @@ export function CodexMeter() {
 }
 
 function AccountMeter({profile}: {profile: CodexProfile}) {
+  const bars = useMeterBars("codex", String(profile));
   const go = useStore((s) => s.go);
   const root = useRef<HTMLDivElement>(null);
   const pending = useRef(false);
@@ -92,12 +95,14 @@ function AccountMeter({profile}: {profile: CodexProfile}) {
   const readings = slots.map((slot) => {
     const current = "resets_at" in slot && slot.resets_at > now ? slot : null;
     return {
+      key: windowKey(slot.minutes),
       name: label(slot.minutes),
       pct: current?.pct,
       text: current ? `${Math.round(current.pct)}%` : "--",
       reset: current ? `Resets ${when(current.resets_at)}` : "Awaiting a reading",
     };
   });
+  const visible = readings.filter((w) => bars.visible(w.key));
   const status = error ? "Cannot read local usage" : usage
     ? `${stale ? "Last seen" : "Updated"} ${when(usage.at)}`
     : "No recent Codex limits on this PC";
@@ -106,8 +111,9 @@ function AccountMeter({profile}: {profile: CodexProfile}) {
     <div className="relative shrink-0" ref={root}>
       <MeterBox id="hangar-codex-meter" label={`Codex ${profile}`} dot="#10a37f" title={title}
         active={open} dim={stale} onClick={() => { if (!open) void refresh(); setOpen(!open); }}>
-        {readings.map((w) => (
-          <MeterCell key={w.name} label={w.name} value={w.text} pct={w.pct ?? 0}
+        {!visible.length && <span className="px-1.5 text-xs text-dim"><span className="min-[1600px]:hidden">Codex {profile} </span>▾</span>}
+        {visible.map((w) => (
+          <MeterCell key={w.key} label={w.name} value={w.text} pct={w.pct ?? 0}
             tone={stale ? null : toneAt(w.pct, 70, 90)} />
         ))}
       </MeterBox>
@@ -120,15 +126,16 @@ function AccountMeter({profile}: {profile: CodexProfile}) {
             </button>
             <button onClick={() => setOpen(false)} aria-label="Close Codex usage"><X size={16} /></button>
           </div>
+          <MeterHint bars={bars} />
           {readings.map((w) => (
             <div key={w.name} className="flex gap-2 items-center py-2 border-t border-line">
-              <span>{w.name}</span><b className="num">{w.text}</b>
+              <MeterCheck bars={bars} metric={w.key} label={w.name} /><b className="num">{w.text}</b>
               <span className="ml-auto text-dim text-[12px]">{w.reset}</span>
             </div>
           ))}
           <p className="text-dim mt-2">{status}</p>
           <p className="text-dim mt-1">Based on recent local sessions for this account.</p>
-          <CodexDevices />
+          <CodexDevices profile={String(profile)} />
           <button className="text-gold mt-3" onClick={() => { setOpen(false); go({ type: "settings" }); }}>Open settings</button>
         </section>
       )}

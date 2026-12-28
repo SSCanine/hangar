@@ -1,3 +1,5 @@
+import { useMeterBars } from "./MeterBars";
+import { liveModels, modelKey } from "../lib/usageLimits";
 import { invoke } from "@tauri-apps/api/core";
 import { MeterBox, MeterCell, toneAt } from "./MiniMeter";
 import { fresher, type UsageLimits } from "../lib/usageLimits";
@@ -65,6 +67,7 @@ const pctText = (w: UsageWindow | null) => (w ? `${Math.round(w.pct)}%` : "--");
 /** Title-bar Claude usage: weekly and five-hour usage from local snapshots. */
 export function ClaudeMeter() {
   const [usage, setUsage] = useState<ClaudeUsage | null>(null);
+  const bars = useMeterBars("claude");
   const [loaded, setLoaded] = useState(false);
   const [open, setOpen] = useState(false);
   const [limits, setLimits] = useState<UsageLimits | null>(null);
@@ -74,7 +77,7 @@ export function ClaudeMeter() {
     let alive = true;
     const tick = () => {
       if (document.hidden) return;
-      void fetchLimitsSaved().then((l) => { if (alive) setLimits(l); }).catch(() => {});
+      void fetchLimitsSaved().then((l) => { if (alive && l) setLimits((prev) => prev && prev.at >= l.at ? prev : l); }).catch(() => {});
       fetchUsage()
         .then((u) => {
           if (!alive) return;
@@ -102,7 +105,14 @@ export function ClaudeMeter() {
   const stale = (!usage || usage.age_secs > STALE_SECS) && limitsAge > STALE_SECS;
   const age = Math.min(usage?.age_secs ?? Number.MAX_SAFE_INTEGER, limitsAge);
 
+  const models = liveModels(limits, now);
+  const cells = [
+    { key: "week", label: "Week", w: week },
+    ...models.map((m) => ({ key: modelKey(m.name), label: m.name, w: m })),
+    { key: "five", label: "5h", w: five },
+  ].filter((c) => bars.visible(c.key, !c.key.startsWith("model:")));
   const lines = [
+    ...models.map((m) => m.name + " weekly " + pctText(m) + resetText(m.resets_at, true)),
     `Weekly: ${pctText(week)}${week ? resetText(week.resets_at, true) : ""}`,
     `5-hour: ${pctText(five)}${five ? resetText(five.resets_at, false) : ""}`,
     age < Number.MAX_SAFE_INTEGER ? `updated ${agoText(age)}` : "",
@@ -124,11 +134,17 @@ export function ClaudeMeter() {
       dim={stale}
       title={`${title}\nClick for model details and a fresh reading`}
     >
-      <MeterCell label="Week" value={pctText(week)} pct={week?.pct ?? 0} tone={stale ? null : toneAt(week?.pct, 70, 90)} />
-      <MeterCell label="5h" value={pctText(five)} pct={five?.pct ?? 0} tone={stale ? null : toneAt(five?.pct, 70, 90)} />
+      {cells.map(({ key, label, w }) => (
+        <MeterCell key={key} label={label} value={pctText(w)} pct={w?.pct ?? 0}
+          tone={stale ? null : toneAt(w?.pct, 70, 90)} dim={key.startsWith("model:") && limitsAge > STALE_SECS} />
+      ))}
+      {!cells.length && <span className="px-1.5 text-xs text-dim"><span className="min-[1600px]:hidden">Claude </span>▾</span>}
     </MeterBox>
     {open && (
       <UsagePanel
+        bars={bars}
+        limits={limits}
+        keep={(l) => setLimits((prev) => prev && prev.at > l.at ? prev : l)}
         week={week}
         five={five}
         anchor="hangar-claude-meter"

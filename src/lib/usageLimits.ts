@@ -34,3 +34,23 @@ export function fresher(a: LimitWindow | null | undefined, b: LimitWindow | null
 
 /** Each model's weekly window that is still running (a window past its reset is unknown). */
 export const liveModels = (limits: UsageLimits | null | undefined, now: number): ModelLimit[] => (limits?.models ?? []).filter((m) => live(m, now));
+
+/** Store only overrides. New usage windows can still choose their own defaults. */
+export type MeterPrefs = Record<string, boolean>;
+export function readMeterPrefs(raw: string | null): MeterPrefs {
+  try {
+    const value = JSON.parse(raw ?? "{}");
+    if (value && typeof value === "object" && !Array.isArray(value))
+      return Object.fromEntries(Object.entries(value).filter(([k, v]) => /^(week|five|model:.+|window:\d+)$/.test(k) && typeof v === "boolean")) as MeterPrefs;
+  } catch { /* Ignore damaged browser preferences. */ }
+  return {};
+}
+
+export const modelKey = (name: string) => "model:" + name.trim().toLowerCase();
+export const windowKey = (minutes?: number | null) => "window:" + (minutes ?? 0);
+export const meterKey = (engine: "claude" | "codex", profile = "") =>
+  "meter-bars.v1." + engine + "." + encodeURIComponent(profile);
+
+export function showBar(prefs: MeterPrefs, key: string, initial: boolean) {
+  return typeof prefs[key] === "boolean" ? prefs[key] : initial;
+}
