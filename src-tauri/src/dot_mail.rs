@@ -56,6 +56,9 @@ struct Thread {
     unread: bool,
     #[serde(default)]
     local: Option<String>,
+    // A locally assigned source conversation. Never put this on the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
 }
 #[derive(Deserialize, Serialize, Clone)]
 struct Message {
@@ -90,6 +93,8 @@ pub enum Action {
         body: String,
         expected: String,
         request: String,
+        #[serde(default)]
+        origin: Option<String>,
     },
 }
 fn now() -> u64 {
@@ -711,6 +716,21 @@ fn pending(v: &mut Mailbox, id: &str, body: &str, expected: &str, request: &str)
     v.threads[idx].unread = false;
     Ok(idx)
 }
+fn set_origin(t: &mut Thread, new_thread: bool, origin: Option<String>) -> Result<()> {
+    if let Some(id) = origin {
+        if !new_thread
+            || t.origin.is_some()
+            || id.trim().is_empty()
+            || id.len() > 200
+            || id.chars().any(char::is_control)
+        {
+            return Err("Invalid research source chat.".into());
+        }
+        t.origin = Some(id);
+    }
+    Ok(())
+}
+
 async fn send(
     c: &Client,
     token: &str,
@@ -720,12 +740,14 @@ async fn send(
     body: String,
     expected: String,
     request: String,
+    origin: Option<String>,
 ) -> Result<()> {
     let body = body.trim();
     if body.is_empty() || body.chars().count() > MAX {
         return Err("Use 1 to 12,000 characters.".into());
     }
     let i = pending(&mut v.view, &id, body, &expected, &request)?;
+    set_origin(&mut v.view.threads[i], id.is_empty(), origin)?;
     let t = &v.view.threads[i];
     let mut mail = json!({});
     let parent = if !id.is_empty() {
@@ -897,7 +919,13 @@ pub async fn dot_mail(
                     body,
                     expected,
                     request,
-                } => send(&c, &token, &path, &mut v, id, body, expected, request).await?,
+                    origin,
+                } => {
+                    send(
+                        &c, &token, &path, &mut v, id, body, expected, request, origin,
+                    )
+                    .await?
+                }
                 _ => unreachable!(),
             }
         }
@@ -932,6 +960,24 @@ mod tests {
         json!({"id":"reply","threadId":"gmail-thread","internalDate":"42","payload":{"mimeType":"multipart/alternative",
  "headers":[{"name":"From","value":format!("Sample <{DOT}>")},{"name":"To","value":OWNER},{"name":"Authentication-Results","value":"mx.google.com; dkim=pass; dmarc=pass (p=REJECT) header.from=dotmail.com"},{"name":"Subject","value":format!("Re: {}",subject(KEY))}],
  "parts":[{"mimeType":"text/html","body":{"data":"AAAA"}},{"mimeType":"text/plain","body":{"data":URL_SAFE_NO_PAD.encode("Email only. <img>")}}]}})
+    }
+    #[test]
+    fn research_origin_is_local_durable_and_cannot_be_reassigned() {
+        let mut t: Thread =
+            serde_json::from_value(serde_json::to_value(&mailbox_fixture().threads[0]).unwrap())
+                .unwrap();
+        assert!(t.origin.is_none());
+        assert!(set_origin(&mut t, false, Some("another".into())).is_err());
+        assert!(set_origin(&mut t, true, Some("bad\nid".into())).is_err());
+        set_origin(&mut t, true, Some("codex:local-only".into())).unwrap();
+        assert!(set_origin(&mut t, true, Some("another".into())).is_err());
+        set_origin(&mut t, false, None).unwrap();
+        let restored: Thread = serde_json::from_slice(&serde_json::to_vec(&t).unwrap()).unwrap();
+        assert_eq!(restored.origin.as_deref(), Some("codex:local-only"));
+        let raw = wire(OWNER, &format!("fixture{DOT_SUFFIX}"), KEY, "public", None).unwrap();
+        assert!(!String::from_utf8(URL_SAFE_NO_PAD.decode(raw).unwrap())
+            .unwrap()
+            .contains("local-only"));
     }
     #[test]
     fn wire_has_only_one_recipient_and_an_encoded_body() {
