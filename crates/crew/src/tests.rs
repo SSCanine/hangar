@@ -149,7 +149,7 @@ impl Host for FakeHost {
         *self.prompts_off.lock().unwrap()
     }
     fn codex_usage(&self) -> Option<serde_json::Value> {
-        Some(serde_json::json!({"input": 75, "output": 25, "file": "not-shared"}))
+        Some(serde_json::json!({"input": 75, "output": 25, "file": "not-shared", "profiles": ["local"], "models":{"gpt-5":[75,25]}}))
     }
     fn usage(&self) -> Option<serde_json::Value> {
         self.usage.lock().unwrap().clone()
@@ -1651,7 +1651,10 @@ async fn codex_crew_approval_history_and_usage_consent() {
     a.crew.set_share_codex_usage(&bid, true).unwrap();
     let result = b.crew.friends_numbers(true).await;
     assert_eq!(result[0].usage, Some(serde_json::json!({"input":75,"output":25})));
+    a.crew.set_codex_sharing(&bid,true,true).unwrap();
+    assert_eq!(b.crew.friends_numbers(true).await[0].usage,Some(serde_json::json!({"input":75,"output":25,"models":{"gpt-5":[75,25]}})));
     a.crew.set_share_codex_usage(&bid, false).unwrap();
+    assert!(!a.crew.peer(&bid).unwrap().share_codex_models);
     assert!(!b.crew.friends_numbers(true).await[0].shared);
     assert!(a.crew.peers()[0].share_usage);
 }

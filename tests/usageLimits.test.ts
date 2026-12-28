@@ -26,3 +26,25 @@ test("only models whose week is still running are listed", () => {
   assert.deepEqual(liveModels(limits, NOW).map((m) => m.name), ["Fable", "NoReset"]);
   assert.deepEqual(liveModels(null, NOW), []);
 });
+
+import { meterKey, modelKey, windowKey, showBar, readMeterPrefs } from "../src/lib/usageLimits.ts";
+
+test("meter preferences are scoped to each assistant and Codex slot", () => {
+  assert.notEqual(meterKey("claude"), meterKey("codex"));
+  assert.notEqual(meterKey("codex", "1"), meterKey("codex", "2"));
+  assert.notEqual(windowKey(300), windowKey(10080));
+  assert.equal(modelKey(" Fable "), modelKey("fable"));
+});
+test("hiding and restoring bars preserves explicit choices across readings and restarts", () => {
+  const prefs = readMeterPrefs(JSON.stringify({ week: false, five: false, [modelKey("Fable")]: true, [windowKey(300)]: false }));
+  assert.equal(showBar(prefs, "week", true), false);
+  assert.equal(showBar(prefs, "five", true), false);
+  assert.equal(showBar(prefs, modelKey("Fable"), false), true);
+  assert.equal(showBar(prefs, modelKey("New"), false), false);
+  assert.equal(showBar(prefs, windowKey(300), true), false);
+  assert.equal(showBar(prefs, windowKey(10080), true), true);
+});
+test("malformed or irrelevant settings do not hide meters", () => {
+  for (const v of [null, "[", "null", "[true]", '{"week":"false","other":true,"__proto__":true}'])
+    assert.deepEqual(readMeterPrefs(v), {});
+});

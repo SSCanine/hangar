@@ -371,7 +371,7 @@ impl Crew {
             invited_me: true,
             added: now_ms(),
             last_seen: now_ms(),
-            share_usage: false, share_codex_usage: false,
+            share_usage: false, share_codex_usage: false, share_codex_models: false,
         };
         self.inner.conns.lock().await.insert(id.clone(), conn);
         let view = PeerView::from(&peer);
@@ -711,7 +711,7 @@ impl Crew {
                 invited_me: false,
                 added: now,
                 last_seen: now,
-                share_usage: false, share_codex_usage: false,
+                share_usage: false, share_codex_usage: false, share_codex_models: false,
             };
             self.update(|st| {
                 st.peers.retain(|p| p.id != peer.id);

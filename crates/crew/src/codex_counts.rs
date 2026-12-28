@@ -2,7 +2,7 @@
 use crate::ChatLine;
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -14,23 +14,108 @@ const DAY: i64 = 86_400_000;
 static CACHE: Mutex<Option<(Instant, Vec<PathBuf>, Value)>> = Mutex::new(None);
 
 #[derive(Default)]
-struct Counts {
+struct Breakdown {
     input: u64,
     output: u64,
+    models: BTreeMap<String, (u64, u64)>,
+    latest: Option<(i64, String)>,
+}
+
+impl Breakdown {
+    fn add(&mut self, at: i64, model: &str, input: u64, output: u64) {
+        self.input = self.input.saturating_add(input);
+        self.output = self.output.saturating_add(output);
+        let pair = self.models.entry(model.to_owned()).or_default();
+        pair.0 = pair.0.saturating_add(input);
+        pair.1 = pair.1.saturating_add(output);
+        if self.latest.as_ref().is_none_or(|(t, _)| at > *t) {
+            self.latest = Some((at, model.to_owned()));
+        }
+    }
+
+    fn summary(&self) -> Value {
+        let Some((t, name)) = &self.latest else {
+            return json!({});
+        };
+        json!({"input":self.input,"output":self.output,"models":self.models,"latest":name,"last_at":t})
+    }
+}
+
+// Avoid arbitrary provider names, paths or private deployment identifiers on the wire.
+pub(crate) fn model_key(name: &str) -> &str {
+    if name == "unknown" {
+        return name;
+    }
+    let base = name.split('-').next().unwrap_or_default();
+    if name.len() <= 48
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+        && matches!(base, "gpt" | "codex" | "o1" | "o3" | "o4")
+        && name.split('-').skip(1).all(|part| {
+            !part.is_empty()
+                && (matches!(
+                    part,
+                    "mini"
+                        | "nano"
+                        | "pro"
+                        | "codex"
+                        | "max"
+                        | "spark"
+                        | "chat"
+                        | "latest"
+                        | "preview"
+                        | "high"
+                        | "medium"
+                        | "low"
+                        | "turbo"
+                        | "thinking"
+                        | "instant"
+                        | "astra"
+                        | "auto"
+                        | "fast"
+                        | "oss"
+                        | "4o"
+                ) || (part.len() <= 6 && part.bytes().all(|b| b.is_ascii_digit() || b == b'.')))
+        })
+    {
+        name
+    } else {
+        "unknown"
+    }
+}
+
+#[derive(Default)]
+struct Counts {
+    device: Breakdown,
+    profile: Breakdown,
     seen: HashSet<(i64, u64, u64, u64)>,
 }
 
 impl Counts {
     fn scan(&mut self, source: impl BufRead, at: i64) {
         let mut previous = None;
+        let mut model = String::from("unknown");
         for line in source.split(b'\n').map_while(Result::ok) {
-            if !std::str::from_utf8(&line).is_ok_and(|text| text.contains("\"token_count\"")) {
+            if !std::str::from_utf8(&line).is_ok_and(|text| {
+                text.contains("\"token_count\"")
+                    || text.contains("\"turn_context\"")
+                    || text.contains("\"model_reroute\"")
+            }) {
                 continue;
             }
             let Ok(event) = serde_json::from_slice::<Value>(&line) else {
                 continue;
             };
             let p = &event["payload"];
+            if event["type"] == "turn_context" {
+                model = model_key(p["model"].as_str().unwrap_or("unknown")).to_owned();
+                continue;
+            }
+            if event["type"] == "event_msg" && p["type"] == "model_reroute" {
+                model = model_key(p["to_model"].as_str().unwrap_or("unknown")).to_owned();
+                continue;
+            }
             if event["type"] != "event_msg" || p["type"] != "token_count" {
                 continue;
             }
@@ -38,7 +123,7 @@ impl Counts {
             let Some(total) = info["total_token_usage"]["total_tokens"].as_u64() else {
                 continue;
             };
-            if previous.replace(total) == Some(total) {
+            if previous == Some(total) {
                 continue;
             }
             let Some(stamp) = event["timestamp"].as_str().filter(|s| {
@@ -54,9 +139,6 @@ impl Counts {
             .at_ms() else {
                 continue;
             };
-            if !(at - DAY..=at).contains(&ms) {
-                continue;
-            }
             let last = &info["last_token_usage"];
             let (Some(i), Some(o)) = (
                 last["input_tokens"].as_u64(),
@@ -64,10 +146,19 @@ impl Counts {
             ) else {
                 continue;
             };
+            previous = Some(total);
+            if !(at - DAY..=at).contains(&ms) {
+                continue;
+            }
+            let used = info["model"]
+                .as_str()
+                .or_else(|| p["model"].as_str())
+                .map(model_key)
+                .unwrap_or(&model);
             // Cached input and reasoning are already included. Ignore duplicate snapshots and forked history.
             if self.seen.insert((ms, total, i, o)) {
-                self.input = self.input.saturating_add(i);
-                self.output = self.output.saturating_add(o);
+                self.device.add(ms, used, i, o);
+                self.profile.add(ms, used, i, o);
             }
         }
     }
@@ -109,14 +200,16 @@ pub fn codex_counts(homes: Vec<PathBuf>) -> Value {
     }
     let at = crate::now_ms();
     let mut c = Counts::default();
+    let mut profiles = Vec::new();
     for root in &homes {
-        c.visit(&root.join("sessions"), 3, at)
+        c.profile = Breakdown::default();
+        c.visit(&root.join("sessions"), 3, at);
+        profiles.push(c.profile.summary());
     }
-    let result = if c.seen.is_empty() {
-        json!({"since":at-DAY,"at":at})
-    } else {
-        json!({"input":c.input,"output":c.output,"since":at-DAY,"at":at})
-    };
+    let mut result = c.device.summary();
+    result["profiles"] = json!(profiles);
+    result["at"] = json!(at);
+    result["since"] = json!(at - DAY);
     *cache = Some((Instant::now(), homes, result.clone()));
     result
 }
@@ -136,5 +229,37 @@ fn token_snapshots_are_not_added_twice() {
             1767398410000,
         )
     }
-    assert_eq!((c.input, c.output), (40, 10));
+    assert_eq!((c.device.input, c.device.output), (40, 10));
+}
+
+#[test]
+fn codex_profile_model_and_reroute_totals() {
+    let context = json!({"type":"turn_context","payload":{"model":"gpt-5.4"}}).to_string();
+    let event = |n| {
+        json!({"type":"event_msg","timestamp":"2026-01-03T00:00:01.000Z","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":n},"last_token_usage":{"input_tokens":11,"output_tokens":2}}}}).to_string()
+    };
+    let reroute =
+        json!({"type":"event_msg","payload":{"type":"model_reroute","to_model":"gpt-5-mini"}})
+            .to_string();
+    let mut c = Counts::default();
+    c.scan(
+        format!(
+            "{context}\n{}\n{reroute}\n{}\n{}",
+            event(13),
+            event(13),
+            event(26)
+        )
+        .as_bytes(),
+        1767398410000,
+    );
+    assert_eq!(c.profile.summary()["models"]["gpt-5-mini"], json!([11, 2]));
+    c.profile = Breakdown::default();
+    c.scan(
+        format!("{}\n{}", event(26), event(39)).as_bytes(),
+        1767398410000,
+    );
+    assert_eq!(c.device.input, 33);
+    assert_eq!(c.profile.input, 11);
+    assert_eq!(c.profile.summary()["latest"], "unknown");
+    assert_eq!(model_key("gpt-private-account"), "unknown");
 }
