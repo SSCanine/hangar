@@ -457,7 +457,8 @@ fn submit(
 }
 
 fn thread_request(cwd: &str, thread: Option<&str>) -> (&'static str, Value) {
-    let mut settings = json!({"cwd":cwd,"sandbox":"workspace-write","approvalPolicy":"never"});
+    let mut settings = json!({"cwd":cwd,"sandbox":"workspace-write","approvalPolicy":"never",
+        "developerInstructions": crate::dots::CONTINUE_WORK});
     if let Some(id) = thread {
         settings["threadId"] = json!(id);
         ("thread/resume", settings)
@@ -579,8 +580,11 @@ impl Session {
         }
         self.write(json!({"method":"initialized"}))?;
         let (method, mut params) = thread_request(&r.cwd, r.thread.as_deref());
-         let guidance=crate::close_review::guidance(&build_key(&r.id));
-         if !guidance.is_empty() {params["developerInstructions"]=json!(guidance);}
+        let guidance = crate::close_review::guidance(&build_key(&r.id));
+        if !guidance.is_empty() {
+            let prior = params["developerInstructions"].as_str().unwrap_or_default();
+            params["developerInstructions"] = json!(format!("{prior}{guidance}"));
+        }
         let result = self.rpc(r, method, params)?;
         let thread = result["thread"]["id"]
             .as_str()
@@ -812,6 +816,7 @@ mod tests {
             let (method, settings) = thread_request("test", t);
             assert_eq!(settings["sandbox"], "workspace-write");
             assert_eq!(settings["approvalPolicy"], "never");
+            assert_eq!(settings["developerInstructions"], crate::dots::CONTINUE_WORK);
             assert_eq!(method == "thread/resume", t.is_some());
             assert_eq!(settings["threadId"].as_str(), t);
         }

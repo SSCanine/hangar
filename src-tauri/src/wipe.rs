@@ -239,6 +239,10 @@ pub(crate) fn notes_dir() -> PathBuf {
 /// Write the receipt before releasing a thread. Give each attempt a unique
 /// filename so opening a chat again cannot overwrite its previous note.
 pub(crate) fn codex_note(id: &str, name: &str, cwd: &str, text: &str) -> Result<String, String> {
+    codex_note_in(&crate::tasks::default_dir().join("codex-past"), &notes_dir(), id, name, cwd, text)
+}
+
+fn codex_note_in(root: &Path, notes: &Path, id: &str, name: &str, cwd: &str, text: &str) -> Result<String, String> {
     let now = now_secs();
     let suffix = getrandom::u64().map_err(|_| "Could not allocate a note ID.")?;
     let date = local_ymd(now as i64);
@@ -257,9 +261,26 @@ pub(crate) fn codex_note(id: &str, name: &str, cwd: &str, text: &str) -> Result<
             now / 60 % 60
         ),
     };
-    let root = crate::tasks::default_dir().join("codex-past");
-    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    save_note(&root, &notes_dir(), &row).map(|p| p.display().to_string())
+    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    save_note(root, notes, &row).map(|p| p.display().to_string())
+}
+
+
+#[cfg(test)]
+#[test]
+fn codex_note_is_local_and_refuses_a_failed_write() {
+    let t = std::env::temp_dir().join(format!("note-check-{:016x}", getrandom::u64().unwrap()));
+    let root = t.join("past");
+    let notes = t.join("notes");
+    let save = |dir: &Path| codex_note_in(&root, dir, "codex:fixture", "Fixture", "", "Scope reviewed");
+    let file = save(&notes).unwrap();
+    assert!(Path::new(&file).starts_with(&notes));
+    let body = std::fs::read_to_string(&file).unwrap();
+    assert!(body.contains("Scope reviewed") && body.contains("Signed: Codex"));
+    assert_eq!(read_past(&root).len(), 1);
+    assert!(save(Path::new(&file)).is_err());
+    assert_eq!(read_past(&root).len(), 1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), body);
 }
 
 #[derive(Serialize, serde::Deserialize, Clone, Debug)]

@@ -1,13 +1,13 @@
 export type DotSlot = 1 | 2;
 export const dotSlots = [1, 2] as const;
-export const dotPolicy = "You may delegate parts of this task to ChatGPT or Codex when helpful, using included plan usage. Never spend money for me. Do not buy credits, publish, send messages to others, change accounts, delete files, upload private data or start GPU work. Draft communications for review. Keep these limits on every delegated task.";
+export const dotPolicy = "For research, use public sources only and return a short brief with links, dates and uncertainties. Do not delegate to ChatGPT or Codex unless I explicitly request it. Use included plan usage only. Never spend money for me. Do not buy credits, publish, send messages to others, change accounts, delete files, upload private data or start GPU work. Draft communications for review. Keep these limits on every delegated task.";
 /** Ask the current assistant to isolate just the shareable part of a review. */
 export function requestDotCard(draft: string) {
   return [
     "Prepare one ChatGPT Dot handoff for the request below. Do not execute it or contact anyone.",
     "Return a fenced code block tagged dot. Start with title: followed by a short title, then why: followed by one line, then a blank line and a self-contained prompt.",
     "Use only the minimum public context. Exclude account details, personal data, local paths, files, credentials and private conversations. If it cannot be made safe, explain why instead.",
-    "Ask for a review with sources and a clear result. The Dot can delegate to Codex or ChatGPT.",
+    "Ask Dot for a first pass under 250 words with primary source links, dates and open questions. Do not request another Work or Codex task. Keep decisions, independent verification and implementation in this chat.",
     "",
     draft.trim() || "Review the current proposal and identify important gaps or risks.",
   ].join("\n");

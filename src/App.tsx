@@ -1,3 +1,4 @@
+import { DotMailSync } from "./components/DotMail";
 import { useEffect } from "react";
 import { TitleBar } from "./components/TitleBar";
 import { Rail } from "./components/Rail";
@@ -317,6 +318,7 @@ export default function App() {
       <CloseSession />
       <ConfirmDialog />
       <ContextMenu />
+      <DotMailSync />
       <Toasts />
       <RoomAlerts />
       <PartnerAlerts />
