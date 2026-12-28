@@ -34,6 +34,11 @@ pub struct UpdateState {
     pub log: Vec<String>,
     /// The step running now, e.g. "Building Hangar (several minutes)".
     pub step: String,
+    /// A chat asked for this update and the owner said yes: restart by itself once it is built and
+    /// no chat is working (src/components/ChatRequests.tsx).
+    pub restart: bool,
+    /// The chat that asked, to open again after the restart.
+    pub return_to: String,
 }
 
 static STATE: Mutex<Option<UpdateState>> = Mutex::new(None);
@@ -48,9 +53,31 @@ fn get() -> UpdateState {
     STATE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(UpdateState { stage: "idle".into(), ..Default::default() })
 }
 
-fn busy() -> bool {
-    matches!(get().stage.as_str(), "checking" | "updating")
+/// Starts a check or an install unless one is running: only one ever works in Hangar's folder.
+fn claim(stage: &str) -> bool {
+    let mut free = false;
+    set(|s| {
+        free = !matches!(s.stage.as_str(), "checking" | "updating");
+        if free {
+            s.stage = stage.into();
+            s.message.clear();
+            s.step.clear();
+            s.log.clear();
+            s.restart = false;
+        }
+    });
+    free
 }
+
+fn failed(message: String) {
+    set(|s| {
+        s.stage = "failed".into();
+        s.message = message;
+        s.restart = false;
+    });
+}
+
+const BUSY: &str = "Hangar is already checking for updates or installing one. See Settings > Updates.";
 
 fn cmd(program: &str, args: &[&str], dir: &Path) -> Command {
     // npm is npm.cmd on Windows: run it through cmd.
@@ -246,35 +273,66 @@ fn update_blocking() -> Result<(), String> {
 /// Looks for new changes on GitHub (nothing is changed on this PC).
 #[tauri::command]
 pub async fn update_check() -> Result<UpdateState, String> {
-    if busy() {
+    if !claim("checking") {
         return Ok(get());
     }
-    set(|s| {
-        s.stage = "checking".into();
-        s.message.clear();
-        s.step.clear();
-    });
     let r = tauri::async_runtime::spawn_blocking(check_blocking).await.map_err(|e| e.to_string())?;
     if let Err(e) = r {
-        set(|s| {
-            s.stage = "failed".into();
-            s.message = e;
-        });
+        failed(e);
     }
     Ok(get())
+}
+
+/// For a chat's request (chat_requests.rs): the changes waiting, or None when there is nothing to
+/// do. An update that is already built is worth asking for too: only the restart is left.
+pub(crate) fn look() -> Result<Option<Vec<String>>, String> {
+    if get().stage == "built" {
+        return Ok(Some(vec![]));
+    }
+    if !claim("checking") {
+        return Err(BUSY.into());
+    }
+    if let Err(e) = check_blocking() {
+        failed(e.clone());
+        return Err(e);
+    }
+    let s = get();
+    Ok((s.stage == "ready").then_some(s.changes))
+}
+
+/// The owner approved a chat's request: install, then restart once no chat is working.
+pub(crate) fn install_then_restart(chat: &str) -> Result<(), String> {
+    if get().stage != "built" && !claim("updating") {
+        return Err(BUSY.into());
+    }
+    let mut build = false;
+    set(|s| {
+        s.restart = true;
+        s.return_to = chat.into();
+        build = s.stage == "updating";
+    });
+    if build {
+        spawn_install();
+    }
+    Ok(())
+}
+
+/// "Not now" on the restart: the update stays built.
+#[tauri::command]
+pub fn update_restart_cancel() {
+    set(|s| s.restart = false);
 }
 
 /// Pulls the changes and builds the new Hangar in the background. Follow it with `update_status`.
 #[tauri::command]
 pub fn update_install() -> UpdateState {
-    if busy() {
-        return get();
+    if claim("updating") {
+        spawn_install();
     }
-    set(|s| {
-        s.stage = "updating".into();
-        s.message.clear();
-        s.log.clear();
-    });
+    get()
+}
+
+fn spawn_install() {
     std::thread::spawn(|| {
         let r = update_blocking();
         set(|s| {
@@ -288,11 +346,11 @@ pub fn update_install() -> UpdateState {
                 Err(e) => {
                     s.stage = "failed".into();
                     s.message = e;
+                    s.restart = false;
                 }
             }
         });
     });
-    get()
 }
 
 #[tauri::command]
@@ -301,8 +359,12 @@ pub fn update_status() -> UpdateState {
 }
 
 /// Closes Hangar and starts the new build a moment later (only one Hangar can run at a time).
+/// With `when_idle` it refuses while a Codex chat is working, because closing Hangar ends its turn.
 #[tauri::command]
-pub fn update_restart(app: tauri::AppHandle) -> Result<(), String> {
+pub fn update_restart(app: tauri::AppHandle, when_idle: Option<bool>) -> Result<(), String> {
+    if when_idle == Some(true) && crate::chats::codex_working() > 0 {
+        return Err("A Codex chat is working.".into());
+    }
     let dir = repo()?;
     let exe = exe_paths(&dir).0;
     if !exe.is_file() {
@@ -321,6 +383,9 @@ pub fn update_restart(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The state is one for the whole program: tests that change it take turns.
+    static TURN: Mutex<()> = Mutex::new(());
 
     fn run(dir: &Path, args: &[&str]) {
         let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
@@ -345,7 +410,9 @@ mod tests {
         run(&d, &["-c", "user.name=t", "-c", "user.email=", "commit", "--quiet", "--allow-empty", "-m", "local fix"]);
         let side = git(&d, &["rev-parse", "side"]).unwrap();
         // pull() fetches from the clone's origin: this repo, whose main is the same commit.
-        assert_eq!(new_changes(&d).unwrap().len(), 2);
+        // Two steps back can be more than two commits, when main has merges.
+        let behind = git(&d, &["rev-list", "--count", "main..origin/main"]).unwrap();
+        assert_eq!(new_changes(&d).unwrap().len().to_string(), behind);
         let (_, after) = pull(&d).unwrap();
         assert_eq!(after, head);
         assert_eq!(git(&d, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(), "main");
@@ -355,7 +422,19 @@ mod tests {
     }
 
     #[test]
+    fn only_one_check_or_install_at_a_time() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(claim("checking"));
+        assert!(!claim("updating") && look().is_err() && install_then_restart("").is_err());
+        assert!(!get().restart, "a refused update never restarts Hangar later");
+        failed("x".into());
+        assert!(claim("updating"));
+        failed("x".into());
+    }
+
+    #[test]
     fn the_log_keeps_only_the_last_lines() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         for i in 0..40 {
             push_log(&format!("line {i}"));
         }

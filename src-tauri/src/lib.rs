@@ -5,6 +5,7 @@ mod cache;
 mod chat_colors;
 mod chat_names;
 mod chat_projects;
+mod chat_requests;
 mod chat_thumbs;
 mod accounts;
 mod codex_meter;
@@ -22,6 +23,7 @@ mod monitor;
 mod notes;
 mod overview;
 mod levels;
+mod local_files;
 mod lock;
 mod panel;
 mod pcsound;
@@ -64,6 +66,11 @@ pub fn cli(args: &[String]) -> Option<i32> {
         Some("crew") => {
             attach_console();
             crew::outbox::cli(&crew_app::cli_dir(&context().config().identifier), &args[2..])
+        }
+        // `hangar.exe chats new ...` and `hangar.exe update`: a chat asks the running Hangar.
+        Some("chats" | "update") => {
+            attach_console();
+            chat_requests::cli(&args[1..])
         }
         _ => return None,
     };
@@ -151,6 +158,7 @@ pub fn run() {
             app.manage(remote::RemoteState::new(dir));
             remote::autostart(app.handle());
             crew_app::autostart(app.handle());
+            chat_requests::start(app.handle().clone());
             wipe::start_sweeper();
             panel::init(app.handle());
             voice::init(app.handle());
@@ -249,10 +257,16 @@ pub fn run() {
             chats::chat_mode_set,
             chats::chat_folder_get,
             chats::chat_folder_set,
+            local_files::local_paths_info,
+            local_files::reveal_local,
             update::update_check,
             update::update_install,
             update::update_status,
             update::update_restart,
+            update::update_restart_cancel,
+            chats::codex_working,
+            chat_requests::chat_requests,
+            chat_requests::chat_request_answer,
             closeout::chats_procs,
             closeout::chats_close,
             sessions::session_path,

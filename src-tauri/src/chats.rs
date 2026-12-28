@@ -141,6 +141,7 @@ fn note_flags(dir: &str) -> Vec<String> {
     if track_tasks() {
         notes.push(crate::tasks::chat_instruction(&crate::tasks::exe_path(), dir));
     }
+    notes.push(crate::chat_requests::chat_instruction(&crate::tasks::exe_path()));
     if let Some(n) = duet_note(&chat_settings()["duet"]) {
         notes.push(n);
     }
@@ -366,6 +367,21 @@ fn bg_id(stdout: &str) -> Option<String> {
 
 pub(crate) fn valid(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// How many Codex chats are in a turn. Those end when Hangar closes; Claude's run on their own.
+#[tauri::command]
+pub fn codex_working() -> usize {
+    codex_chat::working()
+}
+
+/// The chat behind an id its own shell knows (`codex:<thread>` or a Claude job id): (id, name).
+pub(crate) fn known_chat(from: &str) -> Option<(String, String)> {
+    if let Some(thread) = from.strip_prefix("codex:") {
+        return codex_chat::by_thread(thread);
+    }
+    let job = valid(from).then(|| job_state(from)).flatten()?;
+    Some((from.to_string(), job["name"].as_str().unwrap_or_default().to_string()))
 }
 
 /// Keys used only as labels in JSON maps. Never use this to validate file names.

@@ -4,8 +4,7 @@ import { openMenu } from "./ContextMenu";
 import { copyText } from "../lib/clipboard";
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { mdComponents } from "../lib/markdown";
+import { md } from "../lib/markdown";
 import { api, errText, type InboxItem } from "../lib/api";
 import { getBrief, readInbox } from "../lib/brief";
 import { speak, type SpeechSource } from "../lib/speech";
@@ -230,7 +229,7 @@ export function InboxPanel() {
                       <BriefText item={m} />
                     ) : isOpen ? (
                       <div className="md text-[13.5px] leading-relaxed mt-1.5 selectable">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{m.text}</ReactMarkdown>
+                        <ReactMarkdown {...md}>{m.text}</ReactMarkdown>
                       </div>
                     ) : (
                       <p className="text-[13px] text-dim mt-0.5 line-clamp-3 whitespace-pre-line">{m.text.slice(0, 600)}</p>

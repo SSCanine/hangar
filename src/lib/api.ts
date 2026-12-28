@@ -5,7 +5,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import type { ChatSession, ClaudeConversation, Note, NoteFields, PhoneStatus, RemoteStatus, GpuStats, LoadedModel, Overview, Registry, RolesConfig, SysStats, Tool, ToolStatus } from "./types";
 import type { ProcSnapshot } from "./procmatch";
-import { mockChats, mockConversation, mockInbox, mockProjectList, mockProjects, mockThumbs } from "./chatMocks";
+import type { ChatRequest } from "./chatRequests";
+import { mockRequests, mockChats, mockConversation, mockInbox, mockProjectList, mockProjects, mockThumbs } from "./chatMocks";
 import type { ChatThumbs } from "./chatThumbs";
 import type { ChatProjects, ProjectRef } from "./chatProjects";
 import type { Task, TaskFields } from "./tasks";
@@ -31,6 +32,8 @@ export interface RegistryPayload {
   path: string;
   registry: Registry;
 }
+
+export type LocalPathKind = "file" | "dir" | "missing" | "invalid";
 
 export interface ChatEvent {
   id: string;
@@ -111,6 +114,11 @@ export const api = {
   openFolder: (path: string): Promise<void> => (inTauri ? invoke("open_folder", { path }) : Promise.resolve()),
   /** Shows a file (selected) or a folder in Explorer. */
   revealPath: (path: string): Promise<void> => (inTauri ? invoke("open_folder", { path }) : Promise.reject(new Error("Not in Hangar"))),
+  /** What each path in a reply points at on this PC. */
+  localPathsInfo: (paths: string[]): Promise<LocalPathKind[]> =>
+    inTauri ? invoke("local_paths_info", { paths }) : Promise.resolve(paths.map((p) => (/missing|gone/i.test(p) ? "missing" : /\.\w+$/.test(p) ? "file" : "dir"))),
+  /** Shows a file or folder in Explorer, or with openFile opens a document in its own app. */
+  revealLocal: (path: string, openFile: boolean): Promise<void> => (inTauri ? invoke("reveal_local", { path, openFile }) : Promise.resolve()),
   homeDir: (): Promise<string> => (inTauri ? invoke("home_dir") : Promise.resolve("C:\\Users\\you")),
   openFile: (path: string): Promise<void> => (inTauri ? invoke("open_file", { path }) : Promise.resolve()),
   clipboardSet: (text: string): Promise<void> => (inTauri ? invoke("clipboard_set", { text }) : navigator.clipboard.writeText(text)),
@@ -195,7 +203,14 @@ export const api = {
   updateCheck: (): Promise<UpdateState> => (inTauri ? invoke("update_check") : Promise.resolve({ stage: "current", message: "Hangar is up to date.", changes: [], log: [], step: "" })),
   updateInstall: (): Promise<UpdateState> => (inTauri ? invoke("update_install") : Promise.resolve({ stage: "built", message: "", changes: [], log: [], step: "" })),
   updateStatus: (): Promise<UpdateState> => (inTauri ? invoke("update_status") : Promise.resolve({ stage: "idle", message: "", changes: [], log: [], step: "" })),
-  updateRestart: (): Promise<void> => (inTauri ? invoke("update_restart") : Promise.resolve()),
+  /** whenIdle: refused while a Codex chat is working. */
+  updateRestart: (whenIdle = false): Promise<void> => (inTauri ? invoke("update_restart", { whenIdle }) : Promise.resolve()),
+  updateRestartCancel: (): Promise<void> => (inTauri ? invoke("update_restart_cancel") : Promise.resolve()),
+  /** How many Codex chats are in a turn. */
+  codexWorking: (): Promise<number> => (inTauri ? invoke("codex_working") : Promise.resolve(0)),
+  /** What chats ask the owner to allow (components/ChatRequests.tsx). */
+  chatRequests: (): Promise<ChatRequest[]> => (inTauri ? invoke("chat_requests") : Promise.resolve(mockRequests())),
+  chatRequestAnswer: (id: string, allow: boolean): Promise<string> => (inTauri ? invoke("chat_request_answer", { id, allow }) : Promise.resolve("")),
   chatsDone: (id: string, sessionId: string, cwd: string, name: string): Promise<string> =>
     inTauri ? invoke("chats_done", { id, sessionId, cwd, name }) : Promise.resolve(""),
   /** Done, then keeps only a short Haiku note and the usage numbers; the rest goes to the Recycle Bin. */
@@ -314,6 +329,10 @@ export interface UpdateState {
   changes: string[];
   log: string[];
   step: string;
+  /** A chat asked for it: restart by itself once it is built and nothing is working. */
+  restart?: boolean;
+  /** The chat that asked, to open again afterwards. */
+  return_to?: string;
 }
 
 export interface InboxItem {

@@ -2,8 +2,7 @@ import clsx from "clsx";
 import { Copy, History, Mic, Plus, Send, Settings2, Square, Trash2, Volume2, VolumeX } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { mdComponents } from "../lib/markdown";
+import { md } from "../lib/markdown";
 import { api, errText, inTauri } from "../lib/api";
 import { ensureRunning, openById, requestStart } from "../lib/actions";
 import { OLLAMA_HOST, freeGpu, refreshRoles, resolveRole, roleExtra, saveRoles } from "../lib/roles";
@@ -85,7 +84,7 @@ const Bubble = memo(function Bubble({ m, id }: { m: ChatMessage; id: string }) {
       {m.think && !clean && !m.stopped && <p className="text-faint text-[13px] italic">Thinking…</p>}
       {clean && (
         <div className="md text-[14px] leading-relaxed">
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{clean}</ReactMarkdown>
+          <ReactMarkdown {...md}>{clean}</ReactMarkdown>
         </div>
       )}
       {m.error && <p className="text-bad text-[13px] mt-1">{m.error}</p>}

@@ -105,6 +105,19 @@ textarea, input, .selectable { user-select: text; }
 .notes-grid .note-l { grid-column: span 2; }
 @container (max-width: 540px) { .notes-grid .note-l { grid-column: auto; } }
 
+/* Files and folders on this PC named in a reply (components/PathChip.tsx). */
+.path-chip { display: inline-flex; align-items: stretch; max-width: 100%; vertical-align: bottom; margin: 0 .1em; border: 1px solid var(--color-line); border-radius: 6px; background: color-mix(in srgb, var(--color-raise) 45%, transparent); line-height: 1.4; }
+.path-chip > button { display: inline-flex; align-items: center; gap: .3em; min-width: 0; padding: 0 .4em; border-radius: 5px; color: var(--color-gold); text-align: left; cursor: pointer; }
+.path-chip > button:hover { background: var(--color-raise); }
+.path-chip-text { overflow-wrap: anywhere; user-select: text; }
+.path-chip-icon { flex: none; opacity: .8; }
+.path-chip-code .path-chip-text { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: .9em; }
+.path-chip-missing { opacity: .55; }
+.path-chip-missing > button { color: var(--color-dim); cursor: default; }
+.path-chip-missing > button:hover { background: none; }
+.path-chip-missing .path-chip-text { text-decoration: line-through; }
+.md .file-missing { color: var(--color-dim); text-decoration: line-through; cursor: default; }
+
 /* Settings > Appearance (src/lib/appearance.ts). */
 html[data-simple] [data-advanced] { display: none !important; }
 html[data-motion="calm"] *, html[data-motion="calm"] *::before, html[data-motion="calm"] *::after { animation: none !important; transition: none !important; }

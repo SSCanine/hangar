@@ -147,6 +147,15 @@ pub(super) fn archived() -> Vec<String> {
         .collect()
 }
 
+pub(super) fn working() -> usize {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).len()
+}
+
+/// The chat a Codex thread belongs to: (id, name).
+pub(super) fn by_thread(thread: &str) -> Option<(String, String)> {
+    records().ok()?.into_iter().find(|r| r.thread.as_deref() == Some(thread)).map(|r| (r.id, r.name))
+}
+
 pub(super) fn list() -> Result<Vec<ChatSession>, String> {
     let rows = records()?;
     let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
@@ -467,6 +476,16 @@ fn thread_request(cwd: &str, thread: Option<&str>) -> (&'static str, Value) {
     }
 }
 
+/// The folders outside its workspace a chat may write to: the owner's own from their Codex settings,
+/// plus the one it leaves requests to Hangar in. None when Codex didn't say what the settings are:
+/// then theirs must not be replaced.
+fn writable_roots(config: &Value, requests: &str) -> Option<Vec<String>> {
+    let theirs = &config.get("config")?["sandbox_workspace_write"]["writable_roots"];
+    let mut roots: Vec<String> = theirs.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+    roots.push(requests.to_string());
+    Some(roots)
+}
+
 fn input_request(thread: &str, turn: Option<&str>, text: &str) -> (&'static str, Value) {
     let mut params =
         json!({"threadId":thread,"input":[{"type":"text","text":text,"text_elements":[]}]});
@@ -584,6 +603,14 @@ impl Session {
         if !guidance.is_empty() {
             let prior = params["developerInstructions"].as_str().unwrap_or_default();
             params["developerInstructions"] = json!(format!("{prior}{guidance}"));
+        }
+        if let Some(requests) = crate::chat_requests::open_folder() {
+            let config = self.rpc(r, "config/read", json!({"cwd": r.cwd}))?;
+            if let Some(roots) = writable_roots(&config, &requests.display().to_string()) {
+                params["config"] = json!({"sandbox_workspace_write.writable_roots": roots});
+                let prior = params["developerInstructions"].as_str().unwrap_or_default();
+                params["developerInstructions"] = json!(format!("{prior}\n\n{}", crate::chat_requests::chat_instruction(&crate::tasks::exe_path())));
+            }
         }
         let result = self.rpc(r, method, params)?;
         let thread = result["thread"]["id"]
@@ -816,6 +843,14 @@ mod tests {
         assert!(note.contains("close-test") && text.contains("Made-up chat") && text.contains("What finished"), "{note}: {text}");
         assert!(archived(ids[0]) && !archived(ids[1]));
         assert!(finish(ids[0], ask(&plan.fingerprint)).is_err(), "already closed");
+    }
+
+    #[test]
+    fn the_owners_own_writable_folders_are_kept() {
+        let theirs = json!({"config":{"sandbox_workspace_write":{"writable_roots":["D:\\out"]}}});
+        assert_eq!(writable_roots(&theirs, "C:\\r").unwrap(), ["D:\\out", "C:\\r"]);
+        assert_eq!(writable_roots(&json!({"config":{}}), "C:\\r").unwrap(), ["C:\\r"]);
+        assert_eq!(writable_roots(&Value::Null, "C:\\r"), None);
     }
 
     #[test]

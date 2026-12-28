@@ -1,5 +1,6 @@
 // Sample chats for previewing the Chats view in a plain browser (Vite dev, no Tauri).
 import type { InboxItem } from "./api";
+import type { ChatRequest } from "./chatRequests";
 import type { ChatSession, ClaudeConversation } from "./types";
 
 export function mockChats(): ChatSession[] {
@@ -81,4 +82,13 @@ export function mockProjects(): Record<string, { name: string; group: string; pa
     "0d1e2f3a-0000-4000-8000-000000000004": { ...notes, manual: true },
     "e5f6a7b8-0000-4000-8000-000000000002": { ...dash, manual: false },
   };
+}
+
+/** `?requestMock=new|claude|update` shows a chat's request in a plain browser. */
+export function mockRequests(): ChatRequest[] {
+  const kind = new URLSearchParams(location.search).get("requestMock");
+  const base = { id: "0123456789abcdef", from: "codex:x", account: 1, chat: "", chat_name: "notes app search", mode: "default", folder_settings: kind === "claude", changes: [] };
+  if (kind === "update") return [{ ...base, kind, engine: "", cwd: "", name: "", text: "", changes: ["a1b2c3d Clickable files in replies", "b2c3d4e Quieter sounds at night"] }];
+  if (kind !== "new" && kind !== "claude") return [];
+  return [{ ...base, kind: "new", engine: kind === "new" ? "codex" : "claude", cwd: "D:\\Projects\\notes-app", name: "Search tests", text: "Write tests for the search box in src/NotesList.tsx.\nRun them and fix what fails." }];
 }

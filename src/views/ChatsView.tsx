@@ -10,8 +10,7 @@ import { Archive, Code2, Eraser, Columns2, Copy, ExternalLink, FileText, FolderK
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { mdComponents } from "../lib/markdown";
+import { md } from "../lib/markdown";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -241,7 +240,7 @@ function Bubble({ m, note, speakId, speakSource }: { m: ClaudeMessage; note?: st
   return (
     <div className="group/reply">
       <div className="selectable md text-[14px] leading-relaxed">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{m.text}</ReactMarkdown>
+        <ReactMarkdown {...md}>{m.text}</ReactMarkdown>
       </div>
       {speakId && (
         // Read this one reply aloud in the voice picked in Settings; press again to stop.

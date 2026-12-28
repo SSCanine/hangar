@@ -120,6 +120,8 @@ The Projects page reads the optional `registry/projects.json` (see `projects.exa
 
 **Settings > Updates > Check for updates** looks for new changes on GitHub and lists them. **Install update** brings them into your Hangar folder (`git pull`, only a fast-forward of `main`), runs `npm install` when the packages changed, and builds a new hangar.exe in the background while you keep working. **Restart Hangar** then switches to it.
 
+You can also ask in a chat: "update Hangar and restart it". The chat runs `hangar.exe update`, Hangar shows you what is new, and **Update and restart** does the rest. The restart waits until no Codex chat is working and nothing is left to send, counts down 10 seconds (**Not now** stops it), and opens the same chat again.
+
 It needs a git clone of Hangar plus the build tools from setup (Git, Node, Rust). It never throws away local work: uncommitted edits stop the update, other branches are kept, and a `main` with its own commits isn't overwritten. During the build the running hangar.exe is renamed to hangar.prev.exe; if the build fails it is put back.
 
 ## Claude chats and permissions
@@ -254,6 +256,10 @@ How it connects: each Hangar has its own key (in `%APPDATA%\app.hangar.desktop\c
 ## Privacy
 
 **Desktop assistants.** Signing in starts the selected provider CLI. Its own login flow manages credentials. Sending a chat can send your prompt, relevant files and tool results to that provider under its own settings. Only select workspaces you trust. Codex runs in workspace-write mode and keeps its own local sessions. Hangar also keeps chat text, folder, thread ID and short tool labels under its local app data folder. Archiving hides a chat and keeps its history. The Codex meter reads numeric limits from recent local session logs. Switching slots resets the meter until the selected profile has a reading. The Claude terminal and phone controls remain Claude-specific.
+
+**Chats that start chats.** Ask a Claude or Codex chat to open another one ("start a Codex chat for the tests"). It runs `hangar.exe chats new`, and Hangar shows you a card with the assistant, the folder, what the new chat may do without asking and its first message. Nothing starts until you click **Start chat**. The card says who the request claims to come from, because any program on your PC can write one. Codex chats may write to one extra folder for this, `chat-requests` in Hangar's app data.
+
+**Files in replies.** Click a file or folder an assistant names in a reply. Documents, pages, pictures, sound and video open in their own app. Programs, scripts and everything else only show in Explorer. Right-click to show it in Explorer or copy its path. A crossed-out one isn't on this PC. Network paths and files named in a friend's shared chat are not clickable.
 
 **While Codex is working**, press Enter or click **Steer** to add context to its current turn. Running tools may finish first. **Queue** waits for a separate turn. Keep Hangar open. After a stop or failure, review the queued text before sending it manually.
 

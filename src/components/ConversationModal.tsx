@@ -2,8 +2,7 @@ import clsx from "clsx";
 import { Code2, Copy, RefreshCw, TerminalSquare, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { mdComponents } from "../lib/markdown";
+import { md } from "../lib/markdown";
 import { invoke } from "@tauri-apps/api/core";
 import { api, errText } from "../lib/api";
 import { useStore } from "../lib/store";
@@ -147,7 +146,7 @@ export function ConversationModal() {
               <div key={i} className={clsx("flex gap-2", i === conv.messages.length - 1 && "rounded-xl bg-gold/[0.04] -mx-3 px-3 py-2")}>
                 <div className="flex-1 min-w-0">
                   <div className="md selectable text-[14px] leading-relaxed [overflow-wrap:anywhere]">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{m.text}</ReactMarkdown>
+                    <ReactMarkdown {...md}>{m.text}</ReactMarkdown>
                   </div>
                   <div className="text-[11px] text-faint mt-1">{time(m.at)}</div>
                 </div>

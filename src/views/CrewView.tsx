@@ -20,12 +20,11 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { api, errText, inTauri } from "../lib/api";
 import { copyText } from "../lib/clipboard";
-import { mdComponents } from "../lib/markdown";
+import { mdShared } from "../lib/markdown";
 import { catchUp, nothing, type Read } from "../lib/crewLines";
 import { useStore } from "../lib/store";
 import { firstHandover, useDraft } from "../lib/drafts";
@@ -789,7 +788,7 @@ export function CrewChatBody({ peer, share, owner, inject }: { peer: string; sha
           {chat && lines.length === 0 && <p className="text-[13px] text-faint">No messages yet.</p>}
           {lines.map((m, i) => (
             <div key={i} className={clsx("rounded-xl px-3.5 py-2.5 text-[13.5px] md selectable", m.role === "user" ? "bg-raise ml-10" : "bg-night mr-10")}>
-              <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+              <ReactMarkdown {...mdShared}>
                 {m.text}
               </ReactMarkdown>
             </div>
