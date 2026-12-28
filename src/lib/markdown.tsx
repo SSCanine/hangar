@@ -1,3 +1,5 @@
+import { DotCard } from "../components/DotCard";
+import { readDotCard } from "./dotCore";
 // Shared react-markdown options for Hangar's own window: links open in the default browser
 // (see links.ts) instead of navigating Hangar away.
 import type { AnchorHTMLAttributes, HTMLAttributes } from "react";
@@ -34,6 +36,7 @@ function MdPre({ children, ...rest }: HTMLAttributes<HTMLPreElement> & { node?: 
   const { node, ...attrs } = rest;
   const code = (node as HastNode | undefined)?.children?.find((c) => c.tagName === "code");
   const cls = code?.properties?.className;
+  if (code && Array.isArray(cls) && cls.includes("language-dot") && readDotCard(hastText(code))) return <DotCard body={hastText(code)} />;
   if (code && Array.isArray(cls) && cls.includes("language-duet")) return <DuetCard body={hastText(code)} />;
   return <pre {...attrs}>{children}</pre>;
 }

@@ -655,7 +655,7 @@ impl Session {
 
     fn drive(&mut self, r: &mut Record, first: &Submission) -> Result<bool, String> {
         let context = r.thread.is_none().then(|| {
-            let mut note = signature("Codex");
+            let mut note = format!("{}\n{}", signature("Codex"), crate::dots::INSTRUCTION);
             if super::track_tasks() {
                 note.push('\n');
                 note.push_str(&crate::tasks::chat_instruction(

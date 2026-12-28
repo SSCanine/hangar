@@ -137,7 +137,7 @@ pub fn track_tasks() -> bool {
 /// The notes a chat Hangar starts in `dir` gets: keep the task list, and offer Duet hand-offs,
 /// each when it is on. Claude Code takes one --append-system-prompt, so they are joined.
 fn note_flags(dir: &str) -> Vec<String> {
-    let mut notes = vec![signature("Claude")];
+    let mut notes = vec![signature("Claude"), crate::dots::INSTRUCTION.to_owned()];
     if track_tasks() {
         notes.push(crate::tasks::chat_instruction(&crate::tasks::exe_path(), dir));
     }
