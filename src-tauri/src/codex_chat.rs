@@ -769,6 +769,10 @@ pub(crate) fn review_chat(_: &tauri::AppHandle, id: &str) -> Result<Review, Stri
 }
 
 pub(crate) fn finish_chat(_: &tauri::AppHandle, id: &str, a: Approval) -> Result<String, String> {
+    finish(id, a)
+}
+
+fn finish(id: &str, a: Approval) -> Result<String, String> {
     let _guard = review::reserve(id)?;
     let (mut chat, r) = close_state(id)?;
     review::validate(&r, &a.fingerprint, a.recycle)?;
@@ -790,6 +794,30 @@ pub(crate) fn finish_chat(_: &tauri::AppHandle, id: &str, a: Approval) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Close & wipe from start to finish on a made-up chat. Ignored because it writes to APPDATA:
+    /// run it alone with APPDATA set to an empty folder that has "close-test" in its name.
+    #[test]
+    #[ignore]
+    fn closing_a_chat_saves_a_note_and_archives_only_that_chat() {
+        let base = root().unwrap();
+        assert!(base.to_string_lossy().contains("close-test"), "set APPDATA to a test folder first");
+        fs::create_dir_all(&base).unwrap();
+        let ids = ["codex:1-00000000-0000-0000-0000-000000000001", "codex:1-00000000-0000-0000-0000-000000000002"];
+        for id in ids {
+            Record { id: id.into(), cwd: String::new(), name: "Made-up chat".into(), thread: None, updated: 1, archived: false, stopped: false, failed: false }.save().unwrap();
+        }
+        let archived = |id: &str| Record::load(id).unwrap().archived;
+        let ask = |fingerprint: &str| Approval { fingerprint: fingerprint.into(), note: "What finished".into(), recycle: false, terminals: false };
+        let plan = close_state(ids[0]).unwrap().1;
+        assert!(finish(ids[0], ask("old")).is_err() && !archived(ids[0]));
+        assert!(finish(ids[0], Approval { recycle: true, ..ask(&plan.fingerprint) }).is_err() && !archived(ids[0]), "no build of its own");
+        let note = finish(ids[0], ask(&plan.fingerprint)).unwrap();
+        let text = fs::read_to_string(&note).unwrap();
+        assert!(note.contains("close-test") && text.contains("Made-up chat") && text.contains("What finished"), "{note}: {text}");
+        assert!(archived(ids[0]) && !archived(ids[1]));
+        assert!(finish(ids[0], ask(&plan.fingerprint)).is_err(), "already closed");
+    }
+
     #[test]
     fn ids_cannot_be_paths_or_flags() {
         assert_eq!(
