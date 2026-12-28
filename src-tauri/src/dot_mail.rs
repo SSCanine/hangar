@@ -283,6 +283,31 @@ fn callback(path: &str, expected: &str) -> Option<String> {
     }
 }
 
+/// Windows can pass the listener's nonblocking flag to accepted sockets.
+/// A browser may open a connection before it writes any callback bytes.
+fn browser_reply(stream: &std::net::TcpStream, state: &str) -> Option<String> {
+    use std::io::{BufRead, BufReader, Read};
+    stream.set_nonblocking(false).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    let mut reader = BufReader::new(stream.take(16384));
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let path = line.strip_prefix("GET ")?.split_whitespace().next()?;
+    let code = callback(path, state)?;
+    // Consume headers so closing the socket doesn't discard the browser response.
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            break;
+        }
+        if line == "\r\n" || line == "\n" {
+            return Some(code);
+        }
+    }
+    None
+}
+
 async fn authorize(
     app: &tauri::AppHandle,
     c: &Client,
@@ -353,7 +378,7 @@ async fn authorize(
         .open_url(url.as_str(), None::<&str>)
         .map_err(|_| "Cannot open Google sign-in.")?;
     let code = tauri::async_runtime::spawn_blocking(move || -> Result<String> {
-        use std::io::{BufRead, Read, Write};
+        use std::io::Write;
         listener.set_nonblocking(true).map_err(|_| NET)?;
         let start = std::time::Instant::now();
         while start.elapsed() < Duration::from_secs(240) {
@@ -361,21 +386,7 @@ async fn authorize(
                 std::thread::sleep(Duration::from_millis(120));
                 continue;
             };
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .map_err(|_| NET)?;
-            let mut line = String::new();
-            if std::io::BufReader::new((&stream).take(8192))
-                .read_line(&mut line)
-                .is_err()
-            {
-                continue;
-            }
-            let Some(code) = line
-                .strip_prefix("GET ")
-                .and_then(|s| s.split_whitespace().next())
-                .and_then(|path| callback(path, &state))
-            else {
+            let Some(code) = browser_reply(&stream, &state) else {
                 continue;
             };
             let _ = stream.write_all(
@@ -949,6 +960,23 @@ mod tests {
         assert!(wire(OWNER, &recipient, "bad\n", "hi", None).is_err());
         assert!(wire(OWNER, &recipient, KEY, "hi", Some("<x@y>\r\nCc: x")).is_err());
         assert!(addresses(&recipient, "other@example.org\r\n").is_err())
+    }
+    #[test]
+    fn callback_waits_for_browser_after_windows_accept() {
+        use std::io::Write;
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            client
+                .write_all(b"GET /?code=fixture&state=local HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .unwrap();
+        });
+        assert_eq!(browser_reply(&socket, "local").as_deref(), Some("fixture"));
+        writer.join().unwrap();
     }
     #[test]
     fn callback_checks_origin_path_and_state() {
