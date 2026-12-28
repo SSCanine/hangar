@@ -40,6 +40,8 @@ mod uploads;
 mod tools;
 mod update;
 mod usage;
+mod bin;
+mod close_review;
 mod wipe;
 
 /// `hangar.exe task ...`: the task list from a terminal or a Claude Code session. main() calls this
@@ -234,6 +236,8 @@ pub fn run() {
             chats::chats_open_external,
             chats::chats_done,
             wipe::chats_done_wipe,
+            close_review::codex_close_plan,
+            close_review::codex_close_apply,
             wipe::chats_past,
             wipe::chats_wipe_plan,
             wipe::chats_wipe_archived,

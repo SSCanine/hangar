@@ -185,6 +185,7 @@ pub(super) fn list() -> Result<Vec<ChatSession>, String> {
 }
 
 pub(super) fn archive(id: &str) -> Result<String, String> {
+    let _guard=crate::close_review::reserve(id)?;
     let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     if live.contains_key(id) {
         return Err("Stop Codex before archiving this chat.".into());
@@ -376,6 +377,7 @@ fn submit(
                 ));
             }
             live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+            if crate::close_review::reserved(id) { return Err("This chat is closing.".into()) }
             if live.contains_key(id) {
                 continue;
             }
@@ -576,7 +578,9 @@ impl Session {
             return Err(PROTOCOL.into());
         }
         self.write(json!({"method":"initialized"}))?;
-        let (method, params) = thread_request(&r.cwd, r.thread.as_deref());
+        let (method, mut params) = thread_request(&r.cwd, r.thread.as_deref());
+         let guidance=crate::close_review::guidance(&build_key(&r.id));
+         if !guidance.is_empty() {params["developerInstructions"]=json!(guidance);}
         let result = self.rpc(r, method, params)?;
         let thread = result["thread"]["id"]
             .as_str()
@@ -730,6 +734,53 @@ fn run(mut r: Record, rx: Receiver<Event>, write: Sender<String>, first: Submiss
         let _ = turn.child.kill();
     }
     let _ = turn.child.wait();
+}
+
+
+use crate::close_review::{self as review, Approval, Review};
+fn build_key(id: &str) -> String {
+    if !valid_id(id) {
+        return String::new();
+    }
+    id["codex:1-".len()..].replace('-', "")
+}
+
+fn close_state(id: &str) -> Result<(Record, Review), String> {
+    let r = {
+        let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        review::ensure_idle(live.contains_key(id))?;
+        let r = Record::load(id)?;
+        if r.archived {
+            return Err("This chat is already archived.".into());
+        }
+        r
+    };
+    let version = serde_json::to_string(&(&r, stamp(id))).map_err(|e| e.to_string())?;
+    let plan = review::preview(id, &build_key(id), &version, false);
+    Ok((r, plan))
+}
+
+pub(crate) fn review_chat(_: &tauri::AppHandle, id: &str) -> Result<Review, String> {
+    close_state(id).map(|x| x.1)
+}
+
+pub(crate) fn finish_chat(_: &tauri::AppHandle, id: &str, a: Approval) -> Result<String, String> {
+    let _guard = review::reserve(id)?;
+    let (mut chat, r) = close_state(id)?;
+    review::validate(&r, &a.fingerprint, a.recycle)?;
+    if a.terminals {
+        return Err("No running Codex worker.".into());
+    }
+    let receipt = review::receipt(id, &chat.name, &chat.cwd, &a.note, &r, a.recycle)?;
+    if a.recycle {
+        review::recycle_checked(&r, || {
+            review::preview(id, &build_key(id), &r.version, false)
+        })?;
+    }
+    chat.archived = true;
+    chat.save()
+        .map_err(|_| "Note saved. Check Past chats and the build folder before retrying.")?;
+    Ok(receipt)
 }
 
 #[cfg(test)]

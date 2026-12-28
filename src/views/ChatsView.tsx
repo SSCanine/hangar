@@ -18,6 +18,7 @@ import { useStore } from "../lib/store";
 import { useShallow } from "zustand/react/shallow";
 import { copyText } from "../lib/clipboard";
 import { openMenu, type MenuEntry } from "../components/ContextMenu";
+import { CodexClose } from "../components/CodexClose";
 import type { ChatSession, ClaudeChatRef, ClaudeMessage, OutItem, PhoneStatus } from "../lib/types";
 import { CODEX_BUSY, UNCONFIRMED_NOTE, isUnconfirmed, nextToSend, releases, resumes, retryOne, settleOutbox } from "../lib/outbox";
 import { countSaid, stripPasted } from "../lib/pasted";
@@ -856,6 +857,7 @@ function SharedRow({ s, active, onClick }: { s: Shared; active: boolean; onClick
 }
 
 export function ChatsView() {
+  const [closingCodex, setClosingCodex] = useState<ChatSession | null>(null);
   // Only what this page shows: the whole store changes every few seconds (CPU, GPU, status polls).
   const { toast, set, conversations, claudeChats, chatColors, chatNames, rememberChats, moveChat, forgetChat, deleteConv } = useStore(
     useShallow((s) => ({ toast: s.toast, set: s.set, conversations: s.conversations, claudeChats: s.claudeChats, chatColors: s.chatColors, chatNames: s.chatNames, rememberChats: s.rememberChats, moveChat: s.moveChat, forgetChat: s.forgetChat, deleteConv: s.deleteConv })),
@@ -1397,6 +1399,19 @@ export function ChatsView() {
 
   const canClose = (c: ChatSession) => !!c.session_id && (c.kind === "background" || c.running);
 
+  function blockCodexClose(c: ChatSession) {
+    if (c.status === "busy") return "Wait for the reply to finish or stop it first.";
+    if (shareOf(c)) return "End the Crew share before closing this chat.";
+    if (outOf(c.id).some(item => item.state !== "sent")) return "Resolve queued or unsent messages first.";
+    return "";
+  }
+
+  function reviewCodex(c: ChatSession) {
+    const problem = blockCodexClose(c);
+    if (problem) toast(problem, "bad");
+    else setClosingCodex(c);
+  }
+
   function chatMenu(c: ChatSession): MenuEntry[] {
     const bg = c.kind === "background";
     const fail = (e: unknown) => toast(errText(e), "bad");
@@ -1439,6 +1454,7 @@ export function ChatsView() {
       "-",
       bg && c.running && { label: "Stop (keep the conversation)", icon: Square, onClick: () => stop(c) },
       bg && { label: "Done: archive it", icon: Archive, onClick: () => done(c) },
+      isCodex(c) && { label: "Close & wipe…", hint: "review note and builds", icon: Power, onClick: () => reviewCodex(c) },
       !isCodex(c) && bg && { label: "Done & wipe…", icon: Eraser, onClick: () => doneWipe(c) },
       !isCodex(c) && canClose(c) && { label: "Close & wipe…", hint: "ends everything it started", icon: Power, danger: true, onClick: () => closeFully(c) },
     ];
@@ -1677,6 +1693,12 @@ export function ChatsView() {
                 <Eraser size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Wipe</span>
               </button>
             )}
+            {isCodex(cur) && (
+              <button title="Close & wipe: review note and disposable builds" onClick={() => reviewCodex(cur)}
+                className="h-7 px-2 rounded-md text-dim hover:text-moon hover:bg-raise flex items-center gap-1.5">
+                <Power size={14} />
+              </button>
+            )}
             {!isCodex(cur) && canClose(cur) && (
               <button
                 title="Close & wipe: end the chat and the programs only it was using, keep a short note, send its files to the Recycle Bin"
@@ -1764,6 +1786,24 @@ export function ChatsView() {
           }}
         />
       )}
+      {closingCodex && <CodexClose key={closingCodex.id} chat={closingCodex}
+        lastReply={async () => {
+          const conversation = await api.sessionRead(closingCodex.session_id, closingCodex.cwd);
+          return [...conversation.messages].reverse().find(m => m.role === "assistant")?.text ?? "";
+        }}
+        check={() => blockCodexClose(closingCodex)}
+       cancel={() => setClosingCodex(null)}
+       finished={(message) => {
+         const c = closingCodex;
+         setClosingCodex(null);
+         setColor(c, null);
+         detach(c.id);
+         forgetChat(c.id);
+         if (sel === c.id) setSel(null);
+         setPastKey(k => k + 1);
+         toast(message, "ok");
+         void refresh();
+       }} />}
       {shareFor && <ShareChatDialog chat={shareFor} existing={shareOf(shareFor)} onClose={(changed) => (changed ? void reloadShares().then(() => setShareFor(null)) : setShareFor(null))} />}
     </div>
   );

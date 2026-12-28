@@ -7,7 +7,7 @@
 
 use crate::sessions;
 #[path = "codex_chat.rs"]
-mod codex_chat;
+pub(crate) mod codex_chat;
 
 pub(crate) fn crew_codex_lines(id: &str, session: &str) -> Result<Vec<crew::ChatLine>, String> {
     if id != session || !codex_chat::valid_id(id) ||
@@ -432,7 +432,7 @@ fn archive_root() -> PathBuf {
 }
 
 /// Epoch ms -> "2026-10-19" (UTC), for archive folder names.
-fn ymd(ms: i64) -> String {
+pub(crate) fn ymd(ms: i64) -> String {
     // Civil from days (Howard Hinnant), the inverse of parse_iso_ms.
     let z = ms.div_euclid(86_400_000) + 719_468;
     let era = z.div_euclid(146_097);

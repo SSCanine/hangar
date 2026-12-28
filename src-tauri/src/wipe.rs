@@ -231,8 +231,35 @@ fn ask_haiku(prompt: &str) -> Result<String, String> {
 }
 
 /// Notes live in Hangar's data folder, next to its other files.
-fn notes_dir() -> PathBuf {
+pub(crate) fn notes_dir() -> PathBuf {
     crate::tasks::default_dir().join("chat-notes")
+}
+
+
+/// Write the receipt before releasing a thread. Give each attempt a unique
+/// filename so opening a chat again cannot overwrite its previous note.
+pub(crate) fn codex_note(id: &str, name: &str, cwd: &str, text: &str) -> Result<String, String> {
+    let now = now_secs();
+    let suffix = getrandom::u64().map_err(|_| "Could not allocate a note ID.")?;
+    let date = local_ymd(now as i64);
+    let utc = crate::chats::ymd((now * 1000) as i64);
+    let row = PastChat {
+        id: format!("codex-{suffix:016x}"),
+        session_id: id.to_owned(),
+        date: date.clone(),
+        name: name.to_owned(),
+        cwd: cwd.to_owned(),
+        note: String::new(),
+        wiped_at: now,
+        text: format!(
+            "{text}\n\nSigned: Codex, {utc} {:02}:{:02} UTC",
+            now / 3600 % 24,
+            now / 60 % 60
+        ),
+    };
+    let root = crate::tasks::default_dir().join("codex-past");
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    save_note(&root, &notes_dir(), &row).map(|p| p.display().to_string())
 }
 
 #[derive(Serialize, serde::Deserialize, Clone, Debug)]
@@ -281,8 +308,11 @@ pub fn read_past(root: &Path) -> Vec<PastChat> {
 
 #[tauri::command]
 pub fn chats_past() -> Vec<PastChat> {
-    read_past(&archive_root())
-}
+    let mut rows=read_past(&archive_root());
+     rows.extend(read_past(&crate::tasks::default_dir().join("codex-past")));
+     rows.sort_by_key(|p|std::cmp::Reverse(p.wiped_at));
+     rows
+ }
 
 // ---------- 3. The wipe ----------
 
