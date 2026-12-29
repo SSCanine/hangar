@@ -217,9 +217,18 @@ export function NewLocal({ close, onDone, mac = false, describe = guide, groups 
           <strong className="break-all">{shortName(detail.model.name)}</strong>
         </p>
         <p>{detail.info.note}</p>
-        <p><span className="text-sky-300">Best for </span>{primary(detail.info).join(" \u00b7 ")}</p>
-        {!!detail.info.also?.length && <p><span className="text-dim">Also try </span>{detail.info.also.join(" \u00b7 ")}</p>}
-        {detail.info.caution && <p><span className="text-gold">Watch for </span>{detail.info.caution}</p>}
+        <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-line pt-2">
+          <dt className="text-sky-300">Best for</dt>
+          <dd>{primary(detail.info).join(" \u00b7 ")}</dd>
+          {!!detail.info.also?.length && <>
+            <dt className="text-dim">Also try</dt>
+            <dd>{detail.info.also.join(" \u00b7 ")}</dd>
+          </>}
+          {detail.info.caution && <>
+            <dt className="text-gold">Tip</dt>
+            <dd>{detail.info.caution}</dd>
+          </>}
+        </dl>
         <p className="text-xs text-dim">Suggestions only. Hover or focus to preview. Click or tap to select.</p>
       </section>}
       <p className="text-xs text-dim">Estimates include room for 8K context. Actual use varies by model and image size. Loaded sizes come from Ollama.</p>
