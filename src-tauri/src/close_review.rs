@@ -20,6 +20,7 @@ pub(crate) struct Review {
     pub terminals: bool,
     pub notes: String,
     pub haiku: bool,
+    pub recovery: String,
 }
 
 pub(crate) fn build_root(key: &str) -> Option<PathBuf> {
@@ -203,6 +204,7 @@ pub(crate) fn receipt(
     cwd: &str,
     note: &str,
     generated: Option<&str>,
+    stamp: crate::wipe::CloseStamp,
     r: &Review,
     recycle: bool,
 ) -> Result<String, String> {
@@ -219,7 +221,7 @@ pub(crate) fn receipt(
     }
     let body = [generated.unwrap_or(""), note.trim(), &plan].into_iter()
         .filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n\n");
-    crate::wipe::codex_note(id, name, cwd, &body, generated.is_some())
+    crate::wipe::codex_note(id, name, cwd, &body, generated.is_some(), Some(stamp))
 }
 
 #[cfg(windows)]

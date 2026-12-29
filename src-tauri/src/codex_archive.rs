@@ -1,7 +1,9 @@
 //! Short-lived account connection for metadata and archive requests only.
 //! Never resume a conversation, submit a turn or grant a permission.
 use super::{account, file, records, review, Record};
+use crate::wipe::CloseStamp;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
@@ -119,9 +121,23 @@ fn matching_file(home: &Path, thread: &str, metadata: &Value) -> Result<PathBuf,
     Ok(path)
 }
 
-fn archive_native(chat: &Record) -> Result<(), String> {
+type Native = (PathBuf, String, String);
+
+fn hash(data: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+fn identity(chat: &Record) -> Result<String, String> {
+    serde_json::to_vec(chat)
+        .map(hash)
+        .map_err(|e| e.to_string())
+}
+
+// Read the idle thread before saving. On the second pass require exactly the
+// file seen then, including its contents, before requesting any change.
+fn native(chat: &Record, expected: Option<&Native>) -> Result<Option<Native>, String> {
     let Some(thread) = chat.thread.as_deref() else {
-        return Ok(());
+        return Ok(None);
     };
     if records()?
         .iter()
@@ -172,6 +188,13 @@ fn archive_native(chat: &Record) -> Result<(), String> {
     {
         return Err("Unsafe or occupied archive location.".into());
     }
+    let stamp = (path.clone(), hash(&original), hash(format!("{header}\n")));
+    let Some(expected) = expected else {
+        return Ok(Some(stamp));
+    };
+    if &stamp != expected {
+        return Err("The native transcript changed. Both copies kept.".into());
+    }
     crate::codex_meter::preserve(&home, &path)?;
     connection.request("thread/archive", params.clone())?;
     let recycle = || -> Result<(), String> {
@@ -188,22 +211,162 @@ fn archive_native(chat: &Record) -> Result<(), String> {
     // Keep the account's archive entry readable without retaining any conversation.
     fs::File::create_new(destination)
         .and_then(|mut f| writeln!(f, "{header}"))
-        .map_err(|_| "Transcript recycled. Could not save the archive header.".into())
+        .map_err(|_| "Transcript recycled. Could not save the archive header.")?;
+    Ok(Some(stamp))
+}
+
+pub(super) struct Retry {
+    pub state: &'static str,
+    note: String,
+    stamp: CloseStamp,
+}
+
+fn present(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            review::check_transcript(path)?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err("Could not check transcript. Chat kept.".into()),
+    }
+}
+
+fn stage(home: &Path, thread: &str, stamp: &Native) -> Result<&'static str, String> {
+    let (path, body, header) = stamp;
+    let name = path
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or("Missing file name.")?;
+    if !path.starts_with(home.join("sessions"))
+        || !name.starts_with("rollout-")
+        || !name.ends_with(&format!("-{thread}.jsonl"))
+    {
+        return Err("The previous note belongs to another transcript.".into());
+    }
+    let archived = home.join("archived_sessions").join(name);
+    if present(path)? {
+        if hash(fs::read(path).map_err(|_| "Cannot read transcript.")?) != *body {
+            return Err("The Codex transcript has changed since the note was saved.".into());
+        }
+        return Ok("saved");
+    }
+    if !present(&archived)? {
+        return Ok("missing");
+    }
+    let bytes = fs::read(archived).map_err(|_| "Cannot read archived transcript.")?;
+    if bytes.is_empty() {
+        return Ok("missing");
+    }
+    let meta: Value = serde_json::from_slice(&bytes).map_err(|_| "Unexpected archive data.")?;
+    if hash(&bytes) != *header || meta["type"] != "session_meta" || meta["payload"]["id"] != thread
+    {
+        return Err("Cannot verify the archived header. Local copy kept.".into());
+    }
+    Ok("finish")
+}
+
+pub(super) fn retry(chat: &Record) -> Result<Option<Retry>, String> {
+    let root = crate::tasks::default_dir().join("codex-past");
+    let Some(row) = crate::wipe::read_past(&root)
+        .into_iter()
+        .find(|row| row.session_id == chat.id)
+    else {
+        return Ok(None);
+    };
+    let Some(stamp) = row.retry else {
+        return Ok(None);
+    };
+    if identity(chat)? != stamp.record || !Path::new(&row.note).is_file() {
+        return Ok(None);
+    }
+    let path = file(&chat.id, "jsonl")?;
+    let local = present(&path)?;
+    if local && hash(fs::read(&path).map_err(|_| "Cannot read the chat copy.")?) != stamp.copy {
+        return Ok(None);
+    }
+    let state = match (&chat.thread, &stamp.native) {
+        (Some(thread), Some(info)) => {
+            let home = crate::accounts::codex_home(account(&chat.id).ok_or("Missing account.")?)?;
+            stage(&home, thread, info)?
+        }
+        (None, None) => "finish",
+        _ => return Err("The chat account changed.".into()),
+    };
+    if !local && state == "saved" {
+        return Err("The local chat copy is missing.".into());
+    }
+    Ok(Some(Retry {
+        note: row.note,
+        stamp,
+        state,
+    }))
+}
+
+fn resume(
+    path: &Path,
+    prior: Retry,
+    archive: impl FnOnce(&Native) -> Result<(), String>,
+    recycle: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<String, String> {
+    if prior.state == "missing" {
+        return Ok(prior.note);
+    }
+    if prior.state == "saved" {
+        archive(
+            prior
+                .stamp
+                .native
+                .as_ref()
+                .ok_or("Missing transcript details.")?,
+        )?;
+    }
+    if present(path)? {
+        if hash(fs::read(path).map_err(|_| "Cannot read chat copy.")?) != prior.stamp.copy {
+            return Err("Local copy changed. Review again.".into());
+        }
+        recycle(path)?;
+    }
+    Ok(prior.note)
 }
 
 pub(super) fn close(
     chat: &Record,
     typed: bool,
-    save: impl FnOnce(Option<&str>) -> Result<String, String>,
+    expected: &str,
+    save: impl FnOnce(Option<&str>, CloseStamp) -> Result<String, String>,
     verify: impl FnOnce() -> Result<(), String>,
 ) -> Result<String, String> {
     let path = file(&chat.id, "jsonl")?;
+    let prior = retry(chat)?;
+    if prior.as_ref().map(|p| p.state).unwrap_or("") != expected {
+        return Err("Chat changed. Review again.".into());
+    }
+    if let Some(prior) = prior {
+        verify()?;
+        return resume(
+            &path,
+            prior,
+            |info| native(chat, Some(info)).map(|_| ()),
+            review::recycle_transcript,
+        );
+    }
+    let info = native(chat, None)?;
     close_copy(
         &path,
         (!typed).then_some(&crate::wipe::ask_haiku as &NoteWriter),
         verify,
-        save,
-        || archive_native(chat),
+        |text, copy| {
+            save(
+                text,
+                CloseStamp {
+                    record: identity(chat)?,
+                    copy,
+                    native: info.clone(),
+                },
+            )
+        },
+        || native(chat, info.as_ref()).map(|_| ()),
         review::recycle_transcript,
     )
 }
@@ -214,7 +377,7 @@ fn close_copy(
     path: &Path,
     writer: Option<&NoteWriter>,
     verify: impl FnOnce() -> Result<(), String>,
-    save: impl FnOnce(Option<&str>) -> Result<String, String>,
+    save: impl FnOnce(Option<&str>, String) -> Result<String, String>,
     archive: impl FnOnce() -> Result<(), String>,
     recycle: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<String, String> {
@@ -224,7 +387,7 @@ fn close_copy(
         .map(|ask| crate::wipe::summarize_codex(&data, ask))
         .transpose()?;
     verify()?;
-    let receipt = save(note.as_deref())?;
+    let receipt = save(note.as_deref(), hash(&data))?;
     archive().map_err(|e| format!("Note saved. {e}"))?;
     review::check_transcript(&path)?;
     if !fs::read_to_string(&path).is_ok_and(|current| current == data) {
@@ -255,7 +418,7 @@ fn note_precedes_recycling_and_failures_leave_the_chat_in_place() {
         fs::rename(p, dir.join("fake-bin")).unwrap();
         Ok(())
     };
-    let save = |note: Option<&str>| {
+    let save = |note: Option<&str>, _: String| {
         assert!(note.unwrap().contains("Result") && own.exists());
         stage.set(1);
         Ok("saved".to_owned())
@@ -274,7 +437,7 @@ fn note_precedes_recycling_and_failures_leave_the_chat_in_place() {
         &own,
         Some(&ask),
         || Ok(()),
-        |_| Err("no space".into()),
+        |_, _| Err("no space".into()),
         archive,
         bin
     )
@@ -282,6 +445,56 @@ fn note_precedes_recycling_and_failures_leave_the_chat_in_place() {
     assert!(own.exists() && stage.get() == 0);
     close_copy(&own, Some(&ask), || Ok(()), save, archive, bin).unwrap();
     assert_eq!(fs::read_to_string(other).unwrap(), "preserve");
+}
+
+#[test]
+fn interrupted_close_reuses_the_note_and_recycles_only_the_remaining_copy() {
+    let home = std::env::temp_dir().join(format!("retry-{:x}", getrandom::u64().unwrap()));
+    let active = home.join("sessions").join("rollout-fixture-test.jsonl");
+    let archived = home
+        .join("archived_sessions")
+        .join(active.file_name().unwrap());
+    fs::create_dir_all(active.parent().unwrap()).unwrap();
+    fs::create_dir_all(archived.parent().unwrap()).unwrap();
+    let header = json!({"type":"session_meta","payload":{"id":"test"}}).to_string();
+    let local = home.join("copy.jsonl");
+    fs::write(&local, "local").unwrap();
+    fs::write(&active, "full").unwrap();
+    let info = (active.clone(), hash("full"), hash(&header));
+    assert_eq!(stage(&home, "test", &info).unwrap(), "saved");
+    fs::rename(&active, home.join("recycled")).unwrap();
+    let retry = |state| Retry {
+        state,
+        note: "first note".into(),
+        stamp: CloseStamp {
+            record: String::new(),
+            copy: hash("local"),
+            native: Some(info.clone()),
+        },
+    };
+    let never = |_: &Native| panic!("already archived");
+    let missing = stage(&home, "test", &info).unwrap();
+    assert_eq!(missing, "missing");
+    assert_eq!(
+        resume(&local, retry(missing), never, |_| panic!("keep files")).unwrap(),
+        "first note"
+    );
+    fs::write(&archived, format!("{header}\nother data")).unwrap();
+    assert!(stage(&home, "test", &info).is_err());
+    fs::write(&archived, &header).unwrap();
+    assert!(stage(&home, "other", &info).is_err());
+    let done = stage(&home, "test", &info).unwrap();
+    assert_eq!(done, "finish");
+    assert!(resume(&local, retry(done), never, |_| Err("busy".into())).is_err());
+    let note = resume(&local, retry(done), never, |path| {
+        assert_eq!(path, local);
+        fs::rename(path, home.join("second")).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(note, "first note");
+    assert_eq!(fs::read_to_string(archived).unwrap(), header);
+    assert!(resume(&local, retry(done), never, |_| panic!("already recycled")).is_ok());
 }
 
 #[test]
