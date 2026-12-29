@@ -6,7 +6,7 @@ import type { ChatSession } from "../lib/types";
 
 type Review = {
   path: string; top: string[]; files: number; bytes: number; fingerprint: string;
-  terminals: boolean; blocked: string; notes: string; haiku: boolean;
+  terminals: boolean; blocked: string; notes: string; haiku: boolean; recovery: string;
 };
 
 export function CodexClose({ chat, cancel, finished, check, lastReply }: {
@@ -39,6 +39,8 @@ export function CodexClose({ chat, cancel, finished, check, lastReply }: {
     return () => { alive = false; };
   }, [chat.id, attempt]);
 
+  const listOnly = plan?.recovery === "missing";
+
   async function draft() {
      setDrafting(true);
      try {
@@ -61,7 +63,7 @@ export function CodexClose({ chat, cancel, finished, check, lastReply }: {
       await invoke<string>("codex_close_apply", {
         id: chat.id, approval: { fingerprint: plan.fingerprint, note, typed, recycle, terminals },
       });
-      finished("Closed. Note saved in Past chats." + (recycle ? " Build sent to the Recycle Bin." : " Build files kept."));
+      finished(listOnly ? "Removed from the list. Your note is in Past chats." : "Closed. Note saved in Past chats." + (recycle ? " Build sent to the Recycle Bin." : " Build files kept."));
     } catch (e) {
       setBusy(false);
       setError(errText(e));
@@ -79,11 +81,17 @@ export function CodexClose({ chat, cancel, finished, check, lastReply }: {
       </header>
       <div>
         <div className="font-semibold break-words">{chat.name || chat.id}</div>
-        <p className="text-dim mt-1">First we save a local note in Past chats. Then the chat copy and its Codex transcript go to the Recycle Bin. Project files stay. A newer chat that links to this transcript will lose that link.</p>
+        <p className="text-dim mt-1">{listOnly
+          ? "The Codex transcript is gone. Your note stays in Past chats. This will only remove the chat from the list. All remaining files stay."
+          : plan?.recovery === "finish"
+            ? "Your note is saved. Only the remaining chat copy, if present, will go to the Recycle Bin. Project files stay."
+            : plan?.recovery === "saved"
+              ? "Your note is saved. Both transcripts will go to the Recycle Bin. Links to them will stop working. Project files stay."
+              : "First we save a local note in Past chats. Then the chat copy and its Codex transcript go to the Recycle Bin. Project files stay. A newer chat that links to this transcript will lose that link."}</p>
       </div>
       {!plan && !error && <p role="status">Checking this chat and its build folder...</p>}
-      {plan && <>
-        <div>
+      {plan && !listOnly && <>
+        {!plan.recovery && <div>
           {plan.haiku ? <label className="flex gap-2 mb-2">
             <input type="checkbox" checked={typed} disabled={busy || drafting} onChange={e => { setTyped(e.target.checked); setError(""); }} />
             Write the note myself
@@ -99,7 +107,7 @@ export function CodexClose({ chat, cancel, finished, check, lastReply }: {
             className="block mt-2 w-full min-h-20 px-3 py-2 bg-black/20 rounded-lg border border-line"
             placeholder="What finished, where it lives and what is still open. Leave out private details." />
           <small className="block text-dim break-all">Review for private details before saving to {plan.notes} and Past chats.</small>
-        </div>
+        </div>}
         <section className="p-3 rounded-xl border border-line space-y-2">
           <div className="flex items-center gap-2 font-medium"><FolderOpen size={16} /> Disposable builds</div>
           {plan.blocked ? <p className="text-amber-400">{plan.blocked}</p> : plan.files > 0 ?
@@ -123,9 +131,9 @@ export function CodexClose({ chat, cancel, finished, check, lastReply }: {
       {error && <div role="alert" className="text-amber-400 break-words">{error} <button className="underline" onClick={() => retry(n => n + 1)}>Review again</button></div>}
       <div className="flex items-center justify-end gap-3">
         <button disabled={busy} onClick={cancel} className="px-3 py-2 rounded-lg hover:bg-raise">Cancel</button>
-        <button disabled={busy || drafting || !plan || !!error || (typed && !note.trim())} onClick={() => void apply()}
+        <button disabled={busy || drafting || !plan || !!error || (!plan.recovery && typed && !note.trim())} onClick={() => void apply()}
           className="px-4 py-2 rounded-lg bg-moon text-black font-semibold disabled:opacity-50">
-          {busy ? "Closing…" : "Save note, close & wipe"}
+          {busy ? "Closing…" : listOnly ? "Take off the list" : plan?.recovery ? "Finish closing" : "Save note, close & wipe"}
         </button>
       </div>
     </div>

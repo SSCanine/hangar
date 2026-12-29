@@ -281,17 +281,18 @@ fn only_visible_messages_reach_the_note_writer() {
 
 /// Write the receipt before releasing a thread. Give each attempt a unique
 /// filename so opening a chat again cannot overwrite its previous note.
-pub(crate) fn codex_note(id: &str, name: &str, cwd: &str, text: &str, generated: bool) -> Result<String, String> {
-    codex_note_in(&crate::tasks::default_dir().join("codex-past"), &notes_dir(), id, name, cwd, text, generated)
+pub(crate) fn codex_note(id: &str, name: &str, cwd: &str, text: &str, generated: bool, retry: Option<CloseStamp>) -> Result<String, String> {
+    codex_note_in(&crate::tasks::default_dir().join("codex-past"), &notes_dir(), id, name, cwd, text, generated, retry)
 }
 
-fn codex_note_in(root: &Path, notes: &Path, id: &str, name: &str, cwd: &str, text: &str, generated: bool) -> Result<String, String> {
+fn codex_note_in(root: &Path, notes: &Path, id: &str, name: &str, cwd: &str, text: &str, generated: bool, retry: Option<CloseStamp>) -> Result<String, String> {
     let now = now_secs();
     let suffix = getrandom::u64().map_err(|_| "Could not allocate a note ID.")?;
     let date = local_ymd(now as i64);
     let utc = crate::chats::ymd((now * 1000) as i64);
     let credit = if generated { "Codex, written by Haiku" } else { "User" };
     let row = PastChat {
+        retry,
         id: format!("codex-{suffix:016x}"),
         session_id: id.to_owned(),
         date: date.clone(),
@@ -316,7 +317,7 @@ fn codex_note_is_local_and_refuses_a_failed_write() {
     let t = std::env::temp_dir().join(format!("note-check-{:016x}", getrandom::u64().unwrap()));
     let root = t.join("past");
     let notes = t.join("notes");
-    let save = |dir: &Path| codex_note_in(&root, dir, "codex:fixture", "Fixture", "", "Scope reviewed", true);
+    let save = |dir: &Path| codex_note_in(&root, dir, "codex:fixture", "Fixture", "", "Scope reviewed", true, None);
     let file = save(&notes).unwrap();
     assert!(Path::new(&file).starts_with(&notes));
     let body = std::fs::read_to_string(&file).unwrap();
@@ -328,7 +329,16 @@ fn codex_note_is_local_and_refuses_a_failed_write() {
 }
 
 #[derive(Serialize, serde::Deserialize, Clone, Debug)]
+pub(crate) struct CloseStamp {
+    pub record: String,
+    pub copy: String,
+    pub native: Option<(PathBuf, String, String)>,
+}
+
+#[derive(Serialize, serde::Deserialize, Clone, Debug)]
 pub struct PastChat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) retry: Option<CloseStamp>,
     pub id: String,
     pub session_id: String,
     pub name: String,
@@ -516,11 +526,11 @@ pub fn wipe_folder(folder: &Path, root: &Path, notes: &Path, ask: &dyn Fn(&str) 
         if note.lines().count() < 3 {
             return Err("Haiku's note came back nearly empty, so nothing was recycled".into());
         }
-        let row = PastChat { id: id.clone(), session_id: session_id.clone(), name: name.clone(), cwd: cwd.clone(), date, note: String::new(), text: note, wiped_at: now_secs() };
+        let row = PastChat { retry: None, id: id.clone(), session_id: session_id.clone(), name: name.clone(), cwd: cwd.clone(), date, note: String::new(), text: note, wiped_at: now_secs() };
         out.note = save_note(root, notes, &row)?.display().to_string();
     } else if !conversation_lives_on(&info, &session_id) {
         // No conversation left anywhere: still list it, so the chat stays findable by name.
-        let row = PastChat { id: id.clone(), session_id: session_id.clone(), name: name.clone(), cwd: cwd.clone(), date, note: String::new(), text: "- No conversation text was left to summarize.".into(), wiped_at: now_secs() };
+        let row = PastChat { retry: None, id: id.clone(), session_id: session_id.clone(), name: name.clone(), cwd: cwd.clone(), date, note: String::new(), text: "- No conversation text was left to summarize.".into(), wiped_at: now_secs() };
         out.note = save_note(root, notes, &row)?.display().to_string();
     }
 

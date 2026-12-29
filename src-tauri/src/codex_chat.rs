@@ -954,8 +954,10 @@ fn close_state(id: &str) -> Result<(Record, Review), String> {
         }
         r
     };
-    let version = serde_json::to_string(&(&r, stamp(id))).map_err(|e| e.to_string())?;
+    let recovery = archive_files::retry(&r)?.map(|p| p.state).unwrap_or("");
+    let version = serde_json::to_string(&(&r, stamp(id), recovery)).map_err(|e| e.to_string())?;
     let mut plan = review::preview(id, &build_key(id), &version, false);
+    plan.recovery = recovery.into();
     plan.haiku = crate::accounts::cli("claude").is_ok();
     Ok((r, plan))
 }
@@ -975,8 +977,11 @@ fn finish(id: &str, a: Approval) -> Result<String, String> {
     if a.terminals {
         return Err("No running Codex worker.".into());
     }
-    let receipt = archive_files::close(&chat, a.typed,
-        |summary| review::receipt(id, &chat.name, &chat.cwd, &a.note, summary, &r, a.recycle),
+    if r.recovery == "missing" && a.recycle {
+        return Err("Only the chat list can change.".into());
+    }
+    let receipt = archive_files::close(&chat, a.typed, &r.recovery,
+        |summary, stamp| review::receipt(id, &chat.name, &chat.cwd, &a.note, summary, stamp, &r, a.recycle),
         || review::validate(&close_state(id)?.1, &a.fingerprint, a.recycle))?;
     chat.archived = true;
     chat.save().map_err(|_| "Note saved. Check the chat list before retrying.")?;
