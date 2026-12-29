@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Archive, Check, Cpu, ImagePlus, RefreshCw, Send, Square, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { deviceName, gib, guide, memory, shortName, type Device, type Guide, type Model } from "./core.ts";
+import { useEffect, useId, useRef, useState } from "react";
+import { countTasks, deviceName, gib, guide, matchModels, memory, primary, shortName, type Device, type Guide, type Model } from "./core.ts";
 import { changeLocal, sendLocal, stopLocal, storageError, useLocalThread, useReply } from "./store.ts";
 
 export { changeLocal, isLocal, useLocalRows } from "./store.ts";
@@ -117,8 +117,28 @@ function Composer({ id, device, model, name = "", onStart, blocked }: {
   </div>;
 }
 
-export function NewLocal({ close, onDone, mac = false, describe = guide }: {
-  close: () => void; onDone: (id: string) => void; mac?: boolean; describe?: (name: string) => Guide;
+function TaskMenu({ counts, groups, value, change }: {
+  counts: Map<string, number>; groups: Record<string, string[]>; value: string; change: (task: string) => void;
+}) {
+  const grouped = new Set(Object.values(groups).flat());
+  const others = [...counts.keys()].filter(task => !grouped.has(task)).sort();
+  const option = (task: string) => <option key={task} value={task}>{task} ({counts.get(task)})</option>;
+  return <label className="flex items-center gap-2 min-w-0">
+    Task
+    <select className={field + " flex-1 truncate"} value={value} onChange={e => change(e.target.value)}>
+      <option value="">All tasks</option>
+      {Object.entries(groups).map(([name, tasks]) => {
+        const present = tasks.filter(task => counts.has(task));
+        return present.length > 0 && <optgroup label={name} key={name}>{present.map(option)}</optgroup>;
+      })}
+      {others.map(option)}
+    </select>
+  </label>;
+}
+
+export function NewLocal({ close, onDone, mac = false, describe = guide, groups = {} }: {
+  close: () => void; onDone: (id: string) => void; mac?: boolean;
+  describe?: (name: string, device: Device) => Guide; groups?: Record<string, string[]>;
 }) {
   const [device, setDevice] = useState<Device>("pc");
   const [refresh, reload] = useState(0);
@@ -127,13 +147,15 @@ export function NewLocal({ close, onDone, mac = false, describe = guide }: {
   const [model, pick] = useState("");
   const [error, setError] = useState("");
   const [query, filter] = useState("");
-  const shown = (models ?? []).filter(m => {
-    const g = describe(m.name);
-    return (m.name + " " + g.task + " " + g.note).toLowerCase().includes(query.trim().toLowerCase());
-  });
-  const chosen = shown.find(m => m.name === model);
+  const [task, setTask] = useState("");
+  const guideId = useId();
+  const [preview, inspect] = useState("");
+  const entries = (models ?? []).map(model => ({model, info: describe(model.name, device)}));
+  const shown = matchModels(entries, task, query);
+  const chosen = shown.find(e => e.model.name === model)?.model;
+  const detail = shown.find(e => e.model.name === (preview || chosen?.name)) ?? shown[0];
   function reset(d: Device) {
-    setModels(undefined); pick(""); filter(""); setError(""); setDevice(d); reload(n => n + 1);
+    setModels(undefined); pick(""); inspect(""); filter(""); setTask(""); setError(""); setDevice(d); reload(n => n + 1);
   }
   useEffect(() => {
     let active = true;
@@ -153,35 +175,57 @@ export function NewLocal({ close, onDone, mac = false, describe = guide }: {
           <select className={field} value={device} onChange={e => reset(e.target.value as Device)}>
             <option value="pc">PC</option><option value="mac">Mac</option>
           </select></label> : <span>Ollama · This PC</span>}
-        <input type="search" className={field + " flex-1 basis-44"} placeholder="Find a model or task" value={query} onChange={e => filter(e.target.value)} />
+        <input type="search" className={field + " flex-1 basis-44"} aria-label="Search models and tasks" placeholder="Find a model or task" value={query} onChange={e => { inspect(""); filter(e.target.value); }} />
         <button className="h-9 w-9 grid place-items-center hover:bg-raise rounded-lg" title="Refresh installed models" onClick={() => reset(device)}><RefreshCw size={15}/></button>
       </div>
+      {!!entries.length && <TaskMenu counts={countTasks(entries)} groups={groups} value={task}
+        change={next => { inspect(""); setTask(next); }}/>}
       <div className="rounded-lg border border-line overflow-hidden">
         <div className="flex justify-between gap-2 text-xs text-dim px-3 py-2 bg-panel">
-          <span>{models ? shown.length + " models" : "Ollama"} · {deviceName(device)}</span>
+          <span>{models ? shown.length + (shown.length === 1 ? " model" : " models") : "Ollama"} · {deviceName(device)}</span>
           <span>{device === "mac" ? "Unified memory" : "GPU + system memory"}</span>
         </div>
-        <div className="max-h-[35vh] overflow-y-auto divide-y divide-line" role="group" aria-label="Installed models">
+        <div className="max-h-[32vh] overflow-y-auto divide-y divide-line" role="group" aria-label="Installed models"
+          onPointerLeave={() => inspect("")} onBlur={() => inspect("")}
+          onKeyDown={e => { if (e.key === "Escape") inspect(""); }}>
           {error ? <p role="alert" className="p-4 text-bad">{error} <button onClick={() => reset(device)} className="underline">Try again</button></p> :
             !models ? <p className="p-4">Checking installed models…</p> :
             !shown.length ? <p className="p-4">{models.length ? "No matches. Try another task or name." : "No local chat models found on this device."}</p> :
-            shown.map(m => {
-              const g = describe(m.name);
-              return <button key={m.name} title={m.name} aria-pressed={chosen === m}
-                className="block w-full text-left px-3 py-2.5 hover:bg-raise aria-pressed:bg-sky-400/10" onClick={() => pick(m.name)}>
+            shown.map(({model: m, info: g}) => {
+              const fit = primary(g).includes(task);
+              return <button key={m.name} aria-pressed={chosen === m}
+                aria-describedby={detail?.model === m ? guideId : undefined}
+                onPointerEnter={e => { if (e.pointerType !== "touch") inspect(m.name); }}
+                onFocus={() => inspect(m.name)}
+                className="block w-full text-left px-3 py-2.5 hover:bg-raise focus-visible:outline-offset-[-2px] aria-pressed:bg-sky-400/10"
+                onClick={() => { inspect(""); pick(m.name); }}>
                 <span className="flex justify-between flex-wrap gap-x-2 items-center">
                   <span className="font-medium break-all">{shortName(m.name)} {chosen === m && <Check size={14} className="inline text-sky-300"/>}</span>
                   <span className="tabular-nums text-xs">{memory(m)}</span>
                 </span>
-                <span className="block mt-0.5 text-[12.5px] text-dim"><span className="text-sky-300">{g.task}</span> · {g.note}</span>
+                <span className="block mt-0.5 text-xs text-dim">
+                  {task && <span className={fit ? "text-gold" : "text-dim"}>{fit ? "Best fit" : "Also try"} &middot; </span>}
+                  <span className="text-sky-300">{g.task}</span>
+                </span>
               </button>;
             })}
         </div>
       </div>
-      <p className="text-xs text-dim">Estimates use model size plus room for 8K context. Actual use varies with the model and pictures. Loaded sizes come from Ollama.</p>
+      {detail && <section id={guideId} aria-label="Model guide" className="rounded-lg border border-line bg-panel p-3 space-y-1.5 text-[13px]">
+        <p className="flex items-baseline gap-2">
+          <span className="text-sky-300 text-xs">{detail.model === chosen ? "Selected" : "Preview"}</span>
+          <strong className="break-all">{shortName(detail.model.name)}</strong>
+        </p>
+        <p>{detail.info.note}</p>
+        <p><span className="text-sky-300">Best for </span>{primary(detail.info).join(" \u00b7 ")}</p>
+        {!!detail.info.also?.length && <p><span className="text-dim">Also try </span>{detail.info.also.join(" \u00b7 ")}</p>}
+        {detail.info.caution && <p><span className="text-gold">Watch for </span>{detail.info.caution}</p>}
+        <p className="text-xs text-dim">Suggestions only. Hover or focus to preview. Click or tap to select.</p>
+      </section>}
+      <p className="text-xs text-dim">Estimates include room for 8K context. Actual use varies by model and image size. Loaded sizes come from Ollama.</p>
       {chosen && <div className="text-xs break-all">
-        <p className="font-medium">{chosen.name}</p>
-        <p className="text-dim">{[chosen.params, chosen.quant, gib(chosen.bytes) + " on disk", chosen.gpu != null && device === "pc" && gib(chosen.gpu) + " in VRAM"].filter(Boolean).join(" · ")}</p>
+        <p className="font-medium">Chat with {chosen.name}</p>
+        <p className="text-dim">{[chosen.params, chosen.quant, gib(chosen.bytes) + " on disk", chosen.gpu != null && device === "pc" && gib(chosen.gpu) + " in VRAM"].filter(Boolean).join(" \u00b7 ")}</p>
       </div>}
       <input className={field + " w-full"} value={name} maxLength={80} onChange={e => setName(e.target.value)} placeholder="Chat name (optional)"/>
       <Composer key={device} device={device} model={chosen?.name ?? ""} name={name} onStart={onDone}/>

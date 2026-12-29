@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { context, guide, memory, restore, row, type Thread } from "../src/localChat/core.ts";
+import { context, countTasks, guide, matchModels, memory, restore, row, type Thread } from "../src/localChat/core.ts";
 
 const t: Thread = {
   id: "local-test", name: "Test", model: "example:small", device: "pc", updated: 1, pending: true, done: false, turns: [],
@@ -28,4 +28,18 @@ test("only a live reading is labeled as loaded", () => {
   assert.match(guide("sample-vl:latest").task, /Image/);
   assert.match(guide("sample-coder").task, /Coding/);
   assert.match(guide("custom").note, /No specific/);
+});
+
+test("task filters use installed entries, rank primary fits and combine with search", () => {
+  const entries = ["sample-story", "sample-reason", "sample-coder", "custom"].map(name =>
+    ({model: {name, bytes: 0}, info: guide(name)}));
+  const counts = countTasks(entries);
+  assert.equal(counts.get("Debugging"), 2);
+  assert.ok(!counts.has("Photo captions"));
+  assert.deepEqual(matchModels(entries, "", ""), entries);
+  assert.deepEqual(matchModels(entries, "Debugging", ""), [entries[2], entries[1]]);
+  assert.deepEqual(matchModels(entries, "Debugging", "  REVIEW  sample "), [entries[2]]);
+  assert.deepEqual(matchModels(entries, "", "roleplay"), [entries[0]]);
+  assert.deepEqual(matchModels(entries, "Coding", "custom"), []);
+  assert.deepEqual(matchModels(entries.slice(0, 1), "Debugging", ""), []);
 });
