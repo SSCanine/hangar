@@ -425,6 +425,7 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/chats", get(chats_list))
         .route("/api/chat", get(chat_read))
         .route("/api/chat/send", post(chat_send))
+        .route("/api/codex/effort", post(chat_effort))
         .route("/api/chat/new", post(chat_new))
         .route("/api/chat/stop", post(chat_stop))
         .route("/api/chat/color", post(chat_color))
@@ -792,7 +793,16 @@ async fn tool_proxy(State(ctx): State<Arc<Ctx>>, req: Request) -> Response {
 // ---------- Chats ----------
 
 async fn chats_list(State(ctx): State<Arc<Ctx>>) -> ApiResult {
-    Ok(Json(with_projects(with_colors(to_json(chats::chats_list(true).await?), &ctx.dir), &ctx.dir, &chat_projects::all_projects())))
+    // Codex can be installed without Claude Code.
+    let (claude, codex) = tokio::join!(chats::chats_list(true), chats::codex_chats_list());
+    if let (Err(e), Err(_)) = (&claude, &codex) { return Err(ApiErr::from(e.clone())); }
+    let mut rows = claude.unwrap_or_default();
+    rows.extend(codex.unwrap_or_default());
+    let mut list = to_json(rows);
+    if let Some(items) = list.as_array_mut() {
+        items.sort_by_key(|c| std::cmp::Reverse(c["updated"].as_i64().unwrap_or_default()));
+    }
+    Ok(Json(with_projects(with_colors(list, &ctx.dir), &ctx.dir, &chat_projects::all_projects())))
 }
 
 /// Adds each chat's project as Hangar last worked it out (name and group), and, for a chat with no
@@ -890,7 +900,10 @@ struct ChatQuery {
 }
 
 async fn chat_read(Query(q): Query<ChatQuery>) -> ApiResult {
-    let Some((len, ms)) = sessions::session_stamp(q.session_id.clone(), q.cwd.clone()) else {
+    let codex = chats::codex_chat::valid_id(&q.session_id);
+    let current = if codex { chats::codex_session_stamp(q.session_id.clone()) }
+        else { sessions::session_stamp(q.session_id.clone(), q.cwd.clone()) };
+    let Some((len, ms)) = current else {
         // A session that just started has no transcript yet; the page keeps polling.
         return Ok(Json(json!({ "stamp": "", "conversation": null, "missing": true })));
     };
@@ -898,7 +911,12 @@ async fn chat_read(Query(q): Query<ChatQuery>) -> ApiResult {
     if !q.known.is_empty() && q.known == stamp {
         return Ok(Json(json!({ "stamp": stamp, "conversation": null })));
     }
-    let conv = sessions::session_read(q.session_id, q.cwd, Some(q.limit.unwrap_or(80).min(400)), Some(false)).await?;
+    let limit = Some(q.limit.unwrap_or(80).min(400));
+    if codex {
+        let conv = chats::codex_session_read(q.session_id, limit, Some(false)).await?;
+        return Ok(Json(json!({ "stamp": stamp, "conversation": conv })));
+    }
+    let conv = sessions::session_read(q.session_id, q.cwd, limit, Some(false)).await?;
     Ok(Json(json!({ "stamp": stamp, "conversation": to_json(conv) })))
 }
 
@@ -914,7 +932,13 @@ struct SendBody {
 }
 
 async fn chat_send(Json(b): Json<SendBody>) -> Response {
-    match chats::chats_send(b.id, b.session_id, b.cwd, b.name, b.text).await {
+    let sent = if chats::codex_chat::valid_id(&b.id) {
+        if b.session_id != b.id { return send_failed("The chat changed. Reopen it.".into()); }
+        chats::codex_chat_send(b.id, b.text, None).await
+    } else {
+        chats::chats_send(b.id, b.session_id, b.cwd, b.name, b.text).await
+    };
+    match sent {
         Ok(sent) => Json(to_json(sent)).into_response(),
         Err(e) => send_failed(e),
     }
@@ -1055,7 +1079,22 @@ async fn term_resize(Json(b): Json<TermSize>) -> ApiResult {
 }
 
 #[derive(Deserialize)]
+struct EffortBody {
+    id: String,
+    effort: String,
+}
+
+async fn chat_effort(Json(b): Json<EffortBody>) -> ApiResult {
+    chats::codex_chat_effort(b.id, b.effort).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
 struct NewBody {
+    #[serde(default)]
+    profile: Option<u8>,
+    #[serde(default)]
+    effort: Option<String>,
     #[serde(default)]
     cwd: String,
     #[serde(default)]
@@ -1064,10 +1103,17 @@ struct NewBody {
     prompt: String,
 }
 
-async fn chat_new(Json(b): Json<NewBody>) -> ApiResult {
+async fn chat_new(Json(b): Json<NewBody>) -> Response {
     let cwd = if b.cwd.trim().is_empty() { chats::start_dir() } else { b.cwd };
-    let id = chats::chats_new(cwd, b.name, b.prompt).await?;
-    Ok(Json(json!({ "id": id })))
+    let result = if let Some(profile) = b.profile {
+        chats::codex_chat_new(cwd, b.name, b.prompt, profile, b.effort).await
+    } else {
+        chats::chats_new(cwd, b.name, b.prompt).await
+    };
+    match result {
+        Ok(id) => Json(json!({ "id": id })).into_response(),
+        Err(e) => send_failed(e),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1076,7 +1122,8 @@ struct StopBody {
 }
 
 async fn chat_stop(Json(b): Json<StopBody>) -> ApiResult {
-    chats::chats_stop(b.id).await?;
+    if chats::codex_chat::valid_id(&b.id) { chats::codex_chat_stop(b.id)?; }
+    else { chats::chats_stop(b.id).await?; }
     Ok(Json(json!({ "ok": true })))
 }
 

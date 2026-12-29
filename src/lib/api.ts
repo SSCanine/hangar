@@ -181,7 +181,8 @@ export const api = {
   /** Picks a chat's project by hand ("" = none); null hands it back to the automatic pick. */
   chatProjectSet: (key: string, project: string | null): Promise<void> => invoke("chat_project_set", { key, project }),
   chatProjectsList: (): Promise<ProjectRef[]> => (inTauri ? invoke("chat_projects_list") : Promise.resolve(mockProjectList())),
-  chatsNew: (cwd: string, name: string, prompt: string, engine = "claude", profile = 1): Promise<string> => invoke(engine === "codex" ? "codex_chat_new" : "chats_new", { cwd, name, prompt, profile }),
+  chatEffort: (id: string, effort: string): Promise<void> => inTauri ? invoke("codex_chat_effort", { id, effort }) : Promise.resolve(),
+  chatsNew: (cwd: string, name: string, prompt: string, engine = "claude", profile = 1, effort = ""): Promise<string> => invoke(engine === "codex" ? "codex_chat_new" : "chats_new", { cwd, name, prompt, profile, effort }),
   chatsOpenExternal: (id: string, title: string): Promise<void> => invoke("chats_open_external", { id, title }),
   /** Stops the chat if needed and moves its files to ~/.claude/chat-archive. Returns that folder ("" if nothing was on disk). */
   /** What closing a session would end: whether it runs, and every process it started. */

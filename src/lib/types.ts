@@ -221,6 +221,7 @@ export interface ClaudeChatRef {
 
 /** A Claude Code session from `claude agents --json --all`. */
 export interface ChatSession {
+  effort?: string;
   id: string;
   session_id: string;
   name: string;

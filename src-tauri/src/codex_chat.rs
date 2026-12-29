@@ -24,6 +24,8 @@ struct Record {
     name: String,
     // Set only from a validated app-server thread response, never from the UI.
     thread: Option<String>,
+    #[serde(default)]
+    effort: String,
     updated: i64,
     archived: bool,
     stopped: bool,
@@ -59,7 +61,7 @@ fn uuid(s: &str) -> bool {
         })
 }
 
-pub(super) fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     account(id).is_some()
 }
 
@@ -92,6 +94,26 @@ fn file(id: &str, extension: &str) -> Result<PathBuf, String> {
         .with_extension(extension))
 }
 
+// The worker holds a snapshot throughout a turn. Preserve any new preference
+// when it saves the transcript status, even during a long reply.
+static METADATA: Mutex<()> = Mutex::new(());
+
+fn check_effort(effort: &str) -> Result<(), String> {
+    match effort {
+        "" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent" => Ok(()),
+        _ => Err("Unknown Codex effort level.".into()),
+    }
+}
+
+pub(super) fn set_effort(id: &str, effort: String) -> Result<(), String> {
+    check_effort(&effort)?;
+    let _guard = METADATA.lock().unwrap_or_else(|e| e.into_inner());
+    let mut r = Record::load(id)?;
+    if r.archived { return Err("This chat has been archived.".into()); }
+    r.effort = effort;
+    r.write()
+}
+
 impl Record {
     fn load(id: &str) -> Result<Self, String> {
         let bytes = fs::read(file(id, "json")?).map_err(|_| "Could not open this Codex chat.")?;
@@ -103,6 +125,20 @@ impl Record {
     }
 
     fn save(&self) -> Result<(), String> {
+        let _guard = METADATA.lock().unwrap_or_else(|e| e.into_inner());
+        if file(&self.id, "json")?.try_exists().map_err(|e| e.to_string())? {
+            let mut latest = Record::load(&self.id)?;
+            latest.thread.clone_from(&self.thread);
+            latest.updated = self.updated;
+            latest.archived |= self.archived;
+            latest.stopped = self.stopped;
+            latest.failed = self.failed;
+            return latest.write();
+        }
+        self.write()
+    }
+
+    fn write(&self) -> Result<(), String> {
         let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
         crate::fsx::write_atomic(&file(&self.id, "json")?, &bytes)
             .map_err(|_| "Could not save Codex chat metadata.".into())
@@ -177,6 +213,7 @@ pub(super) fn list() -> Result<Vec<ChatSession>, String> {
             let busy = live.contains_key(&r.id);
             let asks = busy && crate::codex_ask::waiting(&r.id);
             ChatSession {
+                effort: r.effort,
                 session_id: r.id.clone(),
                 id: r.id,
                 name: r.name,
@@ -263,8 +300,10 @@ pub(super) fn read(id: &str, limit: usize, tools: bool) -> Result<Value, String>
     )
 }
 
-pub(super) fn new(cwd: &str, name: &str, prompt: &str, profile: u8) -> Result<String, String> {
-    start(cwd, name, prompt, profile, None)
+pub(super) fn new(cwd: &str, name: &str, prompt: &str, profile: u8, effort: String) -> Result<String, String> {
+    if !matches!(profile, 1 | 2) { return Err("Pick Codex 1 or Codex 2.".into()); }
+    check_effort(&effort)?;
+    start(cwd, name, prompt, profile, effort, None)
 }
 
 /// The chat for a Crew link. `rules` explains the link, `first` is its first message.
@@ -272,10 +311,10 @@ pub(super) fn new_partner(cwd: &str, name: &str, first: &str, profile: u8, link:
     if !matches!(profile, 1 | 2) {
         return Err("Pick Codex 1 or Codex 2.".into());
     }
-    start(cwd, name, first, profile, Some(Partner { link: link.into(), rules: rules.into() }))
+    start(cwd, name, first, profile, String::new(), Some(Partner { link: link.into(), rules: rules.into() }))
 }
 
-fn start(cwd: &str, name: &str, prompt: &str, profile: u8, partner: Option<Partner>) -> Result<String, String> {
+fn start(cwd: &str, name: &str, prompt: &str, profile: u8, effort: String, partner: Option<Partner>) -> Result<String, String> {
     if cwd.trim().is_empty() {
         return Err("Choose a workspace before starting Codex.".into());
     }
@@ -293,6 +332,7 @@ fn start(cwd: &str, name: &str, prompt: &str, profile: u8, partner: Option<Partn
     );
     let r = Record {
         id: id.clone(),
+        effort,
         cwd: workspace(cwd)?,
         name: if name.trim().is_empty() {
             "Codex chat".into()
@@ -530,13 +570,14 @@ fn writable_roots(config: &Value, requests: &str) -> Option<Vec<String>> {
     Some(roots)
 }
 
-fn input_request(thread: &str, turn: Option<&str>, text: &str) -> (&'static str, Value) {
+fn input_request(thread: &str, turn: Option<&str>, text: &str, effort: &str) -> (&'static str, Value) {
     let mut params =
         json!({"threadId":thread,"input":[{"type":"text","text":text,"text_elements":[]}]});
     if let Some(id) = turn {
         params["expectedTurnId"] = json!(id);
         ("turn/steer", params)
     } else {
+        if !effort.is_empty() { params["effort"] = json!(effort); }
         ("turn/start", params)
     }
 }
@@ -739,6 +780,7 @@ impl Session {
             r.thread.as_deref().ok_or(PROTOCOL)?,
             self.turn.as_deref(),
             &input,
+            &r.effort,
         );
         let (yes, check) = mpsc::channel();
         if m.reply.send(Reply::Check(yes)).is_err() || !matches!(check.recv_timeout(WAIT), Ok(true))
@@ -762,7 +804,11 @@ impl Session {
                 return Ok(());
             }
             let _ = m.reply.send(Reply::Failed(
-                "Codex declined this message. Check the chat before retrying.".into(),
+                if method == "turn/start" && !r.effort.is_empty() {
+                    "Codex declined this message. Check the chat and try Default effort if the model does not support that level.".into()
+                } else {
+                    "Codex declined this message. Check the chat before retrying.".into()
+                },
             ));
             return Ok(());
         }
@@ -937,8 +983,13 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         let ids = ["codex:1-00000000-0000-0000-0000-000000000001", "codex:1-00000000-0000-0000-0000-000000000002"];
         for id in ids {
-            Record { id: id.into(), cwd: String::new(), name: "Made-up chat".into(), thread: None, updated: 1, archived: false, stopped: false, failed: false, partner: None }.save().unwrap();
+            Record { effort: String::new(), id: id.into(), cwd: String::new(), name: "Made-up chat".into(), thread: None, updated: 1, archived: false, stopped: false, failed: false, partner: None }.save().unwrap();
         }
+        let stale = Record::load(ids[0]).unwrap();
+        set_effort(ids[0], "high".into()).unwrap();
+        stale.save().unwrap();
+        assert_eq!(Record::load(ids[0]).unwrap().effort, "high");
+        assert!(Record::load(ids[1]).unwrap().effort.is_empty());
         let archived = |id: &str| Record::load(id).unwrap().archived;
         let ask = |fingerprint: &str| Approval { fingerprint: fingerprint.into(), note: "What finished".into(), recycle: false, terminals: false };
         let plan = close_state(ids[0]).unwrap().1;
@@ -1018,12 +1069,21 @@ mod tests {
 
     #[test]
     fn steer_targets_only_the_active_turn() {
-        let (method, p) = input_request("thread", Some("live"), "more");
+        let (method, p) = input_request("thread", Some("live"), "more", "high");
+        assert!(p.get("effort").is_none());
         assert_eq!(method, "turn/steer");
         assert_eq!(p["threadId"], "thread");
         assert_eq!(p["expectedTurnId"], "live");
         assert_eq!(p["input"][0]["text"], "more");
-        assert_eq!(input_request("thread", None, "new").0, "turn/start");
+        let (method, params) = input_request("thread", None, "new", "high");
+        assert_eq!(method, "turn/start");
+        assert_eq!(params["effort"], "high");
+        assert!(input_request("thread", None, "new", "").1.get("effort").is_none());
+        assert!(check_effort("invalid").is_err());
+        for level in ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] {
+            assert!(check_effort(level).is_ok());
+            assert_eq!(input_request("thread", None, "new", level).1["effort"], level);
+        }
     }
     #[test]
     fn mock_steer_handles_completion_race_and_revoked_permission() {
@@ -1040,6 +1100,7 @@ mod tests {
             changes: HashMap::new(),
         };
         let mut record = Record {
+            effort: String::new(),
             partner: None,
             id: "mock".into(),
             name: "".into(),
@@ -1091,7 +1152,7 @@ mod tests {
         let (_tx, rx) = mpsc::channel();
         let (write, sent) = mpsc::channel();
         let mut s = Session { rx, write, pending: VecDeque::new(), seq: 0, turn: Some("active".into()), finished: None, ask: true, changes: HashMap::new() };
-        let mut r = Record { partner: None, id: "mock-ask".into(), name: "Notes".into(), cwd: "".into(), thread: Some("chat".into()), updated: 0, archived: false, failed: false, stopped: false };
+        let mut r = Record { effort: String::new(), partner: None, id: "mock-ask".into(), name: "Notes".into(), cwd: "".into(), thread: Some("chat".into()), updated: 0, archived: false, failed: false, stopped: false };
         let item = json!({"type":"fileChange","id":"f1","changes":[{"path":"D:\\out\\b.txt","kind":{"type":"add"},"diff":"hi\n"}],"status":"inProgress"});
         let question = json!({"method":"item/fileChange/requestApproval","id":1,"params":{"threadId":"chat","turnId":"active","itemId":"f1","startedAtMs":1,"reason":null,"grantRoot":null}});
         // Before Codex said which files: no, at once.
@@ -1135,6 +1196,7 @@ mod tests {
             changes: HashMap::new(),
         };
         let mut record = Record {
+            effort: String::new(),
             partner: None,
             id: "mock".into(),
             name: "".into(),
@@ -1167,7 +1229,7 @@ mod tests {
     }
     #[test]
     fn no_workspace_fallback_or_cross_signing() {
-        assert!(new(" ", "example", "", 1).is_err());
+        assert!(new(" ", "example", "", 1, String::new()).is_err());
         assert!(workspace("relative-workspace").is_err());
         assert!(signature("Codex").contains("Signed: Codex"));
         assert!(signature("Claude").contains("Signed: Claude"));

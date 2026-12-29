@@ -43,6 +43,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Serialize)]
 pub struct ChatSession {
+    effort: String,
     pub(crate) id: String,
     session_id: String,
     name: String,
@@ -333,6 +334,7 @@ fn build(list: Vec<Value>) -> Vec<ChatSession> {
             };
             let updated = job.as_ref().map(|j| ms(&j["updatedAt"])).filter(|v| *v > 0).unwrap_or_else(|| ms(&a["startedAt"]));
             Some(ChatSession {
+                effort: String::new(),
                 session_id: pick("sessionId"),
                 name: pick("name"),
                 cwd: pick("cwd"),
@@ -406,8 +408,14 @@ pub(crate) fn metadata_id(id: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn codex_chat_new(cwd: String, name: String, prompt: String, profile: u8) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || codex_chat::new(&cwd, &name, &prompt, profile))
+pub async fn codex_chat_effort(id: String, effort: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || codex_chat::set_effort(&id, effort))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn codex_chat_new(cwd: String, name: String, prompt: String, profile: u8, effort: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || codex_chat::new(&cwd, &name, &prompt, profile, effort.unwrap_or_default()))
         .await.map_err(|e| e.to_string())?
 }
 

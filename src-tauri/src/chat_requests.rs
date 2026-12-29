@@ -575,7 +575,7 @@ pub async fn chat_request_answer(app: tauri::AppHandle, id: String, allow: bool)
     let name = if r.name.trim().is_empty() { clip(r.text.trim().lines().next().unwrap_or("Chat"), 48) } else { r.name.trim().to_string() };
     let text = first_message(&card.chat_name, &r.from, &r.text);
     let started = if r.engine == "codex" {
-        crate::chats::codex_chat_new(r.cwd, name, text, r.account).await
+        crate::chats::codex_chat_new(r.cwd, name, text, r.account, None).await
     } else {
         crate::chats::chats_new(r.cwd, name, text).await
     };

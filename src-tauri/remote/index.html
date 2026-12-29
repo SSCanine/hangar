@@ -682,6 +682,8 @@ function chatChip(c) {
   if (c.status === "busy" || c.state === "working") return `<span class="chip warn"><span class="led busy"></span>Working</span>`;
   return `<span class="chip gold">Your turn</span>`;
 }
+function codexChat(c) { return !!c?.id?.startsWith("codex:"); }
+const effortOptions = '<option value="">Default</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option><option>ultra</option><option>persistent</option>';
 function chatName(c) { return c.name || base(c.cwd) || "Chat"; }
 // Color tags, the same seven as Hangar's Chats view (src/lib/chatColors.ts). What a color means is up to you.
 const TAGS = [["red", "Red", "#ff6b6b"], ["orange", "Orange", "#ff9f4a"], ["yellow", "Yellow", "#f5dc4d"], ["green", "Green", "#4fd67f"],
@@ -762,8 +764,8 @@ function renderChats() {
       <div class="row" style="align-items:flex-start">${c.thumb ? `<span class="cthumb" data-thumb="${esc(c.thumb)}"></span>` : ""}<div class="grow" style="min-width:0">
       <div class="row"><div class="grow title">${esc(chatName(c))}</div>${chatChip(c)}</div>
       ${c.detail ? `<div class="sub clip2" style="margin-top:4px">${esc(c.detail)}</div>` : ""}
-      <div class="faint" style="margin-top:4px">${esc(c.project || base(c.cwd))} · ${ago(c.updated)}</div></div></div></button>`;
-  setHTML(m, openTiles() + bar + (live.length ? `<h2 class="sec">Running</h2>` + live.map(card).join("") : S.onlyTag ? "" : `<div class="empty">No Claude sessions running.<br>Tap New to start one.</div>`)
+      <div class="faint" style="margin-top:4px">${codexChat(c) ? "Codex · " : ""}${esc(c.project || base(c.cwd))} · ${ago(c.updated)}</div></div></div></button>`;
+  setHTML(m, openTiles() + bar + (live.length ? `<h2 class="sec">Running</h2>` + live.map(card).join("") : S.onlyTag ? "" : `<div class="empty">No chats running.<br>Tap New to start one.</div>`)
     + (past.length ? `<h2 class="sec">Recent</h2>` + past.map(card).join("") : ""));
   hydrateThumbs(m);
 }
@@ -776,6 +778,7 @@ function chatSheet() {
   el.className = "sheet";
   el.innerHTML = `<header class="bar"><button class="back" id="chatBack">${ICON.back}</button>
       <div class="grow"><h1 id="chatTitle"></h1><div class="faint" id="chatSub"></div></div><span id="chatAct"></span></header>
+    <div class="modebar hidden" id="effortRow"><button class="btn small" id="chatEffort"></button></div>
     <div class="modebar hidden" id="chatModes"><div class="seg"><button data-mode="chat" class="on">Chat</button><button data-mode="term">Terminal</button></div></div>
     <div class="msgwrap" id="chatView"><div id="msgs"><div id="msgList"></div><div id="msgNote"></div><div id="msgPend"></div></div>
       <button class="jump" id="msgJump" type="button">${ICON.down}<span>New messages</span></button></div>
@@ -947,6 +950,24 @@ function setHTML(el, html) {
   if (!el || (el.__html === html && el.__first === el.firstChild && el.__count === el.childNodes.length)) return;
   el.innerHTML = html; el.__html = html; el.__first = el.firstChild; el.__count = el.childNodes.length;
 }
+function editEffort() {
+  const chat = chatEntry() || S.chat;
+  const el = formSheet("Reasoning effort",
+    '<label for="nextEffort">Codex effort for the next turn</label><select id="nextEffort">' + effortOptions +
+    '</select><p>Higher effort uses more of your limit. Available levels depend on your model.</p>',
+    async sheet => {
+      const effort = sheet.querySelector("#nextEffort").value;
+      await api("/api/codex/effort", { id: chat.id, effort });
+      if (S.chat?.id === chat.id) {
+        S.chat.effort = effort;
+        const entry = chatEntry();
+        if (entry) entry.effort = effort;
+        paintChatHead();
+      }
+      toast("Effort saved for the next turn.");
+    }, "Save");
+  el.querySelector("#nextEffort").value = chat.effort || "";
+}
 function paintChatHead() {
   const c = chatEntry() || S.chat;
   const title = chatName(c);
@@ -955,16 +976,22 @@ function paintChatHead() {
   $("#chatTitle").style.color = tag ? tag.hex : "";
   setHTML($("#chatSub"), `${esc(base(S.chat.cwd))} ${c.running !== undefined ? "· " + chatChip(c) : ""}`);
   // Terminal: background sessions only (a VS Code or terminal session can't be attached from Hangar).
-  const canTerm = !!S.chat.id && c.kind === "background";
+  const codex = codexChat(c);
+  $("#effortRow").classList.toggle("hidden", !codex);
+  $("#chatEffort").textContent = "Codex effort: " + (c.effort || "default") + (c.status === "busy" ? " (next turn)" : "") + " ▾";
+  $("#chatEffort").onclick = editEffort;
+  $("#chatIn").placeholder = codex ? (c.status === "busy" ? "Steer Codex" : "Message Codex") : "Message Claude";
+  const canStop = codex ? c.status === "busy" : c.running;
+  const canTerm = !codex && !!S.chat.id && c.kind === "background";
   $("#chatModes").classList.toggle("hidden", !canTerm);
   if (!canTerm && S.chat.mode === "term") setMode("chat");
   // An open dialog (permission prompt or question) takes keys, not a message.
   $("#askBar").classList.toggle("hidden", !(canTerm && c.running && c.status === "waiting" && S.chat.mode !== "term"));
   const act = $("#chatAct");
   setHTML(act, `<span class="row" style="gap:6px"><button class="tagbtn" id="chatTag" aria-label="Chat color${tag ? ": " + tag.name : ""}"><span class="tagdot"${tag ? ` style="--tag:${tag.hex}"` : ""}></span></button>`
-    + (c.running ? `<button class="btn small danger" id="chatStop">Stop</button>` : "") + `</span>`);
+    + (canStop ? `<button class="btn small danger" id="chatStop">Stop</button>` : "") + `</span>`);
   $("#chatTag").onclick = pickTag;
-  if (c.running) $("#chatStop").onclick = async () => {
+  if (canStop) $("#chatStop").onclick = async () => {
     if (!(await confirmBox({ title: "Stop this session?", body: "The conversation is kept. Sending a new message brings it back.", yes: "Stop", danger: true }))) return;
     try { await api("/api/chat/stop", { id: S.chat.id }); toast("Stopped."); refresh(); } catch (e) { toast(e.message, true); }
   };
@@ -1701,38 +1728,52 @@ function formSheet(title, html, onSubmit, submitLabel) {
   return el;
 }
 // A chat that was just started (here or by another app): show it while Claude spins up.
-function openNewChat(id, cwd, name, firstText) {
-  S.waitingNew = id;
-  S.chat = { id, session_id: "", cwd, name, stamp: "", messages: null, total: 0, pending: [{ text: firstText, state: "Starting…" }] };
+function openNewChat(id, cwd, name, firstText, effort = "") {
+  const codex = codexChat({ id });
+  S.waitingNew = codex ? null : id;
+  S.chat = { id, session_id: codex ? id : "", cwd, name, effort, stamp: "", messages: null, total: 0, pending: [{ text: firstText, state: "Starting…" }] };
   showChatSheet();
+  if (codex) loadChat(true);
 }
 function newChatSheet() {
   const dirs = [...new Set([S.ov?.home, ...(S.chats || []).map(c => c.cwd)].filter(Boolean))].slice(0, 12);
   clearAttach("fresh");
   const el = formSheet("New chat", `
+    <label for="ncEngine">Assistant</label><select id="ncEngine"><option value="">Claude</option><option value="1">Codex 1</option><option value="2">Codex 2</option></select>
+    <div id="ncCodex" class="hidden"><label for="ncEffort">Effort (levels depend on your model)</label><select id="ncEffort">${effortOptions}</select></div>
     <label>Folder</label><select id="ncDir">${dirs.map(d => `<option>${esc(d)}</option>`).join("")}<option value="">Other…</option></select>
     <input id="ncOther" class="${dirs.length ? "hidden" : ""}" placeholder="D:\\Projects\\my-app" style="margin-top:8px">
     <label>Name (optional)</label><input id="ncName" placeholder="What it's about">
     <label>First message</label><div class="attbar" id="att-fresh"></div>
-    <div class="ncrow">${attachButton("fresh")}<textarea id="ncPrompt" rows="6" placeholder="Tell Claude what to do"></textarea></div>`,
+    <div class="ncrow">${attachButton("fresh")}<textarea id="ncPrompt" rows="6" placeholder="First message"></textarea></div>`,
     async el => {
       const dir = el.querySelector("#ncDir").value || el.querySelector("#ncOther").value.trim();
       await prepping.fresh; // photos still being shrunk
       const text = el.querySelector("#ncPrompt").value.trim();
       const files = S.attach.fresh.slice();
       if (!text && !files.length) { toast("Write the first message.", true); return false; }
-      const name = el.querySelector("#ncName").value.trim();
+      const profile = Number(el.querySelector("#ncEngine").value);
+      const options = profile ? { profile, effort: el.querySelector("#ncEffort").value } : {};
+      const name = el.querySelector("#ncName").value.trim() || (profile ? (text.split("\n")[0].slice(0, 48) || "File attachment") : "");
       const go = el.querySelector("[data-go]");
       let paths;
       try { paths = await uploadAll(files, (i, n) => { go.textContent = `Uploading ${i} of ${n}…`; }); }
       finally { go.textContent = "Start"; } // on failure the sheet stays open with the text and attachments
       const prompt = attachBlock(text, paths);
-      const r = await api("/api/chat/new", { cwd: dir, name, prompt });
+      let r;
+      try { r = await api("/api/chat/new", { cwd: dir, name, prompt, ...options }); }
+      catch (e) {
+        if (!e.lost && !e.data?.unconfirmed) throw e;
+        toast("Start unconfirmed. Check the chat list before sending again.", true);
+        refresh();
+        return true;
+      }
       clearAttach("fresh", files);
-      openNewChat(r.id, dir, name, prompt);
+      openNewChat(r.id, dir, name, prompt, options.effort);
       toast("Started.");
       refresh();
     }, "Start");
+  el.querySelector("#ncEngine").onchange = e => el.querySelector("#ncCodex").classList.toggle("hidden", !e.target.value);
   el.querySelector("#ncDir").onchange = e => el.querySelector("#ncOther").classList.toggle("hidden", e.target.value !== "");
   wireAttach(el, "fresh");
   el.querySelector(".back").onclick = () => { clearAttach("fresh"); el.remove(); };

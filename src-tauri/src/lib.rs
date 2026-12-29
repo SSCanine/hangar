@@ -238,6 +238,7 @@ pub fn run() {
             accounts::assistant_login,
             accounts::codex_connected,
             codex_meter::codex_usage,
+            chats::codex_chat_effort,
             chats::codex_chat_new,
             chats::codex_chats_list,
             chats::codex_session_read,

@@ -356,6 +356,34 @@ const OUT_NOTE: Record<OutItem["state"], string> = {
 };
 
 /** The chat view of a session: its transcript as bubbles (live while it runs) and a box to reply. */
+function Effort({ value, disabled, change }: { value: string; disabled: boolean; change: (value: string) => void }) {
+  return <label className="flex gap-2 items-center text-xs text-dim" title="Applies to the next turn. Supported levels depend on your model. Higher effort uses more of your limit.">
+    Effort
+    <select className="h-8 px-2 bg-night border border-line rounded-lg text-moon" disabled={disabled}
+      value={value} onChange={e => change(e.target.value)}>
+      <option value="">Default</option>
+      {["low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map(e => <option key={e}>{e}</option>)}
+    </select>
+  </label>;
+}
+
+function ChatEffort({ c }: { c: ChatSession }) {
+  const [value, setValue] = useState(c.effort ?? "");
+  const [saving, setSaving] = useState(false);
+  useEffect(() => setValue(c.effort ?? ""), [c.effort]);
+  async function save(next: string) {
+    setSaving(true);
+    try {
+      await api.chatEffort(c.id, next);
+      setValue(next);
+      useStore.getState().toast("Effort saved for the next turn.", "ok");
+    } catch (e) {
+      useStore.getState().toast(String(e), "bad");
+    } finally { setSaving(false); }
+  }
+  return <Effort value={value} disabled={saving} change={save} />;
+}
+
 function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved: (r: SentResult) => void; onTerminal: () => void; inject?: { text: string; n: number } }) {
   const [msgs, setMsgs] = useState<ClaudeMessage[] | null>(null);
   const [err, setErr] = useState("");
@@ -535,6 +563,7 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
           ) : (
             <>
               <div className="flex flex-wrap items-center gap-1">
+                {isCodex(c) && <ChatEffort key={c.id} c={c} />}
                 {isCodex(c) && <CrewFile local onPick={(v) => setDraft(d => d ? d+"\n\n"+v : v)} />}
                 <button type="button" className="rounded-md px-1.5 py-1 text-xs text-dim hover:text-gold hover:bg-raise disabled:opacity-50"
                   title="Ask this assistant to prepare a Dot review card from your draft or the current proposal. Nothing goes to Dots yet."
@@ -599,6 +628,7 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
   const [cwd, setCwd] = useState("");
   useEffect(() => void api.homeDir().then((h) => setCwd((c) => c || h)), []);
   const profile = useCodexProfile();
+  const [effort, setEffort] = useState("");
   const [engine, setEngine] = useState(() => localStorage.getItem("chat.engine") === "codex" ? "codex" : "claude");
   const [keepName, saveName] = useDraft("new-chat:name");
   const [reviewName, editName] = useState("Dot review");
@@ -626,7 +656,7 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
     setBusy(true);
     try {
       const auto = (prompt.trim() || baseName(att.files[0] ?? "")).split("\n")[0].slice(0, 48).trim();
-      const id = await api.chatsNew(cwd.trim(), name.trim() || auto, text, engine, profile);
+      const id = await api.chatsNew(cwd.trim(), name.trim() || auto, text, engine, profile, effort);
       if (review) clearDraft("dot-review");
       else { clearDraft("new-chat"); clearDraft("new-chat:name"); }
       localStorage.setItem("chat.engine", engine);
@@ -651,7 +681,10 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
             onClick={() => setEngine(label.toLowerCase())}
             className={clsx("rounded-xl py-3 font-medium border", engine === label.toLowerCase() ? "border-gold bg-gold/10 text-gold" : "border-line text-dim hover:text-moon")}>{label}</button>)}
         </div>
-        {engine === "codex" && <ProfilePicker disabled={busy} />}
+        {engine === "codex" && <div className="flex flex-wrap gap-3">
+          <ProfilePicker disabled={busy} />
+          <Effort value={effort} disabled={busy} change={setEffort} />
+        </div>}
         <p className="text-dim">{engine === "codex" ? "Codex uses your local CLI and the workspace below. Keep Hangar open during a turn." : "Claude Code runs in the background with your local tools."} Sign in under Settings / Assistant accounts.</p>
         <textarea
           autoFocus
