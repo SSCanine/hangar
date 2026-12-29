@@ -921,6 +921,8 @@ fn run(mut r: Record, rx: Receiver<Event>, write: Sender<String>, first: Submiss
 
 
 use crate::close_review::{self as review, Approval, Review};
+#[path = "codex_archive.rs"]
+mod archive_files;
 fn build_key(id: &str) -> String {
     if !valid_id(id) {
         return String::new();
@@ -928,18 +930,33 @@ fn build_key(id: &str) -> String {
     id["codex:1-".len()..].replace('-', "")
 }
 
+fn may_close(busy: bool, waiting: bool, partner: bool) -> Result<(), String> {
+    if partner { return Err("End the Crew link first.".into()); }
+    if waiting { return Err("Answer the pending question first.".into()); }
+    review::ensure_idle(busy)
+}
+
+#[test]
+fn a_close_requires_an_idle_personal_chat() {
+    assert!(may_close(false, false, false).is_ok());
+    assert!(may_close(true, false, false).is_err());
+    assert!(may_close(false, true, false).is_err());
+    assert!(may_close(false, false, true).is_err());
+}
+
 fn close_state(id: &str) -> Result<(Record, Review), String> {
     let r = {
         let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-        review::ensure_idle(live.contains_key(id))?;
         let r = Record::load(id)?;
+        may_close(live.contains_key(id), crate::codex_ask::waiting(id), r.partner.is_some())?;
         if r.archived {
             return Err("This chat is already archived.".into());
         }
         r
     };
     let version = serde_json::to_string(&(&r, stamp(id))).map_err(|e| e.to_string())?;
-    let plan = review::preview(id, &build_key(id), &version, false);
+    let mut plan = review::preview(id, &build_key(id), &version, false);
+    plan.haiku = crate::accounts::cli("claude").is_ok();
     Ok((r, plan))
 }
 
@@ -958,15 +975,16 @@ fn finish(id: &str, a: Approval) -> Result<String, String> {
     if a.terminals {
         return Err("No running Codex worker.".into());
     }
-    let receipt = review::receipt(id, &chat.name, &chat.cwd, &a.note, &r, a.recycle)?;
+    let receipt = archive_files::close(&chat, a.typed,
+        |summary| review::receipt(id, &chat.name, &chat.cwd, &a.note, summary, &r, a.recycle),
+        || review::validate(&close_state(id)?.1, &a.fingerprint, a.recycle))?;
+    chat.archived = true;
+    chat.save().map_err(|_| "Note saved. Check the chat list before retrying.")?;
     if a.recycle {
         review::recycle_checked(&r, || {
             review::preview(id, &build_key(id), &r.version, false)
         })?;
     }
-    chat.archived = true;
-    chat.save()
-        .map_err(|_| "Note saved. Check Past chats and the build folder before retrying.")?;
     Ok(receipt)
 }
 
@@ -985,13 +1003,14 @@ mod tests {
         for id in ids {
             Record { effort: String::new(), id: id.into(), cwd: String::new(), name: "Made-up chat".into(), thread: None, updated: 1, archived: false, stopped: false, failed: false, partner: None }.save().unwrap();
         }
+        for id in ids { fs::write(file(id, "jsonl").unwrap(), r#"{"role":"user","text":"example"}"#).unwrap(); }
         let stale = Record::load(ids[0]).unwrap();
         set_effort(ids[0], "high".into()).unwrap();
         stale.save().unwrap();
         assert_eq!(Record::load(ids[0]).unwrap().effort, "high");
         assert!(Record::load(ids[1]).unwrap().effort.is_empty());
         let archived = |id: &str| Record::load(id).unwrap().archived;
-        let ask = |fingerprint: &str| Approval { fingerprint: fingerprint.into(), note: "What finished".into(), recycle: false, terminals: false };
+        let ask = |fingerprint: &str| Approval { fingerprint: fingerprint.into(), note: "What finished".into(), typed: true, recycle: false, terminals: false };
         let plan = close_state(ids[0]).unwrap().1;
         assert!(finish(ids[0], ask("old")).is_err() && !archived(ids[0]));
         assert!(finish(ids[0], Approval { recycle: true, ..ask(&plan.fingerprint) }).is_err() && !archived(ids[0]), "no build of its own");

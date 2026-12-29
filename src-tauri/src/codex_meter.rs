@@ -9,14 +9,14 @@ use std::{
     time::SystemTime,
 };
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, serde::Deserialize)]
 pub struct Window {
     pct: f64,
     minutes: u64,
     resets_at: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, serde::Deserialize)]
 pub struct Usage {
     at: i64,
     windows: Vec<Window>,
@@ -100,6 +100,20 @@ fn folders(parent: &Path, digits: usize) -> Vec<PathBuf> {
     paths
 }
 
+fn saved(home: &Path) -> Option<Usage> {
+    serde_json::from_slice(&fs::read(home.join("last-closed-usage.json")).ok()?).ok()
+}
+
+/// Retain only the latest numeric window readings, never the original event.
+pub(crate) fn preserve(home: &Path, transcript: &Path) -> Result<(), String> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(usage) = latest(transcript) else { return Ok(()) };
+    if saved(home).is_some_and(|old| old.at >= usage.at) { return Ok(()) }
+    let bytes = serde_json::to_vec(&usage).map_err(|e| e.to_string())?;
+    crate::fsx::write_atomic(&home.join("last-closed-usage.json"), &bytes).map_err(|_| "Could not keep the usage reading.".into())
+}
+
 fn read_local(profile: u8) -> Option<Usage> {
     let home = crate::accounts::codex_home(profile).ok()?;
     let days = folders(&home.join("sessions"), 4)
@@ -133,6 +147,7 @@ fn read_local(profile: u8) -> Option<Usage> {
         .into_iter()
         .take(8)
         .filter_map(|(_, path)| latest(&path))
+        .chain(saved(&home))
         .filter(|u| u.at <= now + 60 && u.at > now - 7 * 86_400)
         .max_by_key(|u| u.at)
 }
@@ -161,6 +176,15 @@ mod tests {
             }}
         });
         let parse = |v: &Value| event(v.to_string().as_bytes());
+        let home = std::env::temp_dir().join(format!("window-test-{:016x}", getrandom::u64().unwrap()));
+        fs::create_dir(&home).unwrap();
+        let transcript = home.join("sample.jsonl");
+        fs::write(&transcript, row.to_string()).unwrap();
+        preserve(&home, &transcript).unwrap();
+        let reading = saved(&home).unwrap();
+        assert_eq!(reading.windows.len(), 2);
+        let kept = fs::read_to_string(home.join("last-closed-usage.json")).unwrap();
+        assert!(!kept.contains("not for display"));
         let answer = parse(&row).unwrap();
         assert_eq!(answer.at, 1767225600);
         assert_eq!(answer.windows[0].minutes, 10080);

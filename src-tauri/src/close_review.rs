@@ -19,6 +19,7 @@ pub(crate) struct Review {
     pub fingerprint: String,
     pub terminals: bool,
     pub notes: String,
+    pub haiku: bool,
 }
 
 pub(crate) fn build_root(key: &str) -> Option<PathBuf> {
@@ -51,7 +52,7 @@ pub(crate) fn guidance(key: &str) -> String {
      )).unwrap_or_default()
 }
 
-fn ordinary(p: &Path) -> Result<fs::Metadata, String> {
+pub(crate) fn ordinary(p: &Path) -> Result<fs::Metadata, String> {
     let m = fs::symlink_metadata(p).map_err(|_| "Cannot inspect every path. Keep this folder.")?;
     #[cfg(windows)]
     {
@@ -201,6 +202,7 @@ pub(crate) fn receipt(
     name: &str,
     cwd: &str,
     note: &str,
+    generated: Option<&str>,
     r: &Review,
     recycle: bool,
 ) -> Result<String, String> {
@@ -212,12 +214,12 @@ pub(crate) fn receipt(
     } else {
         "Build files kept.".into()
     };
-    let body = format!(
-        "Codex close requested from the desktop. Native Codex history retained.\n{}\n{}",
-        note.trim(),
-        plan
-    );
-    crate::wipe::codex_note(id, name, cwd, &body)
+    if generated.is_none() && note.trim().is_empty() {
+        return Err("Write a note before closing.".into());
+    }
+    let body = [generated.unwrap_or(""), note.trim(), &plan].into_iter()
+        .filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n\n");
+    crate::wipe::codex_note(id, name, cwd, &body, generated.is_some())
 }
 
 #[cfg(windows)]
@@ -257,6 +259,34 @@ fn recycle_only(p: &Path) -> Result<(), String> {
 #[cfg(not(windows))]
 fn recycle_only(_: &Path) -> Result<(), String> {
     Err("Build recycling requires Windows.".into())
+}
+
+pub(crate) fn check_transcript(path: &Path) -> Result<u64, String> {
+    for parent in path.ancestors().skip(1).collect::<Vec<_>>().into_iter().rev() {
+        ordinary(parent)?;
+    }
+    let meta = ordinary(path)?;
+    if !meta.is_file() { return Err("Expected a regular transcript.".into()); }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+        let f = fs::File::open(path).map_err(|_| "Cannot open transcript.")?;
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0 || info.nNumberOfLinks != 1 {
+            return Err("Cannot verify a single transcript file.".into());
+        }
+    }
+    Ok(meta.len())
+}
+
+pub(crate) fn recycle_transcript(path: &Path) -> Result<(), String> {
+    let bytes = check_transcript(path)?;
+    let available = crate::bin::room(path)?.ok_or("Cannot confirm Recycle Bin capacity.")?;
+    crate::bin::fits(crate::bin::Measured { bytes, longest: crate::bin::path_len(path) }, Some(available))?;
+    recycle_only(path)?;
+    if path.try_exists().unwrap_or(true) { return Err("Transcript recycling was not confirmed.".into()); }
+    Ok(())
 }
 
 pub(crate) fn recycle_checked(r: &Review, rescan: impl FnOnce() -> Review) -> Result<(), String> {
@@ -358,6 +388,7 @@ mod tests {
 pub(crate) struct Approval {
     pub fingerprint: String,
     pub note: String,
+    pub typed: bool,
     pub recycle: bool,
     pub terminals: bool,
 }

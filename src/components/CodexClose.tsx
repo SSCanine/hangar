@@ -6,7 +6,7 @@ import type { ChatSession } from "../lib/types";
 
 type Review = {
   path: string; top: string[]; files: number; bytes: number; fingerprint: string;
-  terminals: boolean; blocked: string; notes: string;
+  terminals: boolean; blocked: string; notes: string; haiku: boolean;
 };
 
 export function CodexClose({ chat, cancel, finished, check, lastReply }: {
@@ -14,6 +14,7 @@ export function CodexClose({ chat, cancel, finished, check, lastReply }: {
 }) {
   const modal = useRef<HTMLDialogElement>(null);
   const [plan, setPlan] = useState<Review>();
+  const [typed, setTyped] = useState(false);
   const [note, setNote] = useState("");
   const [recycle, setRecycle] = useState(false);
   const [terminals, setTerminals] = useState(false);
@@ -33,7 +34,7 @@ export function CodexClose({ chat, cancel, finished, check, lastReply }: {
     setTerminals(false);
     setError("");
     void invoke<Review>("codex_close_plan", { id: chat.id })
-      .then((result) => { if (alive) setPlan(result); })
+      .then((result) => { if (alive) { setPlan(result); if (!result.haiku) setTyped(true); } })
       .catch((e) => { if (alive) setError(errText(e)); });
     return () => { alive = false; };
   }, [chat.id, attempt]);
@@ -58,9 +59,9 @@ export function CodexClose({ chat, cancel, finished, check, lastReply }: {
     setBusy(true);
     try {
       await invoke<string>("codex_close_apply", {
-        id: chat.id, approval: { fingerprint: plan.fingerprint, note, recycle, terminals },
+        id: chat.id, approval: { fingerprint: plan.fingerprint, note, typed, recycle, terminals },
       });
-      finished("Closed. Note saved in Past chats." + (recycle ? " Build sent to the Recycle Bin." : " Files kept."));
+      finished("Closed. Note saved in Past chats." + (recycle ? " Build sent to the Recycle Bin." : " Build files kept."));
     } catch (e) {
       setBusy(false);
       setError(errText(e));
@@ -78,16 +79,21 @@ export function CodexClose({ chat, cancel, finished, check, lastReply }: {
       </header>
       <div>
         <div className="font-semibold break-words">{chat.name || chat.id}</div>
-        <p className="text-dim mt-1">Save a local note and remove this chat from the list. Your Codex conversation and project files stay on disk.</p>
+        <p className="text-dim mt-1">First we save a local note in Past chats. Then the chat copy and its Codex transcript go to the Recycle Bin. Project files stay. A newer chat that links to this transcript will lose that link.</p>
       </div>
       {!plan && !error && <p role="status">Checking this chat and its build folder...</p>}
       {plan && <>
         <div>
-           <div className="flex items-center justify-between gap-2 mb-1">
-             <label htmlFor="handoff">Add a handoff to the note</label>
-             <button className="underline disabled:opacity-40" disabled={busy || drafting || !!note} onClick={() => void draft()}>
+          {plan.haiku ? <label className="flex gap-2 mb-2">
+            <input type="checkbox" checked={typed} disabled={busy || drafting} onChange={e => { setTyped(e.target.checked); setError(""); }} />
+            Write the note myself
+          </label> : <p className="mb-2 text-dim">Claude Code is unavailable. Write your own note to continue.</p>}
+          {!typed && <p className="mb-2 text-dim">Haiku will read the conversation through Claude Code and write the note. Long chats are shortened. If Claude is not signed in, choose to write the note yourself.</p>}
+          <div className="flex items-center justify-between gap-2 mb-1">
+             <label htmlFor="handoff">{typed ? "Your note" : "Add a line (optional)"}</label>
+             {typed && <button className="underline disabled:opacity-40" disabled={busy || drafting || !!note} onClick={() => void draft()}>
                {drafting ? "Reading..." : "Use last reply"}
-             </button>
+             </button>}
            </div>
           <textarea id="handoff" value={note} maxLength={3000} disabled={busy || drafting} onChange={e => setNote(e.target.value)}
             className="block mt-2 w-full min-h-20 px-3 py-2 bg-black/20 rounded-lg border border-line"
@@ -117,9 +123,9 @@ export function CodexClose({ chat, cancel, finished, check, lastReply }: {
       {error && <div role="alert" className="text-amber-400 break-words">{error} <button className="underline" onClick={() => retry(n => n + 1)}>Review again</button></div>}
       <div className="flex items-center justify-end gap-3">
         <button disabled={busy} onClick={cancel} className="px-3 py-2 rounded-lg hover:bg-raise">Cancel</button>
-        <button disabled={busy || drafting || !plan || !!error} onClick={() => void apply()}
+        <button disabled={busy || drafting || !plan || !!error || (typed && !note.trim())} onClick={() => void apply()}
           className="px-4 py-2 rounded-lg bg-moon text-black font-semibold disabled:opacity-50">
-          {busy ? "Closing..." : recycle ? "Close & recycle build" : terminals ? "Stop terminals & close" : "Save note & close"}
+          {busy ? "Closing…" : "Save note, close & wipe"}
         </button>
       </div>
     </div>
