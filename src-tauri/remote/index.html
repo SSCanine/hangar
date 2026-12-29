@@ -294,6 +294,31 @@ h2.sec:first-child { margin-top: 4px; }
 #pair p { color: var(--dim); margin: 0 0 18px; max-width: 320px; }
 #pair input { text-align: center; font-size: 30px; letter-spacing: .35em; max-width: 260px; font-variant-numeric: tabular-nums; }
 #pair .btn { margin-top: 14px; width: 260px; }
+.plan-card {
+  flex: none;
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 16px;
+  line-height: 1.45;
+  padding: 2px 8px;
+}
+.plan-card label { display: inline-flex; align-items: center; gap: 9px; min-height: 42px; margin: 0 12px 0 0; cursor: pointer; color: inherit; font-size: inherit; }
+.plan-card input { width: 19px; height: 19px; accent-color: var(--gold); }
+.plan-card small { font-size: 14px; opacity: .85; }
+.plan-card section { border: 1px solid var(--gold); border-radius: 14px; padding: 12px; margin-bottom: 8px; }
+.plan-card p { white-space: pre-wrap; margin: 4px 0; }
+.plan-card ol { list-style: decimal; padding-left: 24px; margin: 8px 0; }
+.plan-card li { padding: 3px 0; }
+.plan-card li[data-step="working"] { color: var(--gold); font-weight: 600; }
+.plan-card li[data-step="done"] { color: var(--live, inherit); }
+.plan-card section > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.plan-card button { cursor: pointer; color: inherit; border-radius: 10px; border: 1px solid currentColor; min-height: 44px; padding: 6px 12px; font-size: 16px; }
+.plan-card section > div > button:first-child:not(:only-child), .plan-card section > button { background: var(--gold); color: var(--night); font-weight: 600; }
+.plan-card textarea { font-size: 16px; margin: 8px 0; padding: 8px; width: 100%; color: inherit; border: 1px solid currentColor; border-radius: 8px; }
+.plan-card :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+#newPlan { max-height: none; overflow: visible; }
 </style>
 </head>
 <body>
@@ -328,6 +353,46 @@ h2.sec:first-child { margin-top: 4px; }
 
 <script>
 "use strict";
+/* composer core */
+const composer = composerCore();
+const stopPlan = async run_id => (await api("/api/chat/plan/stop", { run_id })).stopped;
+const askPlan = async body => (await api("/api/chat/plan", body)).reply;
+const mayPlan = () => true;
+function planForChat(ch) {
+  const root = $("#chatPlan");
+  ch.planner?.dispose();
+  const ta = $("#chatIn");
+  const key = ch.id;
+  const allowed = () => mayPlan() && !chatEntry()?.read_only && chatEntry()?.kind !== "interactive";
+  root.replaceChildren();
+  composer.edited(ta);
+  if (!key || !allowed()) return;
+  ch.planner = composer.board(root, key, {
+    current: () => S.chat === ch && ch.id === key && allowed(),
+    target: () => ({ cwd: ch.cwd, engine: codexChat(ch) ? "codex" : "claude",
+      account: codexChat(ch) ? ch.id.slice(6, 7) : "" }),
+    messages: () => ch.messages || [],
+    blocked: () => replyBusy || !ch.session_id || ["busy", "waiting"].includes(chatEntry()?.status),
+    ask: askPlan,
+    stop: stopPlan,
+    planned: text => composer.remember(ch.id, text),
+    mode: on => $("#chatSend").setAttribute("aria-label", on ? "Make plan" : "Send"),
+    send: async text => { if (!await sendChat(text)) throw Error("Check the chat for delivery status."); },
+  });
+}
+async function planReply(ch, ta, text, files) {
+  const original = ta.value;
+  try {
+    const paths = await uploadAll(files, () => {});
+    if (S.chat !== ch) return false;
+    if (await ch.planner.plan(attachBlock(text, paths)) && S.chat === ch) {
+      if (ta.value === original) { ta.value = ""; ta.dispatchEvent(new Event("input")); }
+      clearAttach("reply", files);
+    }
+  } catch (e) { toast(e.message, true); }
+  finally { replyBusy = false; canSendReply(); }
+  return false;
+}
 const $ = (s, el = document) => el.querySelector(s);
 const ICON = {
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
@@ -783,6 +848,7 @@ function chatSheet() {
     <div class="msgwrap" id="chatView"><div id="msgs"><div id="msgList"></div><div id="msgNote"></div><div id="msgPend"></div></div>
       <button class="jump" id="msgJump" type="button">${ICON.down}<span>New messages</span></button></div>
     <div class="askbar hidden" id="askBar"><span>Claude is asking you something.</span><button class="btn small gold" data-open-term>Answer in Terminal</button></div>
+    <div id="chatPlan" class="plan-card"></div>
     <div class="attbar" id="att-reply"></div>
     <div class="composer" id="chatComposer">${attachButton("reply")}<textarea id="chatIn" rows="1" placeholder="Message Claude" autocomplete="off"></textarea><button class="send" id="chatSend">${ICON.send}</button></div>
     <div class="termwrap hidden" id="termWrap">
@@ -803,8 +869,17 @@ function chatSheet() {
   });
   wireTerm(el);
   const ta = $("#chatIn");
-  ta.addEventListener("input", () => { sizeInput(); canSendReply(); });
-  $("#chatSend").onclick = sendChat;
+  ta.addEventListener("keydown", e => {
+    const ch = S.chat;
+    if (!ch) return;
+    const value = composer.recall(e, ta, ch.id, ta.value, !!S.attach.reply.length, ch.messages || []);
+    if (value === undefined) return;
+    ta.value = value;
+    ta.setSelectionRange(value.length, value.length);
+    sizeInput(); canSendReply();
+  });
+  ta.addEventListener("input", () => { composer.edited(ta); sizeInput(); canSendReply(); });
+  $("#chatSend").onclick = () => sendChat();
   // Keep the keyboard up when tapping Send (the button would otherwise take focus and close it).
   $("#chatSend").addEventListener("mousedown", e => e.preventDefault());
   $("#msgJump").onclick = () => pin.toBottom(true);
@@ -912,6 +987,7 @@ function showChatSheet() {
   syncLayers();
   termClose();
   showMode("chat");
+  planForChat(S.chat);
   $("#chatIn").value = "";
   sizeInput();
   clearAttach("reply");
@@ -921,6 +997,7 @@ function showChatSheet() {
   paintMsgs(true);
 }
 function closeChat() {
+  S.chat?.planner?.dispose();
   closeViewer();
   termClose(); S.chat = null; $("#chatSheet")?.classList.add("hidden");
   // The list behind was not redrawn while the chat was open: show a rename or new color at once.
@@ -1065,6 +1142,7 @@ async function copyText(text) {
   return ok;
 }
 function paintMsgs(forceBottom) {
+  S.chat?.planner?.refresh();
   const ch = S.chat;
   if (!ch || !$("#msgs")) return;
   if (forceBottom) pin.stuck = true;
@@ -1108,26 +1186,29 @@ async function loadChat(first) {
     if (first) { ch.messages = []; paintMsgs(true); toast(e.message, true); }
   }
 }
-async function sendChat() {
+async function sendChat(direct) {
   const ta = $("#chatIn");
   const ch = S.chat;
   if (!ch || replyBusy) return;
   replyBusy = true;
   canSendReply();
-  await prepping.reply; // photos still being shrunk
-  const text = ta.value.trim();
-  const files = S.attach.reply.slice();
+  const only = direct ?? null;
+  if (only === null) await prepping.reply;
+  if (ch !== S.chat) { replyBusy = false; canSendReply(); return false; }
+  const text = only ?? ta.value.trim();
+  const files = only === null ? S.attach.reply.slice() : [];
   if ((!text && !files.length) || !ch.id || !ch.session_id) {
     replyBusy = false;
     canSendReply();
     if (text || files.length) toast("This session can't take messages from here.", true);
     return;
   }
+  if (only === null && ch.planner?.enabled()) return planReply(ch, ta, text, files);
   const p = { text: attachBlock(text, files.map(f => f.name)), state: files.length ? `Uploading 1 of ${files.length}…` : "Sending…" };
   ch.pending.push(p);
-  ta.value = ""; sizeInput();
+  if (only === null) { ta.value = ""; sizeInput(); }
   paintMsgs(true);
-  const restore = () => { if (!ta.value.trim()) ta.value = text; };
+  const restore = () => { if (only === null && S.chat === ch && !ta.value.trim()) ta.value = text; };
   let paths;
   try {
     paths = await uploadAll(files, (i, n) => { p.state = `Uploading ${i} of ${n}…`; paintMsgs(true); });
@@ -1147,11 +1228,20 @@ async function sendChat() {
   try {
     const r = await api("/api/chat/send", { id: ch.id, session_id: ch.session_id, cwd: ch.cwd || "", name: ch.name || "", text: msg });
     p.state = r.queued ? "Queued: Claude is mid-task" : "Sent";
-    if (r.id && r.id !== ch.id) ch.id = r.id;
+    if (only === null && ch.planner) composer.remember(ch.id, text);
+    if (r.id && r.id !== ch.id) {
+      const old = ch.id;
+      ch.id = r.id;
+      if (ch.planner) {
+        composer.move(old, r.id);
+        if (S.chat === ch) planForChat(ch);
+      }
+    }
     if (r.session_id && r.session_id !== ch.session_id) { ch.session_id = r.session_id; ch.stamp = ""; }
     clearAttach("reply", files);
     paintMsgs(true);
     loadChat(false);
+    return true;
   } catch (e) {
     // It may have arrived all the same: with the text back in the box, Send would deliver it twice.
     const unsure = !!(e.lost || (e.data && e.data.unconfirmed));
@@ -1201,6 +1291,7 @@ function showMode(m) {
   document.querySelectorAll("#chatModes [data-mode]").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
   $("#chatView").classList.toggle("hidden", term);
   $("#chatComposer").classList.toggle("hidden", term);
+  $("#chatPlan").classList.toggle("hidden", term);
   $("#att-reply").classList.toggle("hidden", term);
   $("#termWrap").classList.toggle("hidden", !term);
   if (term) $("#askBar").classList.add("hidden");
@@ -1745,16 +1836,39 @@ function newChatSheet() {
     <input id="ncOther" class="${dirs.length ? "hidden" : ""}" placeholder="D:\\Projects\\my-app" style="margin-top:8px">
     <label>Name (optional)</label><input id="ncName" placeholder="What it's about">
     <label>First message</label><div class="attbar" id="att-fresh"></div>
+    <div class="plan-card" id="newPlan"></div>
     <div class="ncrow">${attachButton("fresh")}<textarea id="ncPrompt" rows="6" placeholder="First message"></textarea></div>`,
-    async el => {
-      const dir = el.querySelector("#ncDir").value || el.querySelector("#ncOther").value.trim();
+    el => submit(el), "Start");
+  const folder = () => el.querySelector("#ncDir").value || el.querySelector("#ncOther").value.trim();
+  const planner = mayPlan() && composer.board(el.querySelector("#newPlan"), "new-chat", {
+    current: () => el.isConnected && mayPlan(),
+    target: () => ({ cwd: folder(), engine: el.querySelector("#ncEngine").value ? "codex" : "claude",
+      account: el.querySelector("#ncEngine").value }),
+    blocked: () => el.querySelector("[data-go]").disabled,
+    messages: () => [],
+    planned: () => {},
+    mode: on => { el.querySelector("[data-go]").textContent = on ? "Make plan" : "Start"; },
+    ask: askPlan,
+    stop: stopPlan,
+    send: async (message, original) => {
+      if (await submit(el, message, original) !== false) el.remove();
+      else throw Error("Check the chat list before trying again.");
+    },
+  });
+  async function submit(el, approved, original) {
+      const dir = folder();
       await prepping.fresh; // photos still being shrunk
-      const text = el.querySelector("#ncPrompt").value.trim();
-      const files = S.attach.fresh.slice();
+      const text = approved || el.querySelector("#ncPrompt").value.trim();
+      const files = approved ? [] : S.attach.fresh.slice();
+      if (!approved && planner && planner.enabled() && (text || files.length)) {
+        const paths = await uploadAll(files, () => {});
+        if (el.isConnected) await planner.plan(attachBlock(text, paths));
+        return false;
+      }
       if (!text && !files.length) { toast("Write the first message.", true); return false; }
       const profile = Number(el.querySelector("#ncEngine").value);
       const options = profile ? { profile, effort: el.querySelector("#ncEffort").value } : {};
-      const name = el.querySelector("#ncName").value.trim() || (profile ? (text.split("\n")[0].slice(0, 48) || "File attachment") : "");
+      const name = el.querySelector("#ncName").value.trim() || (profile ? ((original || text).split("\n")[0].slice(0, 48) || "File attachment") : "");
       const go = el.querySelector("[data-go]");
       let paths;
       try { paths = await uploadAll(files, (i, n) => { go.textContent = `Uploading ${i} of ${n}…`; }); }
@@ -1768,15 +1882,17 @@ function newChatSheet() {
         refresh();
         return true;
       }
-      clearAttach("fresh", files);
+      if (approved) composer.move("new-chat", r.id);
+      composer.remember(r.id, original || text);
+      clearAttach("fresh", approved ? S.attach.fresh.slice() : files);
       openNewChat(r.id, dir, name, prompt, options.effort);
       toast("Started.");
       refresh();
-    }, "Start");
+  }
   el.querySelector("#ncEngine").onchange = e => el.querySelector("#ncCodex").classList.toggle("hidden", !e.target.value);
   el.querySelector("#ncDir").onchange = e => el.querySelector("#ncOther").classList.toggle("hidden", e.target.value !== "");
   wireAttach(el, "fresh");
-  el.querySelector(".back").onclick = () => { clearAttach("fresh"); el.remove(); };
+  el.querySelector(".back").onclick = () => { if (planner) planner.dispose(); clearAttach("fresh"); el.remove(); };
 }
 
 function renderTools() {

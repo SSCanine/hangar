@@ -1,3 +1,4 @@
+import { composer, recallMessage } from "../lib/composer";
 import clsx from "clsx";
 import {
   Check,
@@ -725,7 +726,8 @@ export function CrewChatBody({ peer, share, owner, inject }: { peer: string; sha
   const [lines, setLines] = useState<RemoteChat["lines"]>([]);
   const [err, setErr] = useState("");
   // Unsent text is kept per shared chat (lib/drafts.ts), like your own chats.
-  const [text, setText] = useDraft(`crew-chat:${peer}/${share.id}`);
+  const historyKey = `crew-chat:${peer}/${share.id}`;
+  const [text, setText] = useDraft(historyKey);
   const [sending, setSending] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const read = useRef<Read<RemoteChat["lines"][number]>>(nothing);
@@ -768,6 +770,7 @@ export function CrewChatBody({ peer, share, owner, inject }: { peer: string; sha
     setSending(true);
     try {
       const r = await crew.remoteSuggest(peer, share.id, text);
+      composer.remember(historyKey, text);
       setText((current) => afterSend(current, text));
       if (r?.state === "failed") toast(r.unsure ? "Typed into the chat, not confirmed yet" : `It reached ${owner}, but not their assistant: ${r.note ?? ""}`, r.unsure ? undefined : "bad");
       else toast(r?.state === "sent" ? "Sent to the chat" : `Sent to ${owner} for approval`);
@@ -814,8 +817,9 @@ export function CrewChatBody({ peer, share, owner, inject }: { peer: string; sha
           <div className="flex gap-2 items-end">
             <textarea
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => { composer.edited(e.currentTarget); setText(e.target.value); }}
               onKeyDown={(e) => {
+                if (recallMessage(e, historyKey, setText, false) || e.nativeEvent.isComposing) return;
                 if (e.key === "Enter" && !e.shiftKey && text.trim() && !sending) {
                   e.preventDefault();
                   void send();

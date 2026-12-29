@@ -1,4 +1,5 @@
 import { LocalBadge, LocalButton, LocalHeader, LocalPane, NewLocal, changeLocal, isLocal, useLocalRows } from "../localChat/Local.tsx";
+import { composer, recallMessage, usePlanner } from "../lib/composer";
 import { DotMailDialog, DotInbox, DotOrigin, DotBriefs } from "../components/DotMail";
 import { DotChoices, DotComposer } from "../components/DotControls";
 import { requestDotCard, type DotSlot } from "../lib/dotCore";
@@ -324,6 +325,7 @@ async function drain(c: ChatSession, onMoved: (r: SentResult) => void) {
           const rest = outOf(c.id);
           setOut(c.id, () => []);
           moveDraft(c.id, r.id);
+          composer.move(c.id, r.id);
           setOut(r.id, (xs) => [...xs, ...rest]);
           onMoved(r);
           draining.delete(c.id);
@@ -453,9 +455,22 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
   const working = (c.running && c.status === "busy") || (lastIsYou && c.running && !isCodex(c));
   const codexBusy = isCodex(c) && working;
 
+  const planner = usePlanner(c.id, {
+    target: { cwd: c.cwd, engine: isCodex(c) ? "codex" : "claude", account: String(profileForChat(c.id) ?? "") },
+    messages: msgs,
+    blocked: readOnly || blocked || working || !!pending.length,
+    send: async text => queue(text),
+    planned: text => {
+      composer.remember(c.id, text);
+      if (text === attachBlock(draft, att.files)) { setDraft(""); att.clear(); }
+    },
+  });
+
   function send(idleOnly = false) {
     const text = attachBlock(draft, att.files);
     if (!text || readOnly || att.busy) return;
+    if (planner.intercept(text)) return;
+    composer.remember(c.id, draft);
     setDraft("");
     att.clear();
     queue(text, idleOnly);
@@ -568,20 +583,22 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
                 {isCodex(c) && <CrewFile local onPick={(v) => setDraft(d => d ? d+"\n\n"+v : v)} />}
                 <button type="button" className="rounded-md px-1.5 py-1 text-xs text-dim hover:text-gold hover:bg-raise disabled:opacity-50"
                   title="Ask this assistant to prepare a Dot review card from your draft or the current proposal. Nothing goes to Dots yet."
-                  disabled={att.busy || !!att.files.length || working}
+                  disabled={planner.enabled || att.busy || !!att.files.length || working}
                   onClick={() => { queue(requestDotCard(draft)); setDraft(""); }}>
                   Make Dot card
                 </button>
               </div>
+              {planner.card}
               <DotBriefs origin={c.id} blocked={!!draft || !!att.files.length || att.busy}
                 draft={(text) => setDraft((current) => current || text)} />
               <AttachBar files={att.files} busy={att.busy} onRemove={att.remove} />
               <div className="flex items-end gap-2">
                 <textarea
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(e) => { composer.edited(e.currentTarget); setDraft(e.target.value); }}
                   onPaste={att.onPaste}
                   onKeyDown={(e) => {
+                    if (recallMessage(e, c.id, setDraft, att.busy || !!att.files.length, msgs ?? []) || e.nativeEvent.isComposing) return;
                     if (att.onKey(e)) return;
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
@@ -592,18 +609,18 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
                   placeholder={codexBusy ? "Steer Codex now, or queue for the next turn" : isCodex(c) ? "Message Codex " + profileForChat(c.id) : c.running ? "Message Claude (drop or paste files to attach)" : "Message Claude to pick this chat back up"}
                   className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-night border border-line focus:outline-none focus:border-gold resize-none text-[14px]"
                 />
-                {codexBusy && (
+                {!planner.enabled && codexBusy && (
                   <button title="Send as a new turn after this one finishes. Keep Hangar open." onClick={() => send(true)}
                     disabled={(!draft.trim() && !att.files.length) || att.busy}
                     className="h-10 px-3 rounded-xl text-sm text-moon bg-raise disabled:opacity-40">Queue</button>
                 )}
                 <button
-                  title={codexBusy ? "Steer Codex now (Enter)" : "Send (Enter)"}
+                  title={planner.enabled ? "Make plan (Enter)" : codexBusy ? "Steer Codex now (Enter)" : "Send (Enter)"}
                   onClick={() => void send()}
                   disabled={(!draft.trim() && !att.files.length) || att.busy}
                   className="min-w-10 px-3 h-10 grid place-items-center rounded-xl bg-gold text-night text-sm font-medium disabled:opacity-40"
                 >
-                  {codexBusy ? "Steer" : <Send size={16} />}
+                  {planner.enabled ? "Plan" : codexBusy ? "Steer" : <Send size={16} />}
                 </button>
               </div>
             </>
@@ -651,16 +668,27 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
       clearTimeout(t);
     };
   }, [cwd, engine]);
-  async function start() {
+  const planner = usePlanner(review ? "review-plan" : "new-chat", {
+    target: { cwd: cwd.trim(), engine, account: engine === "codex" ? String(profile) : "" },
+    blocked: busy || att.busy,
+    send: (message, original) => start(message, original),
+    planned: () => {},
+  });
+  async function start(approved?: string, original?: string) {
     if (dotSlot) return;
-    const text = attachBlock(prompt, att.files);
+    const text = approved ?? attachBlock(prompt, att.files);
     if (!text || busy || att.busy || !cwd.trim()) return;
+    if (!approved && planner.intercept(text)) return;
     setBusy(true);
     try {
-      const auto = (prompt.trim() || baseName(att.files[0] ?? "")).split("\n")[0].slice(0, 48).trim();
+      const auto = (original?.trim() || prompt.trim() || baseName(att.files[0] ?? "")).split("\n")[0].slice(0, 48).trim();
       const id = await api.chatsNew(cwd.trim(), name.trim() || auto, text, engine, profile, effort);
-      if (review) clearDraft("dot-review");
-      else { clearDraft("new-chat"); clearDraft("new-chat:name"); }
+      if (approved) composer.move(review ? "review-plan" : "new-chat", id);
+      composer.remember(id, original ?? prompt);
+      if (!original || original === attachBlock(prompt, att.files)) {
+        if (review) clearDraft("dot-review");
+        else { clearDraft("new-chat"); clearDraft("new-chat:name"); }
+      }
       localStorage.setItem("chat.engine", engine);
       onDone(id);
     } catch (e) {
@@ -692,6 +720,7 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
           <Effort value={effort} disabled={busy} change={setEffort} />
         </div>}
         <p className="text-dim">{engine === "codex" ? "Codex uses your local CLI and the workspace below. Keep Hangar open during a turn." : "Claude Code runs in the background with your local tools."} Sign in under Settings / Assistant accounts.</p>
+        {planner.card}
         <textarea
           autoFocus
           value={prompt}
@@ -730,7 +759,7 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
           </div>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name (optional)" className="w-44 h-9 px-2.5 rounded-lg bg-night border border-line focus:outline-none focus:border-gold" />
           <button onClick={() => void start()} disabled={!cwd.trim() || busy || att.busy || (!prompt.trim() && !att.files.length)} className="h-9 px-4 rounded-lg bg-gold text-night font-medium disabled:opacity-40">
-            {busy ? "Starting…" : "Start chat"}
+            {busy ? "Starting…" : planner.enabled ? "Make plan" : "Start chat"}
           </button>
         </div>
         </>}

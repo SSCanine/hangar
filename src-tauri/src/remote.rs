@@ -45,8 +45,10 @@ const ICON: &[u8] = include_bytes!("../icons/128x128@2x.png");
 fn page_build() -> &'static (String, String) {
     static BUILD: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
     BUILD.get_or_init(|| {
-        let version = hash(PAGE)[..12].to_string();
-        (PAGE.replace("__HANGAR_PAGE_VERSION__", &version), version)
+        let core = include_str!("../../packages/core/composer.mjs").replacen("export function", "function", 1);
+        let html = PAGE.replace("/* composer core */", &core);
+        let version = hash(&html)[..12].to_string();
+        (html.replace("__HANGAR_PAGE_VERSION__", &version), version)
     })
 }
 
@@ -283,6 +285,20 @@ impl From<String> for ApiErr {
 
 type ApiResult = Result<Json<Value>, ApiErr>;
 
+#[derive(Deserialize)]
+struct PlanStop {
+    run_id: String,
+}
+
+async fn stop_plan(Json(body): Json<PlanStop>) -> ApiResult {
+    Ok(Json(json!({ "stopped": crate::planning::stop_plan(body.run_id) })))
+}
+
+async fn chat_plan(Json(request): Json<crate::planning::PlanRequest>) -> ApiResult {
+    let reply = crate::planning::chat_plan(request).await?;
+    Ok(Json(json!({ "reply": reply })))
+}
+
 // ---------- Notes (the notepad, see notes.rs) ----------
 
 async fn notes_get() -> ApiResult {
@@ -425,6 +441,8 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/chats", get(chats_list))
         .route("/api/chat", get(chat_read))
         .route("/api/chat/send", post(chat_send))
+        .route("/api/chat/plan", post(chat_plan))
+        .route("/api/chat/plan/stop", post(stop_plan))
         .route("/api/codex/effort", post(chat_effort))
         .route("/api/chat/new", post(chat_new))
         .route("/api/chat/stop", post(chat_stop))
@@ -1649,6 +1667,8 @@ mod tests {
     fn page_carries_its_version() {
         let (page, version) = page_build();
         assert_eq!(version.len(), 12);
+        assert!(page.contains("function composerCore()"));
+        assert!(!page.contains("export function composerCore"));
         assert!(!page.contains("__HANGAR_PAGE_VERSION__"));
         assert!(page.contains(&format!("const PAGE_VERSION = \"{version}\";")));
     }

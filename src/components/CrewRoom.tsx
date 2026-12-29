@@ -1,3 +1,4 @@
+import { composer, recallMessage } from "../lib/composer";
 import { CrewFile } from "./CrewFile";
 // The room beside a shared chat: messages and pictures between the people in it. Claude never
 // reads the room; "Give to chat" puts a room message in the chat's own message box, where you
@@ -41,7 +42,8 @@ export function CrewRoom({ share, peer, owner, title, autoFocus, onToClaude, onC
   const [err, setErr] = useState("");
   // Unsent text per room (lib/drafts.ts), so closing the room window, switching chats or
   // restarting doesn't lose it.
-  const [text, setText] = useDraft(`crew-room:${key}`);
+  const historyKey = `crew-room:${key}`;
+  const [text, setText] = useDraft(historyKey);
   // While this room is on screen its messages count as seen: no toast or badge for them.
   useEffect(() => roomShown(key), [key]);
   const [picture, setPicture] = useState<string | null>(null);
@@ -103,6 +105,7 @@ export function CrewRoom({ share, peer, owner, title, autoFocus, onToClaude, onC
     setSending(true);
     try {
       await crew.talkPost(share, peer, text, picture ?? undefined);
+      composer.remember(historyKey, text);
       setText((current) => afterSend(current, text));
       setPicture((current) => current === picture ? null : current);
       void tick();
@@ -181,8 +184,9 @@ export function CrewRoom({ share, peer, owner, title, autoFocus, onToClaude, onC
           <textarea
             autoFocus={autoFocus}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => { composer.edited(e.currentTarget); setText(e.target.value); }}
             onKeyDown={(e) => {
+              if (recallMessage(e, historyKey, setText, !!picture) || e.nativeEvent.isComposing) return;
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 void send();

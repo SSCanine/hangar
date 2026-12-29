@@ -10,6 +10,7 @@ mod chat_thumbs;
 mod accounts;
 mod codex_meter;
 mod chats;
+mod planning;
 mod dots;
 mod dot_mail;
 mod closeout;
@@ -256,6 +257,8 @@ pub fn run() {
             chats::codex_chat_send,
             chats::codex_chat_stop,
             chats::chats_new,
+            planning::chat_plan,
+            planning::stop_plan,
             dots::dot_open,
             dot_mail::dot_mail,
             chats::chats_send,
