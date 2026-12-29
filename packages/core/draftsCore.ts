@@ -70,3 +70,9 @@ export function movedDraft(all: Drafts, from: string, to: string, now: number): 
 function sameList(a: string[], b: string[]) {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
+
+/** Keep edits made while a Crew message was in flight. */
+export function afterSend(current: string, sent: string): string {
+  if (!current.startsWith(sent)) return current;
+  return current.slice(sent.length).trimStart();
+}

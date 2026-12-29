@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { open as pickFile } from "@tauri-apps/plugin-dialog";
 import { errText } from "../lib/api";
 import { crew, type TalkLine } from "../lib/crew";
-import { useDraft } from "../lib/drafts";
+import { afterSend, useDraft } from "../lib/drafts";
 import { useStore } from "../lib/store";
 import { roomShown } from "../lib/roomWatch";
 import { ChatAttachments } from "./ChatAttachments";
@@ -103,8 +103,8 @@ export function CrewRoom({ share, peer, owner, title, autoFocus, onToClaude, onC
     setSending(true);
     try {
       await crew.talkPost(share, peer, text, picture ?? undefined);
-      setText("");
-      setPicture(null);
+      setText((current) => afterSend(current, text));
+      setPicture((current) => current === picture ? null : current);
       void tick();
     } catch (e) {
       toast(errText(e), "bad");
