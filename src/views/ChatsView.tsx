@@ -1173,10 +1173,12 @@ export function ChatsView() {
       .filter((c) => !needle || `${c.name} ${c.cwd} ${c.detail}`.toLowerCase().includes(needle))
       .sort((a, b) => b.updated - a.updated);
     const at = (id: StageId) => running.filter((c) => stageOf(c) === id);
+    // Every assistant's chats together, the one that finished last on top.
+    const latest = (id: StageId) => at(id).sort((x, y) => y.updated - x.updated);
     return [
-      { stage: "needs" as StageId, items: at("needs"), search: false },
+      { stage: "needs" as StageId, items: latest("needs"), search: false },
       { stage: "working" as StageId, items: at("working"), search: false },
-      { stage: "idle" as StageId, items: at("idle"), search: false },
+      { stage: "idle" as StageId, items: latest("idle"), search: false },
       { stage: "done" as StageId, items: past, search: true },
     ];
   }, [all, q, only, chatColors]);
