@@ -11,7 +11,8 @@ test("the card says who asks", () => {
 
 test("the card says what the new chat may do unasked", () => {
   const claude = { engine: "claude", folder_settings: false } as const;
-  assert.match(mayDo({ engine: "codex", mode: "default", folder_settings: false }), /without asking/);
+  assert.match(mayDo({ engine: "codex", mode: "never", folder_settings: false }), /without asking$/);
+  assert.match(mayDo({ engine: "codex", mode: "ask", folder_settings: false }), /asks before it goes outside/);
   assert.equal(mayDo({ ...claude, mode: "default" }), "asks before it acts");
   assert.match(mayDo({ ...claude, mode: "default", folder_settings: true }), /settings of its own/);
   assert.match(mayDo({ ...claude, mode: "acceptEdits" }), /files without asking/);

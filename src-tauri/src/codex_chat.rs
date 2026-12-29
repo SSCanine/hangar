@@ -175,6 +175,7 @@ pub(super) fn list() -> Result<Vec<ChatSession>, String> {
         .filter(|r| !r.archived)
         .map(|r| {
             let busy = live.contains_key(&r.id);
+            let asks = busy && crate::codex_ask::waiting(&r.id);
             ChatSession {
                 session_id: r.id.clone(),
                 id: r.id,
@@ -182,7 +183,10 @@ pub(super) fn list() -> Result<Vec<ChatSession>, String> {
                 cwd: r.cwd,
                 kind: "background".into(),
                 status: if busy { "busy" } else { "idle" }.into(),
-                state: if busy {
+                // Shown under "Needs you". It stays busy: Steer and Stop still work.
+                state: if asks {
+                    "blocked"
+                } else if busy {
                     "working"
                 } else if r.failed {
                     "failed"
@@ -356,6 +360,8 @@ enum Event {
     Frame(Value),
     Closed,
     Message(Submission),
+    /// The owner's answer to something Codex asked, ready to send.
+    Answer(Value),
 }
 
 fn check_queue(idle_only: bool, stopped: bool, failed: bool) -> Result<(), String> {
@@ -489,9 +495,23 @@ fn submit(
     Err("The active Codex turn changed. Try sending again.".into())
 }
 
-fn thread_request(cwd: &str, thread: Option<&str>) -> (&'static str, Value) {
-    let mut settings = json!({"cwd":cwd,"sandbox":"workspace-write","approvalPolicy":"never",
+/// Hands the owner's answer to the turn that waits for it.
+pub(crate) fn answer(chat: &str, answer: Value) -> Result<(), String> {
+    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    live.get(chat)
+        .filter(|t| !t.cancelled)
+        .and_then(|t| t.events.send(Event::Answer(answer)).ok())
+        .ok_or_else(|| "Codex isn't working in that chat any more.".into())
+}
+
+/// The sandbox is the same either way. `ask`: Codex may ask to do one thing outside of it.
+fn thread_request(cwd: &str, thread: Option<&str>, ask: bool) -> (&'static str, Value) {
+    let mut settings = json!({"cwd":cwd,"sandbox":"workspace-write","approvalPolicy":if ask {"on-request"} else {"never"},
         "developerInstructions": crate::dots::CONTINUE_WORK});
+    if ask {
+        // On some accounts another AI answers these questions unless told otherwise.
+        settings["approvalsReviewer"] = json!("user");
+    }
     if let Some(id) = thread {
         settings["threadId"] = json!(id);
         ("thread/resume", settings)
@@ -543,6 +563,11 @@ fn refuse(id: &Value, method: &str) -> Value {
         _ => json!({"id":id,"error":{"code":-32601,"message":"Unsupported request"}}),
     }
 }
+/// Helper threads number their items themselves.
+fn key(p: &Value, item: &str) -> String {
+    format!("{}/{item}", p["threadId"].as_str().unwrap_or_default())
+}
+
 // One worker owns each chat's protocol state and transcript until turn/completed.
 // No global lock is held while waiting on Codex, the user or Crew authorization.
 struct Session {
@@ -552,6 +577,10 @@ struct Session {
     seq: u64,
     turn: Option<String>,
     finished: Option<bool>,
+    /// "Ask me" is on for this turn (codex_ask.rs).
+    ask: bool,
+    /// The file changes Codex announced, by item: its question names only the item.
+    changes: HashMap<String, Vec<crate::codex_ask::Change>>,
 }
 
 impl Session {
@@ -564,9 +593,46 @@ impl Session {
             return Ok(());
         };
         if let Some(id) = v.get("id") {
-            return self.write(refuse(id, method));
+            let known = matches!(
+                method,
+                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "item/permissions/requestApproval" | "mcpServer/elicitation/request"
+            );
+            if !self.ask || !known {
+                return self.write(refuse(id, method));
+            }
+            return match crate::codex_ask::asked(&r.id, &r.name, method, id, &v["params"], &self.changes) {
+                Some(now) => self.write(now),
+                None => Ok(()),
+            };
         }
         let p = &v["params"];
+        // Before the thread check: Codex's own helpers ask from threads of their own.
+        if self.ask {
+            match method {
+                "serverRequest/resolved" => crate::codex_ask::resolved(&r.id, &p["requestId"]),
+                "item/started" if p["item"]["type"] == "fileChange" => {
+                    if let Some(item) = p["item"]["id"].as_str() {
+                        self.changes.insert(key(p, item), crate::codex_ask::changes_of(&p["item"]));
+                    }
+                }
+                // Codex changed its mind about the files. A card that shows the old ones is no longer true.
+                "item/fileChange/patchUpdated" => {
+                    if let Some(item) = p["itemId"].as_str() {
+                        let new = crate::codex_ask::changes_of(p);
+                        let old = self.changes.insert(key(p, item), new.clone());
+                        if old.is_some_and(|old| old != new) {
+                            for no in crate::codex_ask::outdated(&r.id, &key(p, item)) {
+                                self.write(no)?;
+                            }
+                        }
+                    }
+                }
+                "item/completed" => {
+                    self.changes.remove(&key(p, p["item"]["id"].as_str().unwrap_or_default()));
+                }
+                _ => {}
+            }
+        }
         if r.thread.is_none() || p["threadId"].as_str() != r.thread.as_deref() {
             return Ok(());
         }
@@ -601,6 +667,7 @@ impl Session {
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             {
                 Ok(Event::Message(m)) => self.pending.push_back(m),
+                Ok(Event::Answer(a)) => self.write(a)?,
                 Ok(Event::Frame(v)) => {
                     if v.get("method").is_none() && v["id"] == self.seq {
                         // Never copy raw protocol errors to the transcript.
@@ -622,7 +689,7 @@ impl Session {
             return Err(PROTOCOL.into());
         }
         self.write(json!({"method":"initialized"}))?;
-        let (method, mut params) = thread_request(&r.cwd, r.thread.as_deref());
+        let (method, mut params) = thread_request(&r.cwd, r.thread.as_deref(), self.ask);
         let guidance = crate::close_review::guidance(&build_key(&r.id));
         if !guidance.is_empty() {
             let prior = params["developerInstructions"].as_str().unwrap_or_default();
@@ -644,6 +711,9 @@ impl Session {
             }
         }
         let result = self.rpc(r, method, params)?;
+        if self.ask && result["approvalsReviewer"].as_str().is_some_and(|who| who != "user") {
+            return Err("Codex would let another AI answer its permission questions instead of you, so nothing was sent. Pick \"Stay in the folder\" for Codex in Settings, or check the Codex settings.".into());
+        }
         let thread = result["thread"]["id"]
             .as_str()
             .filter(|v| uuid(v))
@@ -742,6 +812,7 @@ impl Session {
             }
             match self.rx.recv() {
                 Ok(Event::Message(m)) => self.pending.push_back(m),
+                Ok(Event::Answer(a)) => self.write(a)?,
                 Ok(Event::Frame(v)) => self.frame(r, &v)?,
                 _ => return Err(PROTOCOL.into()),
             }
@@ -758,8 +829,12 @@ fn run(mut r: Record, rx: Receiver<Event>, write: Sender<String>, first: Submiss
         seq: 0,
         turn: None,
         finished: None,
+        // A friend's assistant writes to a Crew partner chat: it never gets to ask for more.
+        ask: r.partner.is_none() && super::codex_asks(),
+        changes: HashMap::new(),
     };
     let result = session.drive(&mut r, &first);
+    crate::codex_ask::clear(&r.id);
     if let Err(ref e) = result {
         let _ = first.reply.send(Reply::Failed(e.clone()));
     }
@@ -907,7 +982,10 @@ mod tests {
     #[test]
     fn same_sandbox_for_resume_and_start() {
         for t in [None, Some("00000000-0000-0000-0000-000000000000")] {
-            let (method, settings) = thread_request("test", t);
+            assert_eq!(thread_request("test", t, true).1["sandbox"], "workspace-write");
+            assert_eq!(thread_request("test", t, true).1["approvalPolicy"], "on-request");
+            assert_eq!(thread_request("test", t, true).1["approvalsReviewer"], "user");
+            let (method, settings) = thread_request("test", t, false);
             assert_eq!(settings["sandbox"], "workspace-write");
             assert_eq!(settings["approvalPolicy"], "never");
             assert_eq!(settings["developerInstructions"], crate::dots::CONTINUE_WORK);
@@ -958,6 +1036,8 @@ mod tests {
             seq: 0,
             turn: Some("active".into()),
             finished: None,
+            ask: false,
+            changes: HashMap::new(),
         };
         let mut record = Record {
             partner: None,
@@ -1005,6 +1085,41 @@ mod tests {
         assert!(session.pending.is_empty());
     }
 
+    /// The messages are what Codex 0.177 really sends.
+    #[test]
+    fn codex_asks_the_owner_answers_and_the_turn_goes_on() {
+        let (_tx, rx) = mpsc::channel();
+        let (write, sent) = mpsc::channel();
+        let mut s = Session { rx, write, pending: VecDeque::new(), seq: 0, turn: Some("active".into()), finished: None, ask: true, changes: HashMap::new() };
+        let mut r = Record { partner: None, id: "mock-ask".into(), name: "Notes".into(), cwd: "".into(), thread: Some("chat".into()), updated: 0, archived: false, failed: false, stopped: false };
+        let item = json!({"type":"fileChange","id":"f1","changes":[{"path":"D:\\out\\b.txt","kind":{"type":"add"},"diff":"hi\n"}],"status":"inProgress"});
+        let question = json!({"method":"item/fileChange/requestApproval","id":1,"params":{"threadId":"chat","turnId":"active","itemId":"f1","startedAtMs":1,"reason":null,"grantRoot":null}});
+        // Before Codex said which files: no, at once.
+        s.frame(&mut r, &question).unwrap();
+        assert!(sent.try_recv().unwrap().contains("decline"));
+        s.frame(&mut r, &json!({"method":"item/started","params":{"item":item,"threadId":"chat","turnId":"active"}})).unwrap();
+        s.frame(&mut r, &question).unwrap();
+        assert!(sent.try_recv().is_err(), "nothing goes to Codex before the click");
+        assert!(crate::codex_ask::waiting("mock-ask"));
+        // Other files than the card shows: that card is answered with no.
+        s.frame(&mut r, &json!({"method":"item/fileChange/patchUpdated","params":{"itemId":"f1","threadId":"chat","turnId":"active","changes":[{"path":"C:\\other.txt","kind":{"type":"delete"},"diff":""}]}})).unwrap();
+        assert!(sent.try_recv().unwrap().contains("decline") && !crate::codex_ask::waiting("mock-ask"));
+        s.frame(&mut r, &question).unwrap();
+        assert!(crate::codex_ask::waiting("mock-ask") && sent.try_recv().is_err());
+        // Codex took it back, or the turn ended: the card goes.
+        s.frame(&mut r, &json!({"method":"serverRequest/resolved","params":{"threadId":"chat","requestId":1}})).unwrap();
+        assert!(!crate::codex_ask::waiting("mock-ask"));
+        let command = json!({"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","threadId":"other","turnId":"t","itemId":"e","reason":"Why","command":"x","cwd":"C:\\w"}});
+        s.frame(&mut r, &command).unwrap();
+        assert!(crate::codex_ask::waiting("mock-ask"));
+        crate::codex_ask::clear("mock-ask");
+        assert!(!crate::codex_ask::waiting("mock-ask"));
+        // Off: never a card.
+        s.ask = false;
+        s.frame(&mut r, &command).unwrap();
+        assert!(sent.try_recv().unwrap().contains("decline") && !crate::codex_ask::waiting("mock-ask"));
+    }
+
     #[test]
     fn mock_lost_connection_never_replays_a_steer() {
         let (tx, rx) = mpsc::channel();
@@ -1016,6 +1131,8 @@ mod tests {
             seq: 0,
             turn: Some("active".into()),
             finished: None,
+            ask: false,
+            changes: HashMap::new(),
         };
         let mut record = Record {
             partner: None,

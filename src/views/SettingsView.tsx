@@ -35,6 +35,11 @@ const CHAT_MODES: { id: ChatMode; name: string; hint: string }[] = [
   { id: "bypassPermissions", name: "Never ask", hint: "everything runs without asking (risky)" },
 ];
 
+const CODEX_MODES = [
+  { ask: true, name: "Ask me", hint: "a pop-up with Allow and Deny when Codex needs to go outside the chat's folder or use the internet" },
+  { ask: false, name: "Stay in the folder", hint: "Codex can't ask: anything outside the chat's folder fails" },
+];
+
 // Kokoro voice ids start with accent + gender: af = American woman, bm = British man, ...
 const GROUPS: Record<string, string> = { af: "American, female", am: "American, male", bf: "British, female", bm: "British, male" };
 
@@ -208,6 +213,10 @@ export function SettingsView() {
   useEffect(() => void api.chatModeGet().then(setMode).catch(() => setMode("default")), []);
   const pickMode = (m: ChatMode) => api.chatModeSet(m).then(setMode).catch((e) => s.toast(errText(e), "bad"));
 
+  const [codexAsk, setCodexAsk] = useState<boolean | null>(null);
+  useEffect(() => void api.codexAskGet().then(setCodexAsk).catch(() => setCodexAsk(false)), []);
+  const pickCodexAsk = (on: boolean) => api.codexAskSet(on).then(setCodexAsk).catch((e) => s.toast(errText(e), "bad"));
+
   // The folder new chats start in ("" = the home folder). Typed values save when the box loses focus.
   const [folder, setFolder] = useState("");
   const [savedFolder, setSavedFolder] = useState("");
@@ -246,8 +255,9 @@ export function SettingsView() {
 
         <Card icon={<MessagesSquare size={18} className="text-gold" />} title="Chat permissions and workspace">
           <p className="text-[13px] text-dim mb-3">
-            How chats that Hangar starts (from the Chats page or the phone) handle Claude's permission prompts. Codex uses workspace-write mode independently of these Claude settings.
+            How chats that Hangar starts (from the Chats page or the phone) handle permission.
           </p>
+          <div className="text-[13px] text-dim mb-2">Claude</div>
           <div className="grid grid-cols-3 gap-2">
             {CHAT_MODES.map((m) => (
               <button
@@ -268,6 +278,18 @@ export function SettingsView() {
               Claude can edit and delete files and run any command in that folder without asking, and so can anyone with a paired phone. Only use this in folders you can afford to lose.
             </p>
           )}
+          <div className="mt-4">
+            <div className="text-[13px] text-dim mb-2">Codex</div>
+            <div className="grid grid-cols-2 gap-2">
+              {CODEX_MODES.map((m) => (
+                <button key={m.name} aria-pressed={codexAsk === m.ask} onClick={() => void pickCodexAsk(m.ask)} className={clsx("rounded-xl border px-3 py-2.5 text-left transition-colors", codexAsk === m.ask ? "border-gold bg-gold/10" : "border-line hover:border-faint")}>
+                  <div className="text-[14px] font-medium">{m.name}</div>
+                  <div className="text-[12px] text-dim">{m.hint}</div>
+                </button>
+              ))}
+            </div>
+            <p className="text-[12px] text-dim mt-1.5">Either way Codex can change files and run commands in the chat's folder without asking. A change here counts from your next message.</p>
+          </div>
           <div className="mt-4">
             <div className="text-[13px] text-dim mb-2">Default workspace for Claude and Codex</div>
             <div className="flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-night border border-line focus-within:border-gold">

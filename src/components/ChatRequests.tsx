@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import { api, errText, inTauri, type UpdateState } from "../lib/api";
 import { askedBy, mayDo, RETURN_KEY, restartWaits, returnTo, type ChatRequest } from "../lib/chatRequests";
+import { useReadAll } from "../lib/readAll";
 import { useStore } from "../lib/store";
 import { useOtherCard } from "./CrewHeld";
 
@@ -36,14 +37,16 @@ export function ChatRequests() {
     if (id) set({ view: { type: "chats" }, chatFocus: { id, session_id: id.startsWith("codex:") ? id : undefined } });
   }, [set]);
 
+  const other = useOtherCard((s) => s.codex);
   const card = cards[0];
-  useEffect(() => useOtherCard.setState({ on: !!card }), [card]);
+  const all = useReadAll(card?.id);
+  useEffect(() => useOtherCard.setState({ request: !!card }), [card]);
   useEffect(() => {
     setArmed(false);
-    if (!card?.id) return;
+    if (!card?.id || other) return;
     const t = setTimeout(() => setArmed(true), 1000);
     return () => clearTimeout(t);
-  }, [card?.id]);
+  }, [card?.id, other]);
 
   async function answer(allow: boolean) {
     if (!card || busy) return;
@@ -65,6 +68,7 @@ export function ChatRequests() {
   }
 
   if (!card) return <UpdateBar key={follow} />;
+  if (other) return null;
   const isNew = card.kind === "new";
   const isLook = card.kind === "preview";
   const title = isLook ? "Take pictures of this page?" : isNew ? `Start a new ${card.engine === "codex" ? "Codex" : "Claude"} chat?` : card.changes.length ? "Update and restart Hangar?" : "Restart Hangar into the update?";
@@ -97,7 +101,8 @@ export function ChatRequests() {
             {card.name && <dt className="text-faint">Name</dt>}
             {card.name && <dd className="break-words">{card.name}</dd>}
           </dl>
-          <div className="mt-3 max-h-48 overflow-y-auto rounded-xl bg-night border border-line px-3 py-2 whitespace-pre-wrap break-words selectable">{card.text}</div>
+          <div ref={all.box} onScroll={all.onScroll} className="mt-3 max-h-[min(12rem,35vh)] overflow-y-auto rounded-xl bg-night border border-line px-3 py-2 whitespace-pre-wrap break-words selectable">{card.text}</div>
+          {all.long && !all.read && <p className="text-warn text-[12.5px] mt-1.5">There is more: scroll to the end before you can start it.</p>}
         </>
       ) : (
         <>
@@ -116,7 +121,7 @@ export function ChatRequests() {
         <button className={clsx(btn, "text-dim hover:text-moon hover:bg-raise")} disabled={busy} onClick={() => void answer(false)}>
           No
         </button>
-        <button className={clsx(btn, "bg-gold text-night")} disabled={!armed || busy} onClick={() => void answer(true)}>
+        <button className={clsx(btn, "bg-gold text-night")} disabled={!armed || busy || (isNew && !all.read)} onClick={() => void answer(true)}>
           {busy ? "Starting…" : isLook ? "Take pictures" : isNew ? "Start chat" : card.changes.length ? "Update and restart" : "Restart"}
         </button>
       </div>

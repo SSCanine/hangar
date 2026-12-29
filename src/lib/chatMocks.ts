@@ -1,6 +1,7 @@
 // Sample chats for previewing the Chats view in a plain browser (Vite dev, no Tauri).
 import type { InboxItem } from "./api";
 import type { ChatRequest } from "./chatRequests";
+import type { CodexAsk } from "./codexAsk";
 import type { ChatSession, ClaudeConversation } from "./types";
 
 export function mockChats(): ChatSession[] {
@@ -93,3 +94,15 @@ export function mockRequests(): ChatRequest[] {
   if (kind !== "new" && kind !== "claude") return [];
   return [{ ...base, kind: "new", engine: kind === "new" ? "codex" : "claude", cwd: "D:\\Projects\\notes-app", name: "Search tests", text: "Write tests for the search box in src/NotesList.tsx.\nRun them and fix what fails." }];
 }
+
+/** `?askMock=command|files` shows a question from Codex in a plain browser. */
+const askStart = typeof location !== "undefined" ? new URLSearchParams(location.search).get("askMock") : null;
+const askBase = { chat: "codex:1-x", name: "notes app search", cwd: "D:\\Projects\\notes-app", text: "", changes: [] };
+let asksNow: CodexAsk[] =
+  askStart === "command"
+    ? [{ ...askBase, id: "k1", kind: "command", reason: "Install the test runner the project needs.", text: "npm install --save-dev vitest" + (new URLSearchParams(location.search).has("long") ? "\n[60 empty lines]\n" + "echo line\n".repeat(60) + "echo the end" : "") }]
+    : askStart === "files"
+      ? [{ ...askBase, id: "k2", kind: "files", reason: "", changes: [{ path: "D:\\Projects\\shared\\config.json", kind: "update", diff: "@@ -1,3 +1,3 @@\n {\n-  \"search\": false\n+  \"search\": true\n }" }, { path: "D:\\Projects\\shared\\old.json", kind: "delete", diff: "" }] }]
+      : [];
+export const mockAsks = (): CodexAsk[] => asksNow;
+export const answerMockAsk = (id: string): void => void (asksNow = asksNow.filter((a) => a.id !== id));

@@ -336,7 +336,7 @@ pub struct Card {
     /// The asking chat, when Hangar knows it: its id in Chats and its name.
     chat: String,
     chat_name: String,
-    /// What a new Claude chat may do unasked: Settings > Claude chats.
+    /// What the new chat may do unasked, from Settings: a Claude mode, or "ask" or "never" for Codex.
     mode: String,
     /// The folder has Claude settings of its own, which can allow more than `mode` does.
     folder_settings: bool,
@@ -512,6 +512,7 @@ fn show(app: &tauri::AppHandle, dir: &Path, rid: String, mut r: Request) {
     }
     let (folder_settings, settings_mark) = if r.engine == "claude" { claude_settings(&r.cwd) } else { (false, 0) };
     let (chat, chat_name) = crate::chats::known_chat(&r.from).unwrap_or_default();
+    let mode = if r.engine != "codex" { crate::chats::permission_mode() } else if crate::chats::codex_asks() { "ask".into() } else { "never".into() };
     if r.account == 0 {
         r.account = if chat.starts_with("codex:2-") { 2 } else { 1 };
     }
@@ -521,7 +522,7 @@ fn show(app: &tauri::AppHandle, dir: &Path, rid: String, mut r: Request) {
             drop(list);
             return reply(dir, &rid, false, "The owner already has requests like this waiting. Ask them to look at Hangar.");
         }
-        list.push(Card { id: rid, request: r, chat, chat_name, mode: crate::chats::permission_mode(), folder_settings, settings_mark, changes, since: Some(Instant::now()) });
+        list.push(Card { id: rid, request: r, chat, chat_name, mode, folder_settings, settings_mark, changes, since: Some(Instant::now()) });
     }
     let _ = app.emit("hangar://chat-requests", ());
     // The taskbar button flashes; the window you are working in keeps the focus.

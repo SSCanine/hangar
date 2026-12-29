@@ -239,6 +239,22 @@ pub fn chat_mode_set(mode: String) -> Result<String, String> {
     Ok(mode)
 }
 
+/// Settings > Chat permissions and workspace > Codex: may it ask to go outside its sandbox (codex_ask.rs)?
+pub(crate) fn codex_asks() -> bool {
+    chat_settings()["codex_ask"].as_bool().unwrap_or(false)
+}
+
+#[tauri::command]
+pub fn codex_ask_get() -> bool {
+    codex_asks()
+}
+
+#[tauri::command]
+pub fn codex_ask_set(on: bool) -> Result<bool, String> {
+    chat_settings_put("codex_ask", json!(on))?;
+    Ok(on)
+}
+
 /// The folder new chats start in, as saved in Settings ("" = the home folder).
 #[tauri::command]
 pub fn chat_folder_get() -> String {

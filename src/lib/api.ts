@@ -6,7 +6,8 @@ import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import type { ChatSession, ClaudeConversation, Note, NoteFields, PhoneStatus, RemoteStatus, GpuStats, LoadedModel, Overview, Registry, RolesConfig, SysStats, Tool, ToolStatus } from "./types";
 import type { ProcSnapshot } from "./procmatch";
 import type { ChatRequest } from "./chatRequests";
-import { mockRequests, mockChats, mockConversation, mockInbox, mockProjectList, mockProjects, mockThumbs } from "./chatMocks";
+import type { CodexAsk } from "./codexAsk";
+import { answerMockAsk, mockAsks, mockRequests, mockChats, mockConversation, mockInbox, mockProjectList, mockProjects, mockThumbs } from "./chatMocks";
 import type { ChatThumbs } from "./chatThumbs";
 import type { ChatProjects, ProjectRef } from "./chatProjects";
 import type { Task, TaskFields } from "./tasks";
@@ -206,6 +207,12 @@ export const api = {
   /** whenIdle: refused while a Codex chat is working. */
   updateRestart: (whenIdle = false): Promise<void> => (inTauri ? invoke("update_restart", { whenIdle }) : Promise.resolve()),
   updateRestartCancel: (): Promise<void> => (inTauri ? invoke("update_restart_cancel") : Promise.resolve()),
+  /** Codex may ask to go outside its sandbox; else such a step fails. */
+  codexAskGet: (): Promise<boolean> => (inTauri ? invoke("codex_ask_get") : Promise.resolve(false)),
+  codexAskSet: (on: boolean): Promise<boolean> => (inTauri ? invoke("codex_ask_set", { on }) : Promise.resolve(on)),
+  /** What Codex asks right now (components/CodexAsks.tsx). */
+  codexAsks: (): Promise<CodexAsk[]> => (inTauri ? invoke("codex_asks") : Promise.resolve(mockAsks())),
+  codexAskAnswer: (id: string, yes: boolean): Promise<void> => (inTauri ? invoke("codex_ask_answer", { id, yes }) : Promise.resolve(answerMockAsk(id))),
   /** How many Codex chats are in a turn. */
   codexWorking: (): Promise<number> => (inTauri ? invoke("codex_working") : Promise.resolve(0)),
   /** What chats ask the owner to allow (components/ChatRequests.tsx). */

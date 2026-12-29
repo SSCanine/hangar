@@ -14,7 +14,7 @@ export interface ChatRequest {
   /** The asking chat in Chats ("" when Hangar doesn't know it). */
   chat: string;
   chat_name: string;
-  /** What a new Claude chat may do unasked (Settings > Claude chats). */
+  /** What the new chat may do unasked, from Settings: a Claude mode, or "ask" or "never" for Codex. */
   mode: string;
   /** The folder has Claude settings of its own. */
   folder_settings: boolean;
@@ -31,7 +31,7 @@ export const askedBy = (r: Pick<ChatRequest, "from" | "chat_name">): string => {
 
 /** What the new chat may do without asking, for the card. */
 export function mayDo(r: Pick<ChatRequest, "engine" | "mode" | "folder_settings">): string {
-  if (r.engine === "codex") return "can change files in that folder and run commands without asking";
+  if (r.engine === "codex") return `can change files in that folder and run commands there without asking${r.mode === "ask" ? ", and asks before it goes outside" : ""}`;
   if (r.mode === "bypassPermissions") return "can do anything without asking (your setting)";
   const usual = r.mode === "acceptEdits" ? "can change files without asking (your setting)" : "asks before it acts";
   return r.folder_settings ? `${usual}, but this folder has Claude settings of its own that can allow more` : usual;

@@ -23,6 +23,7 @@ import { CrewView } from "./views/CrewView";
 import { NotesView } from "./views/NotesView";
 import { TasksView } from "./views/TasksView";
 import { SoundPickerView } from "./views/SoundPickerView";
+import { CodexAsks } from "./components/CodexAsks";
 import { CrewHeld } from "./components/CrewHeld";
 import { crew } from "./lib/crew";
 import { InboxPanel } from "./components/InboxPanel";
@@ -324,6 +325,7 @@ export default function App() {
       <ContextMenu />
       <DotMailSync />
       <Toasts />
+      <CodexAsks />
       <CrewHeld />
       <ChatRequests />
       <RoomAlerts />

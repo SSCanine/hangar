@@ -8,16 +8,18 @@ import { create } from "zustand";
 import { errText, inTauri } from "../lib/api";
 import { CREW_EVENT } from "../lib/assist";
 import { crew, type HeldMessage } from "../lib/crew";
+import { useReadAll } from "../lib/readAll";
 import { useStore } from "../lib/store";
 
 const btn = "h-9 px-4 rounded-lg text-[13.5px] font-medium disabled:opacity-40";
 
-/** Another card has this place on the screen: this one waits until it is gone, so the second half
- *  of a double click there can't land on Send here. */
-export const useOtherCard = create<{ on: boolean }>(() => ({ on: false }));
+/** Cards share one place on the screen, one at a time: a question from Codex (its chat stands still),
+ *  then what a chat asks Hangar for, then this one. One that waits starts over when it shows, so the
+ *  second half of a double click can't land on its yes. */
+export const useOtherCard = create<{ codex: boolean; request: boolean }>(() => ({ codex: false, request: false }));
 
 export function CrewHeld() {
-  const other = useOtherCard((s) => s.on);
+  const other = useOtherCard((s) => s.codex || s.request);
   const toast = useStore((s) => s.toast);
   const set = useStore((s) => s.set);
   const [held, setHeld] = useState<HeldMessage[]>([]);
@@ -33,6 +35,7 @@ export function CrewHeld() {
   }, []);
   const waiting = held.filter((h) => !later.includes(h.id));
   const m = waiting[0];
+  const all = useReadAll(m?.id);
   // A card that slides in under the pointer must not take a click meant for something else.
   useEffect(() => {
     setArmed(false);
@@ -79,8 +82,8 @@ export function CrewHeld() {
           m.title
         )}
       </p>
-      <div className="mt-3 max-h-72 overflow-y-auto rounded-xl bg-night border border-line px-3 py-2 whitespace-pre-wrap break-words selectable">{m.text}</div>
-      <p className="text-faint text-[12.5px] mt-1.5">{m.text.length.toLocaleString()} characters{m.text.length > 1200 && ": scroll to read all of it"}</p>
+      <div ref={all.box} onScroll={all.onScroll} className="mt-3 max-h-[min(18rem,40vh)] overflow-y-auto rounded-xl bg-night border border-line px-3 py-2 whitespace-pre-wrap break-words selectable">{m.text}</div>
+      <p className="text-faint text-[12.5px] mt-1.5">{m.text.length.toLocaleString()} characters{all.long && !all.read && <span className="text-warn">: scroll to the end before you can say yes</span>}</p>
       {m.unsure && <p className="text-bad mt-2">The connection dropped last time, so {m.who} may already have it. Check before you send it again.</p>}
       <div className="flex items-center justify-end gap-2 mt-4">
         {waiting.length > 1 && <span className="mr-auto text-faint">{waiting.length - 1} more waiting</span>}
@@ -90,7 +93,7 @@ export function CrewHeld() {
         <button className={clsx(btn, "text-dim hover:text-moon hover:bg-raise")} disabled={busy} onClick={() => void answer(false)}>
           {m.out ? "Don't send" : "Don't give it"}
         </button>
-        <button className={clsx(btn, "bg-gold text-night")} disabled={!armed || busy} onClick={() => void answer(true)}>
+        <button className={clsx(btn, "bg-gold text-night")} disabled={!armed || busy || !all.read} onClick={() => void answer(true)}>
           {busy ? "Sending…" : m.unsure ? "Send again" : m.out ? "Send" : "Give it to Codex"}
         </button>
       </div>

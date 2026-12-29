@@ -36,7 +36,7 @@ mod usage;
 mod codex_counts;
 pub use codex_counts::codex_counts;
 
-pub use chat::{plain_text, ShareView, SuggestionView};
+pub use chat::{hidden, plain_text, ShareView, SuggestionView};
 pub use host::{codex_line, Change, ChatLine, ChatRef, Host, Unconfirmed};
 pub use repo::ProposalView;
 pub use usage::{clean_usage, FriendUsage};

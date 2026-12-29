@@ -265,6 +265,8 @@ How it connects: each Hangar has its own key (in `%APPDATA%\app.hangar.desktop\c
 
 **Files in replies.** Click a file or folder an assistant names in a reply. Documents, pages, pictures, sound and video open in their own app. Programs, scripts and everything else only show in Explorer. Right-click to show it in Explorer or copy its path. A crossed-out one isn't on this PC. Network paths and files named in a friend's shared chat are not clickable.
 
+**Codex permissions.** Codex works in a sandbox: it can change files and run commands in the chat's folder, without the internet. In **Settings > Chat permissions and workspace > Codex**, choose what happens when it needs more. **Ask me** shows the exact command or file change with **Allow** and **Deny**, and the chat waits for you. Allow counts once, and an allowed command runs outside the sandbox. After Deny, Codex carries on without it. **Stay in the folder** (the default) never asks, so such a step fails. Codex chats linked with a friend's assistant through Crew always stay in the folder. Answer on the PC: the phone page can't.
+
 **While Codex is working**, press Enter or click **Steer** to add context to its current turn. Running tools may finish first. **Queue** waits for a separate turn. Keep Hangar open. After a stop or failure, review the queued text before sending it manually.
 
 **Codex and Crew.** Choose **Share with Crew** on a chat. Earlier messages stay hidden unless you include them. Review chat content before sharing, since replies may contain private text. Guests can suggest messages and the owner approves each one. Use **Crew file** to reference an existing shared-folder file. Recipients need their own synced copy.

@@ -48,6 +48,7 @@ mod update;
 mod usage;
 mod bin;
 mod close_review;
+mod codex_ask;
 mod wipe;
 
 /// `hangar.exe task ...`: the task list from a terminal or a Claude Code session. main() calls this
@@ -162,6 +163,7 @@ pub fn run() {
             remote::autostart(app.handle());
             crew_app::autostart(app.handle());
             chat_requests::start(app.handle().clone());
+            codex_ask::start(app.handle().clone());
             wipe::start_sweeper();
             panel::init(app.handle());
             voice::init(app.handle());
@@ -268,6 +270,10 @@ pub fn run() {
             update::update_restart,
             update::update_restart_cancel,
             chats::codex_working,
+            chats::codex_ask_get,
+            chats::codex_ask_set,
+            codex_ask::codex_asks,
+            codex_ask::codex_ask_answer,
             chat_requests::chat_requests,
             sound_picker::picker_folders,
             sound_picker::picker_set_folders,
