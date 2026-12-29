@@ -1,6 +1,9 @@
 export type MailMessage = { id: string; at: number; body: string; mine: boolean; uncertain: boolean };
-export type MailChat = { id: string; title: string; unread: boolean; messages: MailMessage[]; local?: string; origin?: string };
+export type MailChat = { id: string; title: string; unread: boolean; messages: MailMessage[]; local?: string; origin?: string; remote?: string; original_subject?: string };
+export type HistoryChoice = { remote: string; title: string; count: number; at: number; revision: string };
 export type Mailbox = {
+  choices?: HistoryChoice[];
+  next_page?: string;
   client_available?: boolean;
   owner: string;
   dot: string;
@@ -55,4 +58,17 @@ export function waitingForDot(threads: MailChat[], now: number) {
     const m = t.messages.at(-1);
     return !!m?.mine && !m.uncertain && now >= m.at && now - m.at < 300000;
   });
+}
+
+export function inboxSummary(box?: Mailbox, error?: string, busy?: string) {
+  const threads = threadOrder(box?.threads ?? []);
+  const unread = threads.filter(t => t.unread);
+  const waiting = threads.filter(t => t.messages.at(-1)?.mine && !t.messages.some(m => m.uncertain));
+  const uncertain = threads.find(t => t.messages.some(m => m.uncertain));
+  const focus = uncertain ?? unread[0] ?? threads[0];
+  const state = error ? "Check connection" : !box ? "Loading…" : !box.owner ? "Connect email" :
+    !box.enabled ? "Paused" : uncertain ? "Check Sent in Gmail" : busy === "sync" ? "Checking…" :
+    waiting.length ? waiting.length + " awaiting reply" : unread.length ? "New reply" :
+    threads.length ? "Reply received" : "Start or import a chat";
+  return { focus, state, unread: unread.length, waiting: waiting.length, at: threads[0]?.messages.at(-1)?.at };
 }

@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, CircleDot, ChevronLeft, Mail, Plus, RefreshCw, Send, Settings2, X } from "lucide-react";
 import { closeMail, draftKey, mailAction, showMail, startMailSync, useMail, writeMailDraft } from "../lib/dotMail";
-import { reviewing, sourceBriefs, mailState, mailText, reviewMail, threadOrder, type Mailbox } from "../lib/dotMailCore";
+import { inboxSummary, type HistoryChoice, reviewing, sourceBriefs, mailState, mailText, reviewMail, threadOrder, type Mailbox } from "../lib/dotMailCore";
 import { dotSlots, type DotSlot } from "../lib/dotCore";
 
 const chip =
@@ -14,21 +14,100 @@ export function DotMailSync() {
   useEffect(startMailSync, []);
   return null;
 }
+function stamp(at?: number) {
+  if (!at) return "";
+  const d = new Date(at);
+  return d.toLocaleString(undefined, {
+    ...(d.toDateString() !== new Date().toDateString() ? { month: "short", day: "numeric" } : {}),
+    hour: "numeric", minute: "2-digit",
+  });
+}
+
 export function DotInbox() {
   const slots = useMail((s) => s.slots);
-  const count = (n: DotSlot) => slots[n].box?.threads.filter((t) => t.unread).length ?? 0;
-  const unread = count(1) + count(2);
   return (
-    <button
-      type="button"
-      className={plain + " w-full"}
-      onClick={() => showMail(count(1) ? 1 : count(2) ? 2 : slots[1].box?.owner ? 1 : slots[2].box?.owner ? 2 : 1)}
-    >
-      <Mail size={15} /> Dot chats{" "}
-      {unread > 0 && <span className="rounded-full bg-gold px-2 text-night">{unread}</span>}
-    </button>
+    <section aria-label="Dot chats" className="min-w-0 divide-y divide-line border-y border-line">
+      {dotSlots.map(n => {
+        const { box, error, busy, syncedAt } = slots[n];
+        const summary = inboxSummary(box, error, busy);
+        const sync = syncedAt ? "Last sync " + stamp(syncedAt) : "No sync yet";
+        return (
+          <button key={n} type="button" title={error || sync}
+            className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-raise focus-visible:outline-gold"
+            onClick={() => showMail(n, summary.focus?.id ?? "")}>
+            <CircleDot size={15} aria-hidden className={summary.unread ? "text-gold" : "text-dim"} />
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-2 text-[13px] font-medium text-moon">
+                Dot {n}
+                {summary.unread > 0 && <span aria-label={summary.unread + " unread"} className="rounded-md bg-gold px-1.5 text-xs text-night">{summary.unread}</span>}
+                <span className="ml-auto truncate text-xs font-normal tabular-nums text-dim">{stamp(summary.at)}</span>
+              </span>
+              <span className={"block truncate text-xs " + (error ? "text-warn" : "text-dim")}>
+                {summary.state}{syncedAt && !error ? " · " + sync : ""}
+              </span>
+            </span>
+          </button>
+        );
+      })}
+    </section>
   );
 }
+
+function History({slot, close}: {slot: DotSlot; close: () => void}) {
+  const {busy, box} = useMail(s => s.slots[slot]);
+  const [choices, setChoices] = useState<HistoryChoice[]>();
+  const [next, setNext] = useState("");
+  const [selected, select] = useState<HistoryChoice>();
+  const [imported, setImported] = useState("");
+  async function search(page = "") {
+    select(undefined);
+    const result = await mailAction(slot, "discover", {page});
+    if (!result) return;
+    setNext(result.next_page ?? "");
+    setChoices(old => [...(page ? old ?? [] : []), ...(result.choices ?? [])]);
+  }
+  async function add(row: HistoryChoice) {
+    const result = await mailAction(slot, "import", {remote: row.remote, revision: row.revision});
+    const thread = result?.threads.find(t => t.remote === row.remote);
+    if (!thread) return;
+    setChoices(rows => rows?.filter(r => r.remote !== row.remote));
+    setImported(thread.id);
+    select(undefined);
+  }
+  return (
+    <div className="flex-1 overflow-auto px-5 py-4">
+      <button className={plain} onClick={close}><ChevronLeft size={15}/> Conversations</button>
+      <h2 className="mt-5 text-lg font-semibold">Import Dot {slot} conversations</h2>
+      <p className="mt-1 max-w-xl text-sm text-dim">
+        Search Gmail for conversations you started with this Dot. Only verified, one-to-one threads appear.
+        Choose a thread to save its plain text on this PC. Attachments stay in Gmail. Unread counts are local. No email is sent.
+      </p>
+      <button className={plain + " mt-4"} disabled={!!busy || !box?.enabled} onClick={() => void search()}>
+        {busy === "discover" ? "Checking Gmail…" : choices ? "Refresh results" : "Search Gmail"}
+      </button>
+      {imported && <button className={plain + " ml-2"} onClick={() => { close(); showMail(slot, imported); }}>Open imported chat</button>}
+      <div className="mt-4 divide-y divide-line" aria-live="polite">
+        {choices?.length === 0 && !next && <p className="text-sm text-dim">No more eligible conversations found.</p>}
+        {choices?.map(row => (
+          <div key={row.remote} className="flex flex-wrap items-center gap-2 py-3">
+            <button disabled={!!busy} className="min-w-0 flex-1 text-left hover:text-gold"
+              onClick={() => select(row)} aria-pressed={selected === row}>
+              <span className="block break-words text-sm font-medium">{row.title}</span>
+              <span className="text-xs text-dim">{row.count} {row.count === 1 ? "message" : "messages"} · {stamp(row.at)}</span>
+            </button>
+            {selected === row
+              ? <button className={primary} disabled={!!busy} onClick={() => void add(row)}>
+                  {busy === "import" ? "Importing…" : "Import this chat"}
+                </button>
+              : <button className={plain} disabled={!!busy} onClick={() => select(row)}>Select</button>}
+          </div>
+        ))}
+      </div>
+      {next && <button className={plain + " mt-2"} disabled={!!busy} onClick={() => void search(next)}>Find older threads</button>}
+    </div>
+  );
+}
+
 export const DotOrigin = createContext<string | undefined>(undefined);
 
 export function MailLaunch({ slot, body, blocked }: { slot?: DotSlot; body: string; blocked?: boolean }) {
@@ -147,10 +226,11 @@ type Props = { local: (body: string, done: (id: string) => void) => ReactNode; o
 export function DotMailDialog(props: Props) {
   const panel = useMail((s) => s.panel);
   if (!panel) return null;
-  return <Inbox {...props} {...panel} />;
+  return <Inbox key={panel.slot} {...props} {...panel} />;
 }
 function Inbox({ slot, id, setup, local, openLocal }: Props & { slot: DotSlot; id: string; setup: boolean }) {
-  const { box, busy, error } = useMail((s) => s.slots[slot]);
+  const { box, busy, error, syncedAt } = useMail((s) => s.slots[slot]);
+  const [history, setHistory] = useState(false);
   const key = draftKey(slot, id);
   const draft = useMail((s) => s.drafts[key] ?? "");
   const origin = useMail((s) => s.sources[key]);
@@ -171,8 +251,8 @@ function Inbox({ slot, id, setup, local, openLocal }: Props & { slot: DotSlot; i
     bottom.current?.scrollIntoView({ block: "nearest" });
   }, [key, last?.id, settings, review]);
   useEffect(() => {
-    if (!settings && !review && chat?.unread && !busy && !error) void mailAction(slot, "seen", { id });
-  }, [slot, id, chat?.unread, busy, settings, review, error]);
+    if (!history && !settings && !review && chat?.unread && !busy && !error) void mailAction(slot, "seen", { id });
+  }, [slot, id, chat?.unread, busy, settings, review, error, history]);
   async function send() {
     if (blocked) return;
     const body = mailText(draft);
@@ -213,7 +293,7 @@ function Inbox({ slot, id, setup, local, openLocal }: Props & { slot: DotSlot; i
                   key={n}
                   aria-pressed={slot === n}
                   className={n === slot ? primary : plain}
-                  onClick={() => showMail(n)}
+                  onClick={() => { setHistory(false); showMail(n); }}
                 >
                   Dot {n}
                 </button>
@@ -257,6 +337,8 @@ function Inbox({ slot, id, setup, local, openLocal }: Props & { slot: DotSlot; i
               if (id) void mailAction(slot, "link", { id, local: localId });
             })}
           </div>
+        ) : history && !settings ? (
+          <History slot={slot} close={() => setHistory(false)} />
         ) : settings ? (
           !box && busy ? (
             <p className="p-6 text-dim">Opening mailbox…</p>
@@ -273,6 +355,9 @@ function Inbox({ slot, id, setup, local, openLocal }: Props & { slot: DotSlot; i
             >
               <button className={(id ? plain : primary) + " shrink-0"} onClick={() => showMail(slot)}>
                 <Plus size={14} /> New
+              </button>
+              <button className={plain + " shrink-0"} disabled={!!busy || !box.enabled} onClick={() => setHistory(true)}>
+                <Mail size={14} /> Import history
               </button>
               {threadOrder(box.threads).map((t) => (
                 <button
@@ -291,7 +376,8 @@ function Inbox({ slot, id, setup, local, openLocal }: Props & { slot: DotSlot; i
             </nav>
             <div className="flex items-center gap-2 px-5 py-2 text-xs text-dim">
               <span className="min-w-0 flex-1 truncate">
-                {box.enabled ? mailState(chat) : "Paused"} · {box.owner}
+                {box.enabled ? mailState(chat) : "Paused"}{chat?.original_subject ? " · Imported" : ""}
+                {syncedAt && " · Last sync " + stamp(syncedAt)} · {box.owner}
               </span>
               {chat?.local && (
                 <button
@@ -362,7 +448,7 @@ function Inbox({ slot, id, setup, local, openLocal }: Props & { slot: DotSlot; i
                 <p className="flex-1 text-xs leading-relaxed text-dim">
                   {draft.length > 11000 ? [...draft].length + " / 12000 characters. " : ""}Only the text above goes
                   to {box.dot}. {origin && "A reply will be available to review in the requesting chat. "}
-                  Checks every 10 seconds for five minutes after sending, then every 90 seconds while open.
+                  Email updates every 90 seconds, faster just after sending. Scheduled work and live Dot activity are separate.
                 </p>
                 <button className={primary + " shrink-0"} disabled={blocked} onClick={() => void send()}>
                   <Send size={14} />
