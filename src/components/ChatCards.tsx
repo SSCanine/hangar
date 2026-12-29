@@ -1,3 +1,4 @@
+import { LocalBadge, isLocal } from "../localChat/Local.tsx";
 // How Claude chats are sorted and drawn, shared by the Chats list and the board:
 // the four stages (Needs you, Working, Idle, Done), a chat's picture tile, the section
 // heading that divides the stages, and the board of picture cards.
@@ -158,7 +159,7 @@ function Card({ c, stage, thumb, color, project, onOpen, onMenu, onPicture }: { 
         <div className="flex items-center gap-1.5 text-[11.5px]" style={{ color: s.hex }}>
           <Icon size={12} />
           <span className="font-medium">{s.title}</span>
-          <ChatSpeaker c={c} className="ml-1" />
+          {isLocal(c) ? <LocalBadge id={c.id}/> : <ChatSpeaker c={c} className="ml-1" />}
           <span className="ml-auto text-faint num">{ago(c.updated)}</span>
         </div>
         <div className="mt-1 text-[14px] leading-snug font-medium text-moon line-clamp-2" style={color ? { color: color.hex } : undefined}>{c.name || c.id}</div>

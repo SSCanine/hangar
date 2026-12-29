@@ -1,3 +1,4 @@
+import { LocalBadge, LocalButton, LocalHeader, LocalPane, NewLocal, changeLocal, isLocal, useLocalRows } from "../localChat/Local.tsx";
 import { DotMailDialog, DotInbox, DotOrigin, DotBriefs } from "../components/DotMail";
 import { DotChoices, DotComposer } from "../components/DotControls";
 import { requestDotCard, type DotSlot } from "../lib/dotCore";
@@ -623,6 +624,7 @@ export function modelLabel(model: string): string {
 }
 
 function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => void }) {
+  const [local, setLocal] = useState(false);
   const [dotSlot, setDotSlot] = useState<DotSlot | null>(null);
   const toast = useStore((s) => s.toast);
   const [cwd, setCwd] = useState("");
@@ -667,11 +669,15 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
       setBusy(false);
     }
   }
+  if (local) return <NewLocal close={() => setLocal(false)} onDone={onDone} />;
   return (
     <div className="absolute inset-0 overflow-y-auto" {...(dotSlot ? {} : att.dropProps)}>
       {att.dragging && <DropHint />}
       <div className="max-w-2xl mx-auto px-6 pt-14 pb-8 space-y-4 text-[13.5px]">
-        <h2 className="text-[22px] font-semibold">New chat</h2>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h2 className="text-[22px] font-semibold">New chat</h2>
+          {!review && !dotSlot && <LocalButton open={() => setLocal(true)} />}
+        </div>
         {dotSlot ? (
           <DotComposer slot={dotSlot} select={setDotSlot} prompt={prompt} edit={setPrompt} blocked={att.busy || !!att.files.length} />
         ) : <>
@@ -873,7 +879,7 @@ function Row({ c, stage, thumb, project, active, open, color, onClick, menu }: {
             <span className="truncate text-[13.5px] text-moon" style={color ? { color: color.hex } : undefined}>{c.name || c.id}</span>
             {isCodex(c) && <span className="text-[11px] text-gold">Codex {profileForChat(c.id)}</span>}
             {open && <span className="text-[10.5px] text-gold">open</span>}
-            <ChatSpeaker c={c} />
+            {isLocal(c) ? <LocalBadge id={c.id} /> : <ChatSpeaker c={c} />}
             <span className="ml-auto text-[11.5px] text-faint num shrink-0">{ago(c.updated)}</span>
           </span>
           <span className="flex items-center gap-1.5 min-w-0">
@@ -1084,15 +1090,16 @@ export function ChatsView() {
   }, []);
 
   // Everything Claude Code lists, plus older chats only Hangar still remembers.
-  const all = useMemo(() => {
-    const l = list ?? [];
+  const locals = useLocalRows();
+  const all = useMemo<ChatSession[]>(() => {
+    const l: ChatSession[] = [...locals, ...(list ?? [])];
     const known = new Set(l.map((c) => c.session_id).filter(Boolean));
     // A chat you renamed in Hangar goes by that name everywhere here, and is picked back up under it.
     return [...l, ...claudeChats.filter((r) => r.session_id && !known.has(r.session_id)).map(fromRef)].map((c) => {
       const mine = (c.session_id && chatNames[c.session_id]) || chatNames[c.id];
       return mine ? { ...c, name: mine, claude_name: c.name } : c;
     });
-  }, [list, claudeChats, chatNames]);
+  }, [locals, list, claudeChats, chatNames]);
   const byId = useMemo(() => new Map(all.map((c) => [c.id, c])), [all]);
 
   // Ask for the chats' projects with every refresh. The first answer can take a while (transcripts
@@ -1101,7 +1108,7 @@ export function ChatsView() {
     if (projectsBusy.current || !all.length) return;
     projectsBusy.current = true;
     void api
-      .chatProjectsGet(all.map((c) => ({ id: c.id, session_id: c.session_id, cwd: c.cwd })))
+      .chatProjectsGet(all.filter(c => !isLocal(c)).map((c) => ({ id: c.id, session_id: c.session_id, cwd: c.cwd })))
       .then((p) => setProjects((old) => (JSON.stringify(old) === JSON.stringify(p) ? old : p)), () => {})
       .finally(() => (projectsBusy.current = false));
   }
@@ -1162,7 +1169,7 @@ export function ChatsView() {
     const running = shown.filter((c) => c.running);
     const needle = q.trim().toLowerCase();
     const past = shown
-      .filter((c) => !c.running && c.kind === "background")
+      .filter((c) => !c.running && (c.kind === "background" || isLocal(c)))
       .filter((c) => !needle || `${c.name} ${c.cwd} ${c.detail}`.toLowerCase().includes(needle))
       .sort((a, b) => b.updated - a.updated);
     const at = (id: StageId) => running.filter((c) => stageOf(c) === id);
@@ -1251,6 +1258,10 @@ export function ChatsView() {
     const clean = typed.replace(/\s+/g, " ").trim();
     // Unchanged = nothing to do; emptied (or typed back to Claude's own name) = the rename comes off.
     if (clean === c.name) return;
+    if (isLocal(c)) {
+      if (clean) void changeLocal(c.id, { name: clean }).catch(e => toast(errText(e), "bad"));
+      return;
+    }
     void setName(c, clean === (c.claude_name ?? "") ? "" : clean);
   }
 
@@ -1471,6 +1482,13 @@ export function ChatsView() {
   }
 
   function chatMenu(c: ChatSession): MenuEntry[] {
+    if (isLocal(c)) return [
+      { label: "Open local chat", icon: MessageSquare, onClick: () => select(c.id) },
+      { label: "Open beside (split view)", icon: Columns2, onClick: () => split.openBeside({ kind: "chat", id: c.id }) },
+      { label: "Rename…", icon: PencilLine, disabled: c.status === "busy", onClick: () => startRename(c) },
+      { label: "Color", icon: Palette, items: colorItems(c) },
+      c.running && c.status !== "busy" && {label: "Done", icon: Archive, onClick: () => void changeLocal(c.id, {done: true}).catch(e => toast(errText(e), "bad"))},
+    ];
     const bg = c.kind === "background";
     const fail = (e: unknown) => toast(errText(e), "bad");
     return [
@@ -1655,7 +1673,7 @@ export function ChatsView() {
             chats={all}
             onPick={(s) => split.setPane(i, s)}
             onFocus={(c) => (select(c.id), showMode(c.id, "chat"))}
-            renderChat={(c) => (
+            renderChat={(c) => isLocal(c) ? <LocalPane key={c.id} id={c.id}/> : (
               <ChatPane key={c.id} c={c} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
             )}
             renderNotes={() => <NotesView embedded />}
@@ -1687,7 +1705,7 @@ export function ChatsView() {
             ) : (
               <span
                 title="Double-click to rename"
-                onDoubleClick={() => startRename(cur)}
+                onDoubleClick={() => (!isLocal(cur) || cur.status !== "busy") && startRename(cur)}
                 className="font-medium truncate"
                 style={{ color: colorOf(chatColors, cur)?.hex }}
               >
@@ -1697,6 +1715,7 @@ export function ChatsView() {
             {isCodex(cur) && <span className="text-xs text-gold shrink-0">Codex {profileForChat(cur.id)}</span>}
             <span className={clsx("text-[12px] text-faint font-mono truncate", split.layout !== 1 && "hidden")}>{cur.cwd}</span>
             <span className="flex-1" />
+            {isLocal(cur) ? <LocalHeader id={cur.id}/> : <>
             {partnerControls}
             {roomButton}
             <button
@@ -1767,6 +1786,7 @@ export function ChatsView() {
                 <Power size={13} /> <span className={clsx(split.layout !== 1 && "hidden")}>Close</span>
               </button>
             )}
+            </>}
           </div>
         )}
         <div className="flex-1 min-h-0 flex">
@@ -1780,7 +1800,7 @@ export function ChatsView() {
             return c && !isCodex(c) ? <TermPane key={id} c={c} visible={!newOpen && sel === id && (mode[id] ?? "chat") === "term"} onExit={() => detach(id)} /> : null;
           })}
           {newOpen && <NewChat onDone={(id) => void refresh().then(() => select(id))} />}
-          {!newOpen && cur && curMode === "chat" && (
+          {!newOpen && cur && curMode === "chat" && (isLocal(cur) ? <LocalPane key={cur.id} id={cur.id}/> :
             <ChatPane key={cur.id} c={cur} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} />
           )}
           {!newOpen && cur && curNote && <p className="p-6 text-dim text-[13.5px] max-w-lg">{curNote}</p>}

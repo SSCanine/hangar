@@ -34,6 +34,7 @@ tungstenite = { version = "0.28", default-features = false, features = ["handsha
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 sysinfo = { version = "0.39", default-features = false, features = ["system", "disk", "network"] }
 # Crew: pairing and shared chats/repos with other people. Other apps can use the same crate and pair with Hangar.
+hangar-local-chat = { path = "../crates/local-chat", features = ["desktop"] }
 hangar-crew = { path = "../crates/crew" }
 anyhow = "1"
 

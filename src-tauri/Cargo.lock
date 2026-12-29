@@ -1973,6 +1973,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "hangar-crew",
+ "hangar-local-chat",
  "portable-pty",
  "qrcode",
  "reqwest 0.12.28",
@@ -2012,6 +2013,17 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "hangar-local-chat"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tauri",
 ]
 
 [[package]]

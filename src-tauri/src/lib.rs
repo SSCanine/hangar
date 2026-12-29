@@ -170,6 +170,12 @@ pub fn run() {
             Ok(())
         })
         .manage(assistant::Streams::default())
+        .manage(hangar_local_chat::commands::Chats::new(|device| {
+            match device {
+                "pc" => Ok(hangar_local_chat::Server::pc()),
+                _ => Err("Unknown device".into()),
+            }
+        }))
         .manage(panel::PanelState::default())
         .manage(voice::VoiceState::default())
         .invoke_handler(tauri::generate_handler![
@@ -194,6 +200,10 @@ pub fn run() {
             system::open_file,
             system::home_dir,
             system::clipboard_set,
+            hangar_local_chat::commands::local_models,
+            hangar_local_chat::commands::local_vision,
+            hangar_local_chat::commands::local_reply,
+            hangar_local_chat::commands::local_stop,
             assistant::llm_models,
             assistant::chat_start,
             assistant::llm_complete,
