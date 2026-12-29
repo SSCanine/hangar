@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sourceBriefs, reviewing, waitingForDot, mailState, mailText, threadOrder, reviewMail, type MailChat } from "../src/lib/dotMailCore.ts";
+import { inboxSummary, sourceBriefs, reviewing, waitingForDot, mailState, mailText, threadOrder, reviewMail, type MailChat } from "../src/lib/dotMailCore.ts";
 
 function chat(id: string, at: number, mine = true, uncertain = false): MailChat {
   return { id, title: id, unread: !mine, messages: [{ id, at, body: "sample", mine, uncertain }] };
@@ -59,4 +59,18 @@ test("faster sync is restricted to recently sent, confirmed requests", () => {
   assert.equal(waitingForDot([chat("b", 1, true, true)], 20), false);
   assert.equal(waitingForDot([chat("c", 1, false)], 20), false);
   assert.equal(waitingForDot([chat("d", 100)], 99), false);
+});
+
+test("Dot rows show real pending and unread counts without claiming live activity", () => {
+  const box = {owner:"a",dot:"b",enabled:true,threads:[chat("out",5),chat("in",4,false)]};
+  const state = inboxSummary(box);
+  assert.equal(state.focus?.id,"in");
+  assert.equal(state.at,5);
+  assert.equal(state.waiting,1);
+  assert.equal(state.unread,1);
+  assert.equal(state.state,"1 awaiting reply");
+  assert.equal(inboxSummary({...box,enabled:false}).state,"Paused");
+  assert.equal(inboxSummary(box,"offline").state,"Check connection");
+  assert.equal(inboxSummary({...box,threads:[chat("check",9,true,true)]}).state,"Check Sent in Gmail");
+  assert.equal(inboxSummary({...box,threads:[]}).state,"Start or import a chat");
 });

@@ -1,5 +1,6 @@
 //! Private, Windows-only Dot mailboxes. No mail text is interpreted as a command.
 //! Only explicit Send requests can submit mail. Polling is read-only.
+mod history;
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
@@ -46,12 +47,19 @@ pub struct Mailbox {
     #[serde(default, skip_deserializing)]
     client_available: bool,
     threads: Vec<Thread>,
+    // Discovery results leave the process only for the requesting window.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    choices: Vec<history::Choice>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    next_page: Option<String>,
 }
 #[derive(Deserialize, Serialize, Default, Clone)]
 struct Thread {
     id: String,
     title: String,
     remote: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original_subject: Option<String>,
     messages: Vec<Message>,
     unread: bool,
     #[serde(default)]
@@ -81,6 +89,8 @@ pub enum Action {
     Pause,
     Resume,
     Sync,
+    Discover { page: String },
+    Import { remote: String, revision: String },
     Seen {
         id: String,
     },
@@ -542,11 +552,20 @@ fn parent_id(s: &str) -> bool {
         && s.bytes().all(|c| c.is_ascii_graphic())
         && !s[1..s.len() - 1].contains(['<', '>'])
 }
+#[cfg(test)]
 fn wire(owner: &str, dot: &str, id: &str, body: &str, parent: Option<&str>) -> Result<String> {
+    wire_subject(owner, dot, id, body, parent, None)
+}
+fn wire_subject(owner: &str, dot: &str, id: &str, body: &str, parent: Option<&str>, original: Option<&str>) -> Result<String> {
     addresses(dot, owner)?;
     if !safe_id(id) || body.trim().is_empty() || body.chars().count() > MAX {
         return Err("Enter a message up to 12,000 characters.".into());
     }
+    let title = match original {
+        Some(s) if parent.is_some() => history::wire_title(s)?,
+        Some(_) => return Err("Missing reply reference.".into()),
+        None => subject(id),
+    };
     let reply = match parent {
         None => String::new(),
         Some(s) if parent_id(s) => format!("In-Reply-To: {s}\r\nReferences: {s}\r\n"),
@@ -559,14 +578,15 @@ fn wire(owner: &str, dot: &str, id: &str, body: &str, parent: Option<&str>) -> R
         .map(|b| std::str::from_utf8(b).unwrap_or(""))
         .collect::<Vec<_>>()
         .join("\r\n");
-    Ok(URL_SAFE_NO_PAD.encode(format!("From: {owner}\r\nTo: {dot}\r\nSubject: {}\r\n{reply}MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{lines}\r\n",subject(id))))
+    Ok(URL_SAFE_NO_PAD.encode(format!("From: {owner}\r\nTo: {dot}\r\nSubject: {}\r\n{reply}MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{lines}\r\n",title)))
 }
 
 fn ingest(view: &mut Mailbox, m: &Value) -> bool {
     let (Ok(id), Ok(remote)) = (field(m, "id"), field(m, "threadId")) else {
         return false;
     };
-    if !safe_id(&id) || !safe_id(&remote) || !trusted(m, &view.dot, &view.owner) {
+    let mine = history::sent(m, view);
+    if !safe_id(&id) || !safe_id(&remote) || !(mine || trusted(m, &view.dot, &view.owner)) {
         return false;
     }
     let Some(t) = view.threads.iter_mut().find(|t| t.remote == remote) else {
@@ -576,12 +596,8 @@ fn ingest(view: &mut Mailbox, m: &Value) -> bool {
         return false;
     }
     let sub = header(m, "Subject").unwrap_or("").trim();
-    let sub = sub
-        .strip_prefix("Re: ")
-        .or_else(|| sub.strip_prefix("RE: "))
-        .or_else(|| sub.strip_prefix("re: "))
-        .unwrap_or(sub);
-    if sub != subject(&t.id) {
+    let title = t.original_subject.clone().unwrap_or_else(|| subject(&t.id));
+    if (mine && t.original_subject.is_none()) || !history::matches_title(sub, &title) {
         return false;
     }
     let at = m["internalDate"]
@@ -595,12 +611,12 @@ fn ingest(view: &mut Mailbox, m: &Value) -> bool {
         id,
         body,
         at,
-        mine: false,
+        mine,
         uncertain: false,
     };
     let pos = t.messages.partition_point(|x| x.at <= at);
     t.messages.insert(pos, msg);
-    t.unread = true;
+    if !mine { t.unread = true; }
     true
 }
 async fn read_message(c: &Client, token: &str, id: &str, format: &str) -> Result<Value> {
@@ -628,8 +644,8 @@ async fn sync(c: &Client, token: &str, v: &mut Mailbox) -> Result<bool> {
     };
     let mut changed = false;
     let query = format!(
-        "from:{} after:{}",
-        v.dot,
+        "{{from:{} to:{}}} after:{}",
+        v.dot, v.dot,
         (start / 1000).saturating_sub(86400)
     );
     let mut page = String::new();
@@ -654,7 +670,9 @@ async fn sync(c: &Client, token: &str, v: &mut Mailbox) -> Result<bool> {
             }
             let msg = read_message(c, token, &id, "full").await?;
             if msg["id"] == id && msg["threadId"] == remote {
-                changed |= ingest(v, &msg)
+                if !["DRAFT", "SPAM", "TRASH"].iter().any(|tag| history::label(&msg, tag)) {
+                    changed |= ingest(v, &msg)
+                }
             }
         }
         let Some(next) = list["nextPageToken"].as_str() else {
@@ -751,7 +769,11 @@ async fn send(
     let t = &v.view.threads[i];
     let mut mail = json!({});
     let parent = if !id.is_empty() {
-        let m = read_message(c, token, &expected, "metadata").await?;
+        let m = if t.original_subject.is_some() {
+            history::reply(c, token, &v.view, t, &expected).await?
+        } else {
+            read_message(c, token, &expected, "metadata").await?
+        };
         if m["threadId"] != t.remote || m["id"] != expected {
             return Err("Reply target changed. Check Gmail.".into());
         }
@@ -764,12 +786,13 @@ async fn send(
     } else {
         None
     };
-    mail["raw"] = json!(wire(
+    mail["raw"] = json!(wire_subject(
         &v.view.owner,
         &v.view.dot,
         &t.id,
         body,
-        parent.as_deref()
+        parent.as_deref(),
+        t.original_subject.as_deref()
     )?);
     // Persist before submitting. If the connection drops, the record blocks a duplicate send.
     save(path, v)?;
@@ -909,6 +932,15 @@ pub async fn dot_mail(
             let c = http()?;
             let token = access(&c, v.auth.as_ref().ok_or("Reconnect this mailbox.")?).await?;
             match action {
+                Action::Discover { page } => {
+                    history::check_owner(&c, &token, &v.view).await?;
+                    history::discover(&c, &token, &mut v.view, page).await?;
+                }
+                Action::Import { remote, revision } => {
+                    history::check_owner(&c, &token, &v.view).await?;
+                    history::import(&c, &token, &mut v.view, remote, revision).await?;
+                    save(&path, &v)?;
+                }
                 Action::Sync => {
                     if sync(&c, &token, &mut v.view).await? {
                         save(&path, &v)?
@@ -921,6 +953,7 @@ pub async fn dot_mail(
                     request,
                     origin,
                 } => {
+                    history::check_owner(&c, &token, &v.view).await?;
                     send(
                         &c, &token, &path, &mut v, id, body, expected, request, origin,
                     )

@@ -5,7 +5,7 @@ import { useStore } from "./store";
 import type { DotSlot } from "./dotCore";
 import { waitingForDot, type Mailbox } from "./dotMailCore";
 
-type BoxState = { box?: Mailbox; busy?: string; error?: string };
+type BoxState = { syncedAt?: number; box?: Mailbox; busy?: string; error?: string };
 type State = {
   slots: Record<DotSlot, BoxState>;
   panel: { slot: DotSlot; id: string; setup: boolean } | null;
@@ -58,7 +58,8 @@ export async function mailAction(
       box.threads.some((t) => t.unread && !previous.box?.threads.find((old) => t.id === old.id)?.unread)
     )
       useStore.getState().toast("New reply in Dot " + slot, "ok");
-    update(slot, { box });
+    const { choices: _choices, next_page: _page, ...saved } = box;
+    update(slot, { box: saved, ...(action === "sync" && previous.box?.threads.length ? { syncedAt: Date.now() } : {}) });
     return box;
   } catch (e) {
     if (action === "send") {
