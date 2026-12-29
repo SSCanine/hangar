@@ -27,7 +27,7 @@ import { copyText } from "../lib/clipboard";
 import { mdShared } from "../lib/markdown";
 import { catchUp, nothing, type Read } from "../lib/crewLines";
 import { useStore } from "../lib/store";
-import { firstHandover, useDraft } from "../lib/drafts";
+import { afterSend, firstHandover, useDraft } from "../lib/drafts";
 import type { ChatSession } from "../lib/types";
 import { assist, lasted, type AssistLogEntry, type AssistStatus } from "../lib/assist";
 import { Bot as BotIcon } from "lucide-react";
@@ -768,7 +768,7 @@ export function CrewChatBody({ peer, share, owner, inject }: { peer: string; sha
     setSending(true);
     try {
       const r = await crew.remoteSuggest(peer, share.id, text);
-      setText("");
+      setText((current) => afterSend(current, text));
       if (r?.state === "failed") toast(r.unsure ? "Typed into the chat, not confirmed yet" : `It reached ${owner}, but not their assistant: ${r.note ?? ""}`, r.unsure ? undefined : "bad");
       else toast(r?.state === "sent" ? "Sent to the chat" : `Sent to ${owner} for approval`);
       void tick();
