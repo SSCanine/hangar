@@ -1,3 +1,4 @@
+import { inVoice } from "../../packages/core/VoiceLink";
 // Short "what you need to know" versions of Claude Code replies for the bell: the local model
 // (Ollama, the Quick job's model) boils a reply down to a few spoken sentences, cached per inbox
 // item in AppData/cache/inbox-briefs.json (the phone page reads the same file). With no local
@@ -153,6 +154,7 @@ export async function getBrief(item: InboxItem): Promise<Brief> {
     (or `mode`, which overrides it). "next" is for replies that read themselves: they wait until the
     ones before them are done. */
 export function readInbox(item: InboxItem, mode?: "full" | "brief", when: When = "now"): void {
+  if (when === "next" && inVoice(item.session_id)) return;
   const key = `inbox:${item.id}`;
   const source = { label: item.title || item.project || "A Claude reply", chat: chatToOpen(item) };
   if ((mode ?? useStore.getState().readAloud) !== "brief") return speak(key, item.text, source, when);

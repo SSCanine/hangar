@@ -17,6 +17,8 @@ mod closeout;
 mod crew_app;
 mod fsx;
 mod pty;
+#[path = "../../packages/core/voice_bridge.rs"]
+mod voice_bridge;
 mod assistant;
 mod sessions;
 mod inbox;
@@ -180,6 +182,9 @@ pub fn run() {
         .manage(panel::PanelState::default())
         .manage(voice::VoiceState::default())
         .invoke_handler(tauri::generate_handler![
+            voice_bridge::launch_skydive,
+            voice_bridge::voice_presence,
+            chats::codex_chat::voice_connect,
             registry::registry_get,
             registry::registry_upsert,
             registry::registry_delete,

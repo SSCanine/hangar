@@ -415,6 +415,58 @@ const WAIT: Duration = Duration::from_secs(45);
 const STOPPED: &str = "Codex stopped before this message could be sent.";
 const PROTOCOL: &str = "Could not connect to Codex. Check the CLI version, sign-in and workspace.";
 
+fn open_worker(
+    live: &mut HashMap<String, Turn>, id: &str, profile: u8, r: &mut Record,
+) -> Result<(Receiver<Event>, Sender<String>), String> {
+    let cwd = workspace(&r.cwd)?;
+    let mut cmd = crate::accounts::codex(profile)?;
+    r.failed = false;
+    r.stopped = false;
+    r.updated = now_ms();
+    r.save()?;
+    let mut child = cmd
+        .current_dir(cwd)
+        .arg("app-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| PROTOCOL)?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (events, rx) = mpsc::channel();
+    let (write, lines) = mpsc::channel::<String>();
+    live.insert(
+        id.into(),
+        Turn {
+            child,
+            cancelled: false,
+            events: events.clone(),
+        },
+    );
+    // Independent pipes keep a large paste from blocking stdout or Stop.
+    let closed = events.clone();
+    std::thread::spawn(move || {
+        for line in lines {
+            if writeln!(stdin, "{line}").is_err() {
+                let _ = closed.send(Event::Closed);
+                break;
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str(&line) {
+                if events.send(Event::Frame(v)).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = events.send(Event::Closed);
+    });
+    Ok((rx, write))
+}
+
 fn submit(
     id: &str,
     mut initial: Option<Record>,
@@ -468,52 +520,7 @@ fn submit(
                 return Err("This chat has been archived.".into());
             }
             check_queue(idle_only, r.stopped, r.failed)?;
-            let cwd = workspace(&r.cwd)?;
-            let mut cmd = crate::accounts::codex(profile)?;
-            r.failed = false;
-            r.stopped = false;
-            r.updated = now_ms();
-            r.save()?;
-            let mut child = cmd
-                .current_dir(cwd)
-                .arg("app-server")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|_| PROTOCOL)?;
-            let mut stdin = child.stdin.take().expect("piped stdin");
-            let stdout = child.stdout.take().expect("piped stdout");
-            let (events, rx) = mpsc::channel();
-            let (write, lines) = mpsc::channel::<String>();
-            live.insert(
-                id.into(),
-                Turn {
-                    child,
-                    cancelled: false,
-                    events: events.clone(),
-                },
-            );
-            // Independent pipes keep a large paste from blocking stdout or Stop.
-            let closed = events.clone();
-            std::thread::spawn(move || {
-                for line in lines {
-                    if writeln!(stdin, "{line}").is_err() {
-                        let _ = closed.send(Event::Closed);
-                        break;
-                    }
-                }
-            });
-            std::thread::spawn(move || {
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if let Ok(v) = serde_json::from_str(&line) {
-                        if events.send(Event::Frame(v)).is_err() {
-                            break;
-                        }
-                    }
-                }
-                let _ = events.send(Event::Closed);
-            });
+            let (rx, write) = open_worker(&mut live, id, profile, &mut r)?;
             std::thread::spawn(move || run(r, rx, write, message));
         }
         drop(live);
@@ -677,6 +684,15 @@ impl Session {
         if r.thread.is_none() || p["threadId"].as_str() != r.thread.as_deref() {
             return Ok(());
         }
+        if let Some(event) = crate::voice_bridge::project(method, p) {
+            if event["kind"] == "transcript/done" {
+                if let (Some(role), Some(text)) = (event["role"].as_str(), event["text"].as_str()) {
+                    if !text.trim().is_empty() { r.append(role, text)?; }
+                }
+            }
+            crate::voice_bridge::deliver(event);
+            return Ok(());
+        }
         match method {
             "turn/started" if self.turn.is_none() && self.finished.is_none() => {
                 self.turn = p["turn"]["id"].as_str().map(str::to_owned);
@@ -724,8 +740,8 @@ impl Session {
         }
     }
 
-    fn connect(&mut self, r: &mut Record) -> Result<(), String> {
-        let init = json!({"clientInfo":{"name":"hangar","title":"Hangar","version":env!("CARGO_PKG_VERSION")},"capabilities":null});
+    fn connect(&mut self, r: &mut Record, voice: bool) -> Result<(), String> {
+        let init = json!({"clientInfo":{"name":"hangar","title":"Hangar","version":env!("CARGO_PKG_VERSION")},"capabilities": if voice {json!({"experimentalApi":true})} else {Value::Null}});
         if self.rpc(r, "initialize", init)?.is_null() {
             return Err(PROTOCOL.into());
         }
@@ -843,7 +859,7 @@ impl Session {
             }
             note
         });
-        self.connect(r)?;
+        self.connect(r, false)?;
         self.deliver(r, first, context.as_deref())?;
         if self.turn.is_none() {
             return Ok(false);
@@ -867,8 +883,79 @@ impl Session {
     }
 }
 
+#[tauri::command]
+pub async fn voice_connect(id: String, key: String, sdp: String, events: tauri::ipc::Channel<Value>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile = account(&id).ok_or("Select a Codex chat.")?;
+        if !crate::accounts::connected(profile)? { return Err("Sign in to Codex first.".into()); }
+        let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if live.contains_key(&id) || crate::close_review::reserved(&id) {
+            return Err("Wait for the current turn to finish or use local speech.".into());
+        }
+        let mut r = Record::load(&id)?;
+        if r.archived || r.partner.is_some() { return Err("Open a personal, active chat first.".into()); }
+        let thread = r.thread.clone().ok_or("Send the first message before starting voice.")?;
+        let offer = crate::voice_bridge::offer(&thread, sdp)?;
+        let call = crate::voice_bridge::Lease::claim(key, &thread, events)?;
+        let (rx, write) = open_worker(&mut live, &id, profile, &mut r)?;
+        drop(live);
+        let mut session = worker_session(&r, rx, write);
+        let result = session.talk(&mut r, call, offer);
+        let answer = result.clone().map(|_| ());
+        finish_worker(r, session, result);
+        answer
+    }).await.map_err(|_| "Voice session stopped.")?
+}
+
+impl Session {
+    fn talk(&mut self, r: &mut Record, call: crate::voice_bridge::Lease, offer: Value) -> Result<bool, String> {
+        self.connect(r, true)?;
+        if !call.live() { return Ok(true); }
+        if self.rpc(r, "thread/realtime/start", offer)?.is_null() {
+            return Err("Live audio unavailable. Check Codex voice access or use local speech.".into());
+        }
+        let mut listening = true;
+        loop {
+            if listening && !call.live() {
+                listening = false;
+                let _ = self.rpc(r, "thread/realtime/stop", json!({"threadId":r.thread}));
+            }
+            if !listening && (self.turn.is_none() || self.finished.is_some()) {
+                return Ok(self.finished.unwrap_or(true));
+            }
+            if self.finished.is_some() {
+                self.turn = None;
+                self.finished = None;
+            }
+            if let Some(m) = self.pending.pop_front() {
+                if let Err(e) = self.deliver(r, &m, None) {
+                    let _ = m.reply.send(Reply::Failed(e.clone()));
+                    return Err(e);
+                }
+                continue;
+            }
+            match self.rx.recv_timeout(Duration::from_millis(150)) {
+                Ok(Event::Frame(v)) => self.frame(r, &v)?,
+                Ok(Event::Answer(a)) => self.write(a)?,
+                Ok(Event::Message(m)) => self.pending.push_back(m),
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                _ => return Err(PROTOCOL.into()),
+            }
+        }
+    }
+}
+
 fn run(mut r: Record, rx: Receiver<Event>, write: Sender<String>, first: Submission) {
-    let mut session = Session {
+    let mut session = worker_session(&r, rx, write);
+    let result = session.drive(&mut r, &first);
+    if let Err(ref e) = result {
+        let _ = first.reply.send(Reply::Failed(e.clone()));
+    }
+    finish_worker(r, session, result);
+}
+
+fn worker_session(r: &Record, rx: Receiver<Event>, write: Sender<String>) -> Session {
+    Session {
         rx,
         write,
         pending: VecDeque::new(),
@@ -878,12 +965,11 @@ fn run(mut r: Record, rx: Receiver<Event>, write: Sender<String>, first: Submiss
         // A friend's assistant writes to a Crew partner chat: it never gets to ask for more.
         ask: r.partner.is_none() && super::codex_asks(),
         changes: HashMap::new(),
-    };
-    let result = session.drive(&mut r, &first);
-    crate::codex_ask::clear(&r.id);
-    if let Err(ref e) = result {
-        let _ = first.reply.send(Reply::Failed(e.clone()));
     }
+}
+
+fn finish_worker(mut r: Record, mut session: Session, result: Result<bool, String>) {
+    crate::codex_ask::clear(&r.id);
     let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut turn) = live.remove(&r.id) else {
         return;

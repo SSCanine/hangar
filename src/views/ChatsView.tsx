@@ -1,3 +1,7 @@
+import { VoiceLink } from "../../packages/core/VoiceLink";
+import { STT_TOOL, STT_URL } from "../lib/voice";
+import { ensureRunning as ensureSpeech } from "../lib/actions";
+import { reading as voiceReading, speech as voicePlayback, speak as speakTurn } from "../lib/speech";
 import { LocalBadge, LocalButton, LocalHeader, LocalPane, NewLocal, changeLocal, isLocal, useLocalRows } from "../localChat/Local.tsx";
 import { composer, recallMessage, usePlanner } from "../lib/composer";
 import { DotMailDialog, DotInbox, DotOrigin, DotBriefs } from "../components/DotMail";
@@ -387,7 +391,7 @@ function ChatEffort({ c }: { c: ChatSession }) {
   return <Effort value={value} disabled={saving} change={save} />;
 }
 
-function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved: (r: SentResult) => void; onTerminal: () => void; inject?: { text: string; n: number } }) {
+function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSession; voiceAllowed?: boolean; onMoved: (r: SentResult) => void; onTerminal: () => void; inject?: { text: string; n: number } }) {
   const [msgs, setMsgs] = useState<ClaudeMessage[] | null>(null);
   const [err, setErr] = useState("");
   // What you had started to type stays with this chat when you switch chats or pages (lib/drafts.ts).
@@ -569,6 +573,28 @@ function ChatPane({ c, onMoved, onTerminal, inject }: { c: ChatSession; onMoved:
       </div>
       <div className="border-t border-line px-6 py-3">
         <div className="max-w-3xl mx-auto">
+          <VoiceLink key={c.id} id={c.id} session={c.session_id} codex={isCodex(c)} messages={msgs}
+            enabled={!!voiceAllowed && !readOnly && !blocked && !planner.enabled}
+            canTalk={!!msgs && !pending.length && !att.busy && !att.files.length}
+            host={{
+              ready: () => ensureSpeech(STT_TOOL, 45000),
+              transcribe: audio => api.stt(STT_URL, audio, "audio/wav"),
+              send(text) {
+                if (outOf(c.id).some(p => p.state === "failed" || p.state === "unconfirmed" || p.idleOnly)) return false;
+                queue(text);
+                return true;
+              },
+              playing: () => !!voiceReading().key,
+              interrupt() {
+                const prefix = "call/" + c.id + "/";
+                for (const job of voiceReading().queue) if (job.key.startsWith(prefix)) voicePlayback.drop(job.key);
+                if (voiceReading().key?.startsWith(prefix)) voicePlayback.skip();
+              },
+              say(text) {
+                speakTurn("call/" + c.id + "/" + crypto.randomUUID(), text,
+                  { label: c.name, chat: { id: c.id, session_id: c.session_id } }, "next");
+              },
+            }} />
           {readOnly ? (
             <p className="text-[13px] text-dim">This chat runs in VS Code or a terminal. Hangar shows it live; reply in that window.</p>
           ) : blocked ? (
@@ -1705,7 +1731,7 @@ export function ChatsView() {
             onPick={(s) => split.setPane(i, s)}
             onFocus={(c) => (select(c.id), showMode(c.id, "chat"))}
             renderChat={(c) => isLocal(c) ? <LocalPane key={c.id} id={c.id}/> : (
-              <ChatPane key={c.id} c={c} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
+              <ChatPane key={c.id} c={c} voiceAllowed={!shareOf(c) && !joinedLinks.some(j => j.chat === c.id || (!!j.session && j.session === c.session_id))} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
             )}
             renderNotes={() => <NotesView embedded />}
             className="flex-1"
@@ -1832,7 +1858,7 @@ export function ChatsView() {
           })}
           {newOpen && <NewChat onDone={(id) => void refresh().then(() => select(id))} />}
           {!newOpen && cur && curMode === "chat" && (isLocal(cur) ? <LocalPane key={cur.id} id={cur.id}/> :
-            <ChatPane key={cur.id} c={cur} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} />
+            <ChatPane key={cur.id} c={cur} voiceAllowed={!shareOf(cur) && !joinedLinks.some(j => j.chat === cur.id || (!!j.session && j.session === cur.session_id))} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} />
           )}
           {!newOpen && cur && curNote && <p className="p-6 text-dim text-[13.5px] max-w-lg">{curNote}</p>}
           {!newOpen && !cur && crewSel && (
