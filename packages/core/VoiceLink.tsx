@@ -11,11 +11,38 @@ type Props = {
 };
 const button = "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-dim hover:bg-raise hover:text-gold focus-visible:text-gold disabled:opacity-50";
 
+function InputMeter({ name, level, muted, testing }: {
+  name: string; level: number; muted: boolean; testing: boolean;
+}) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 500);
+    return () => window.clearInterval(timer);
+  }, []);
+  const time = testing ? Math.max(0, 15 - seconds) + "s left"
+    : Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  const value = muted ? 0 : level;
+  return <div className="min-w-0 w-full rounded-xl border border-line bg-raise/50 px-3 py-2">
+    <div className="flex items-center gap-2">
+      {muted ? <MicOff size={14}/> : <Mic size={14} className="text-live"/>}
+      <span className={muted ? "text-dim" : "text-live"}>{muted ? "Mic muted" : "Mic on"}</span>
+      <span className="min-w-0 truncate text-moon" title={name}>{name}</span>
+      <span className="ml-auto whitespace-nowrap tabular-nums text-moon">{time}</span>
+    </div>
+    <div role="meter" aria-label="Microphone level" aria-valuenow={value} aria-valuemin={0} aria-valuemax={100}
+      className="mt-2 h-2 rounded-full bg-line overflow-hidden">
+      <div className="h-full bg-live transition-[width] duration-150 motion-reduce:transition-none" style={{ width: value + "%" }} />
+    </div>
+  </div>;
+}
+
 export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host }: Props) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [input, setInput] = useState("");
+  const [check, setCheck] = useState("");
   const [level, setLevel] = useState(0);
   const [muted, setMuted] = useState(false);
   const [history, setHistory] = useState<string[]>([]);
@@ -76,6 +103,7 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
     conversation.current?.close();
     conversation.current = { id, session, close: end };
     setStatus("Starting");
+    setCheck("");
     setError("");
     if (mode !== "test") {
       setLines([]);
@@ -83,7 +111,10 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
       setUnsent("");
     }
     const call = createCall(id, session, mode, { ...host, send: text => available.current && latest.current.send(text) }, {
-      end, status: setStatus, input: setInput, level: setLevel, recover: setUnsent,
+      end, checked: detected => setCheck(detected
+        ? "Mic check finished. Input detected. The mic is off."
+        : "Mic check finished. Very little input. Check the mic selection and mute switch. The mic is off."),
+      status: setStatus, input: setInput, level: setLevel, recover: setUnsent,
       caption(role, text, final) {
         setPartial(old => ({ ...old, [role]: final ? "" : text }));
         if (final && text && mode === "native") {
@@ -104,15 +135,9 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
         <AudioLines size={15} /> Voice
       </button>}
       {speaking && <>
-        {input && <span className="inline-flex items-center gap-2" title={input}>
-          <span className="max-w-48 truncate text-moon">{input}</span>
-          <span role="meter" aria-label="Microphone level" aria-valuenow={level} aria-valuemin={0} aria-valuemax={100}
-            className="h-2 w-16 overflow-hidden rounded-full bg-raise">
-            <span className="block h-full bg-live" style={{ width: level + "%" }} />
-          </span>
-        </span>}
+        {input && <InputMeter name={input} level={level} muted={muted} testing={active.current?.mode === "test"}/>}
         <span role="status" className="inline-flex items-center gap-2 text-moon px-2">
-          <span className={muted ? "rounded-full size-2 bg-dim" : "rounded-full size-2 bg-live animate-pulse"} />
+          <span className={muted || !input ? "rounded-full size-2 bg-dim" : "rounded-full size-2 bg-live animate-pulse"} />
           {active.current?.mode === "native" ? "ChatGPT" : active.current?.mode === "test" ? "Mic check" : "Local mic"} · {status}
         </span>
         <button type="button" className={button} onClick={() => { active.current?.mute(!muted); setMuted(!muted); }}>
@@ -129,6 +154,7 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
         }}><Orbit size={14}/> Skydive</button>}
     </div>
     {open && enabled && !speaking && <div className="max-h-[36vh] overflow-y-auto rounded-lg border border-line bg-raise/50 p-2 mb-2 leading-5">
+      {check && <p role="status" className="text-moon mb-1">{check}</p>}
       <VoiceDevices preferred={host.microphone} />
       <button type="button" className={button + " bg-raise text-moon mb-1"} onClick={() => start("test")}>
         <Mic size={14}/> Test mic

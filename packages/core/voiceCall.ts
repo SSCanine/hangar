@@ -20,6 +20,7 @@ type Hooks = {
   status(s: string): void;
   input(label: string): void;
   level(value: number): void;
+  checked(detected: boolean): void;
   caption(who: string, text: string, final: boolean): void;
   end(reason?: string): void;
   recover(text: string): void;
@@ -179,7 +180,12 @@ export function createCall(id: string, session: string, mode: Mode, host: Host, 
         t.enabled = !muted;
         t.onended = () => fail("Microphone disconnected.");
       });
-      if (mode === "test") timer = window.setTimeout(() => { if (active) hooks.end(); }, 15000);
+      let audible = 0;
+      if (mode === "test") timer = window.setTimeout(() => {
+        if (!active) return;
+        hooks.end();
+        hooks.checked(audible >= 2);
+      }, 15000);
       hooks.input(mic.getAudioTracks()[0].label || "Default microphone");
       const ctx = context = new AudioContext({ sampleRate: 16000 });
       await ctx.resume();
@@ -191,7 +197,9 @@ export function createCall(id: string, session: string, mode: Mode, host: Host, 
       meter = window.setInterval(() => {
         analyser.getFloatTimeDomainData(data);
         const level = Math.sqrt(data.reduce((n, v) => n + v * v, 0) / data.length);
-        hooks.level(muted ? 0 : Math.min(100, Math.round(level * 900)));
+        if (mode === "test" && !muted && level > 0.012) audible++;
+        // Expand quiet speech on the meter without changing the recorded signal.
+        hooks.level(muted ? 0 : Math.min(100, Math.round(Math.sqrt(level) * 200)));
       }, 90);
       if (mode === "test") {
         hooks.status("Testing mic only");
