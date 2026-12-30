@@ -1,3 +1,5 @@
+import { openSkydive } from "../../packages/core/skydive";
+import { Orbit } from "lucide-react";
 import { Command } from "cmdk";
 import { Activity, Bot, FolderKanban, FolderOpen, House, MessageSquarePlus, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -139,6 +141,7 @@ export function CommandPalette() {
           <Command.Group heading="Actions" className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:text-faint">
             {[
               { label: "Go home", Icon: House, act: () => go({ type: "home" }) },
+              { label: "Open Skydive in ChatGPT", Icon: Orbit, act: () => void openSkydive().catch(e => toast(String(e), "bad")) },
               { label: "Show or hide the assistant", Icon: Bot, act: () => set({ dockOpen: !useStore.getState().dockOpen }) },
               { label: "New chat", Icon: MessageSquarePlus, act: () => set({ dockOpen: true, activeConv: null }) },
               { label: "Add a tool", Icon: Plus, act: () => set({ editing: { tool: null, open: true } }) },

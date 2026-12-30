@@ -1,3 +1,5 @@
+import { openSkydive } from "../../packages/core/skydive";
+import { Orbit, ArrowUpRight as LaunchArrow } from "lucide-react";
 import clsx from "clsx";
 import { AudioLines, FolderKanban, House, ListTodo, MessagesSquare, Plus, Settings, Star, StickyNote, Users, X } from "lucide-react";
 import { openMenu } from "./ContextMenu";
@@ -40,6 +42,11 @@ export function Rail() {
       <div className="p-2.5 space-y-0.5">
         <RailButton active={view.type === "home"} onClick={() => go({ type: "home" })}>
           <House size={16} /> Home
+        </RailButton>
+        <RailButton active={false} onClick={() => void openSkydive().catch(e => useStore.getState().toast(String(e), "bad"))}>
+          <Orbit size={16} />
+          <span className="flex-1 text-left" title="Open Skydive in ChatGPT for Windows. Ends the current voice call.">Skydive</span>
+          <LaunchArrow size={13} className="text-faint" aria-hidden="true" />
         </RailButton>
         <RailButton active={view.type === "projects"} onClick={() => go({ type: "projects" })}>
           <FolderKanban size={16} /> Projects

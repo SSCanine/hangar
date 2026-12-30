@@ -1,4 +1,4 @@
-import { inVoice } from "../../packages/core/VoiceLink";
+import { inVoice } from "../../packages/core/skydive";
 // Short "what you need to know" versions of Claude Code replies for the bell: the local model
 // (Ollama, the Quick job's model) boils a reply down to a few spoken sentences, cached per inbox
 // item in AppData/cache/inbox-briefs.json (the phone page reads the same file). With no local

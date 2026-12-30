@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { conversation, openSkydive } from "./skydive";
 import { AudioLines, Mic, MicOff, Orbit, PhoneOff, X } from "lucide-react";
 import { createCall, type Host, type Mode } from "./voiceCall.ts";
 import { newReplies, stamp, type Message } from "./voiceAudio.ts";
@@ -8,12 +8,6 @@ type Props = {
   id: string; session: string; codex: boolean; enabled: boolean; canTalk: boolean;
   messages: Message[] | null; host: Host;
 };
-let owner: { id: string; session: string; close(): void } | undefined;
-
-export function inVoice(id?: string) {
-  return !!id && (owner?.id === id || owner?.session === id);
-}
-
 const button = "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-dim hover:bg-raise hover:text-gold focus-visible:text-gold disabled:opacity-50";
 
 export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host }: Props) {
@@ -36,7 +30,7 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
   function end(reason = "") {
     active.current?.stop();
     active.current = null;
-    if (owner?.id === id && owner.session === session) owner = undefined;
+    if (conversation.current?.id === id && conversation.current.session === session) conversation.current = undefined;
     setStatus("");
     setMuted(false);
     setPartial({});
@@ -74,8 +68,8 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
 
   function start(mode: Mode) {
     if (active.current || !enabled || !canTalk) return;
-    owner?.close();
-    owner = { id, session, close: end };
+    conversation.current?.close();
+    conversation.current = { id, session, close: end };
     setStatus("Starting");
     setError("");
     setLines([]);
@@ -117,7 +111,7 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
         title="Open Skydive in ChatGPT for Windows. Starts separately without this chat."
         aria-label="Open Skydive" onClick={() => {
           setError("");
-          void invoke("launch_skydive").catch(e => setError(String(e)));
+          void openSkydive().catch(e => setError(String(e)));
         }}><Orbit size={14}/></button>}
     </div>
     {open && enabled && !speaking && <div className="rounded-lg border border-line bg-raise/50 p-2 mb-2 leading-5">
