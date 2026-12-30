@@ -58,7 +58,25 @@ pub fn offer(thread: &str, sdp: String) -> Result<Value, String> {
     if sdp.len() > 65536 || !sdp.starts_with("v=0") || !sdp.contains("m=audio ") || sdp.contains("m=video ") {
         return Err("An audio offer is required.".into());
     }
-    Ok(json!({"threadId":thread, "outputModality":"audio", "transport":{"type":"webrtc","sdp":sdp}}))
+    // WebRTC defaults to the legacy protocol. Codex maps v3 to the current
+    // bidirectional voice service and supplies its own negotiation headers.
+    Ok(json!({"threadId":thread, "version":"v3", "outputModality":"audio", "transport":{"type":"webrtc","sdp":sdp}}))
+}
+
+// Never surface provider responses verbatim. They can contain private context.
+pub fn failure(message: &str) -> &'static str {
+    let msg = message.to_ascii_lowercase();
+    if msg.contains("quicksilver") || msg.contains("protocol") {
+        "ChatGPT rejected the voice protocol. Check for a Codex update or use local speech."
+    } else if msg.contains("unauthorized") || msg.contains("invalid_token") || msg.contains("not authenticated") {
+        "Codex could not authenticate. Check the account selected for this chat."
+    } else if msg.contains("limit") || msg.contains("quota") {
+        "ChatGPT voice reached a usage limit. Try again later or use local speech."
+    } else if msg.contains("timed out") || msg.contains("connection") {
+        "Could not reach ChatGPT voice. Check the connection and retry."
+    } else {
+        "Codex could not open a live audio session. Try local speech in this chat."
+    }
 }
 
 // Forward only the negotiation, visible captions and call state.
@@ -80,7 +98,8 @@ pub fn project(method: &str, p: &Value) -> Option<Value> {
             out["role"] = json!(role);
             out["text"] = json!(p["item"]["text"].as_str()?);
         }
-        "closed" | "error" => {}
+        "error" => out["reason"] = json!(failure(p["message"].as_str().unwrap_or(""))),
+        "closed" => {}
         _ => return None,
     }
     Some(out)
@@ -157,6 +176,17 @@ mod tests {
         assert!(!show("item/completed"));
         assert!(show("transcript/done"));
         assert!(show("transcript/done"));
+    }
+
+    #[test]
+    fn current_voice_protocol_and_safe_errors() {
+        let data = offer("demo", "v=0\nm=audio 9".into()).unwrap();
+        assert_eq!(data["version"], "v3");
+        assert_eq!(data["outputModality"], "audio");
+        let ev = project("thread/realtime/error", &json!({"threadId":"demo","message":"AVAS requires OpenAI-Alpha: quicksilver=v2 private"})).unwrap();
+        assert!(ev["reason"].as_str().unwrap().contains("protocol"));
+        assert!(!ev.to_string().contains("private"));
+        assert!(failure("unauthorized").contains("authenticate"));
     }
 
     #[test]

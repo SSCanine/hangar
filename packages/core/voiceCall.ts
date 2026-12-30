@@ -1,11 +1,13 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { inputId, route, setOutput } from "./voiceDevices.ts";
 import { detector, wav } from "./voiceAudio.ts";
 import processorUrl from "./voiceInput.js?url";
 
-export type Mode = "local" | "native";
+export type Mode = "local" | "native" | "test";
 export type Host = {
   transcribe(audio: string): Promise<string>;
   ready(): Promise<boolean>;
+  microphone(): Promise<string>;
   playing(): boolean;
   interrupt(): void;
   send(text: string): boolean;
@@ -13,9 +15,11 @@ export type Host = {
   openClaude(): Promise<void>;
   history?(): Promise<string[]>;
 };
-type Event = { kind: string; role?: string; text?: string; sdp?: string };
+type Event = { kind: string; reason?: string; role?: string; text?: string; sdp?: string };
 type Hooks = {
   status(s: string): void;
+  input(label: string): void;
+  level(value: number): void;
   caption(who: string, text: string, final: boolean): void;
   end(reason?: string): void;
   recover(text: string): void;
@@ -25,7 +29,7 @@ export function createCall(id: string, session: string, mode: Mode, host: Host, 
   const key = crypto.randomUUID();
   let mic: MediaStream | undefined, peer: RTCPeerConnection | undefined;
   let audio: HTMLAudioElement | undefined, context: AudioContext | undefined;
-  let privacy = 0, timer = 0, heartbeat = 0, generation = 0, segment = 0;
+  let meter = 0, privacy = 0, timer = 0, heartbeat = 0, generation = 0, segment = 0;
   let active = true, muted = false, gate = detector();
   const fail = (reason: string) => { if (active) hooks.end(reason); };
   function stop() {
@@ -34,6 +38,7 @@ export function createCall(id: string, session: string, mode: Mode, host: Host, 
     window.clearTimeout(timer);
     window.clearInterval(heartbeat);
     window.clearInterval(privacy);
+    window.clearInterval(meter);
     mic?.getTracks().forEach(t => t.stop());
     if (audio) { audio.pause(); audio.srcObject = null; }
     peer?.close();
@@ -48,7 +53,7 @@ export function createCall(id: string, session: string, mode: Mode, host: Host, 
     gate = detector();
     mic?.getTracks().forEach(t => t.enabled = !value);
     hooks.caption("user", "", false);
-    hooks.status(value ? "Muted" : "Listening");
+    hooks.status(value ? "Muted" : mode === "test" ? "Testing mic only" : "Listening");
   }
 
   async function native(stream: MediaStream) {
@@ -56,6 +61,9 @@ export function createCall(id: string, session: string, mode: Mode, host: Host, 
     pc.addTrack(stream.getAudioTracks()[0], stream);
     pc.createDataChannel("oai-events");
     const speaker = audio = new Audio();
+    try { await setOutput(speaker); }
+    catch (e) { return fail((e as Error).message); }
+    if (!active) return;
     pc.ontrack = e => {
       if (!active) return;
       speaker.srcObject = e.streams[0] ?? new MediaStream([e.track]);
@@ -81,7 +89,7 @@ export function createCall(id: string, session: string, mode: Mode, host: Host, 
         void pc.setRemoteDescription({ type: "answer", sdp: e.sdp })
           .catch(() => fail("The voice connection could not be negotiated."));
       } else if (e.kind === "closed") hooks.end();
-      else if (e.kind === "error") fail("Codex voice unavailable. Check sign-in and voice access.");
+      else if (e.kind === "error") fail(e.reason || "Codex could not start voice. Try local speech in this chat.");
       else if (e.role && e.text !== undefined) {
         const done = e.kind === "transcript/done";
         const text = done ? e.text : (partial.get(e.role) ?? "") + e.text;
@@ -96,8 +104,7 @@ export function createCall(id: string, session: string, mode: Mode, host: Host, 
     if (active) hooks.end();
   }
 
-  async function local(stream: MediaStream) {
-    const ctx = context = new AudioContext({ sampleRate: 16000 });
+  async function local(ctx: AudioContext, stream: MediaStream) {
     await ctx.audioWorklet.addModule(processorUrl);
     if (!active) return;
     await ctx.resume();
@@ -155,19 +162,50 @@ export function createCall(id: string, session: string, mode: Mode, host: Host, 
       if (mode === "local" && !(await host.ready())) return fail("Start the local speech server first.");
       if (!active) return;
       hooks.status("Opening mic");
-      mic = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+      const media = navigator.mediaDevices;
+      const constraints = { echoCancellation: true, noiseSuppression: true, channelCount: 1 };
+      let deviceId: string | undefined;
+      try { deviceId = await inputId(route().input, host.microphone); }
+      catch (e) {
+        if (e instanceof DOMException) throw e;
+        return fail(e instanceof Error ? e.message : "Check the microphone selection.");
+      }
+      if (!active) return;
+      mic = await media.getUserMedia({
+        audio: deviceId ? { ...constraints, deviceId: { exact: deviceId } } : constraints,
       });
       if (!active) { mic.getTracks().forEach(t => t.stop()); return; }
       mic.getTracks().forEach(t => {
         t.enabled = !muted;
         t.onended = () => fail("Microphone disconnected.");
       });
+      if (mode === "test") timer = window.setTimeout(() => { if (active) hooks.end(); }, 15000);
+      hooks.input(mic.getAudioTracks()[0].label || "Default microphone");
+      const ctx = context = new AudioContext({ sampleRate: 16000 });
+      await ctx.resume();
+      if (!active) return;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      ctx.createMediaStreamSource(mic).connect(analyser);
+      const data = new Float32Array(analyser.fftSize);
+      meter = window.setInterval(() => {
+        analyser.getFloatTimeDomainData(data);
+        const level = Math.sqrt(data.reduce((n, v) => n + v * v, 0) / data.length);
+        hooks.level(muted ? 0 : Math.min(100, Math.round(level * 900)));
+      }, 90);
+      if (mode === "test") {
+        hooks.status("Testing mic only");
+        return;
+      }
       hooks.status("Connecting");
       if (mode === "native") await native(mic);
-      else await local(mic);
+      else await local(ctx, mic);
     } catch (e) {
-      fail(typeof e === "string" ? e : "Voice could not start. Check the microphone and desktop permissions.");
+      if (e instanceof DOMException && e.name === "NotAllowedError") {
+        fail("Microphone access blocked. Check Windows microphone permissions for desktop apps.");
+      } else if (e instanceof DOMException && ["OverconstrainedError", "NotFoundError", "NotReadableError"].includes(e.name)) {
+        fail("Could not open that microphone. Check Voice settings and other audio apps.");
+      } else fail(typeof e === "string" ? e : "Could not start voice. Test the microphone first.");
     }
   }
   return { start, mute, stop, mode };

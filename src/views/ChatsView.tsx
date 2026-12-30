@@ -578,6 +578,7 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
             canTalk={!!msgs && !pending.length && !att.busy && !att.files.length}
             host={{
               openClaude: () => api.openUrl("https://claude.ai/new"),
+              microphone: async () => (await api.voiceGet()).settings.mic,
               ready: () => ensureSpeech(STT_TOOL, 45000),
               transcribe: audio => api.stt(STT_URL, audio, "audio/wav"),
               send(text) {

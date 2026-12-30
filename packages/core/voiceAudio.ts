@@ -55,3 +55,18 @@ export function newReplies(messages: Message[], previous: string) {
   while (index >= 0 && stamp(messages[index]) !== previous) index--;
   return index < 0 ? [] : messages.slice(index + 1).filter(m => m.role === "assistant" && m.text.trim());
 }
+
+// The hotkey stores either a device name or a distinctive part of it.
+// WebView also lists default-device aliases. Never pick one for a named mic.
+export function selectInput(devices: Pick<MediaDeviceInfo, "kind" | "deviceId" | "label">[], name: string) {
+  const wanted = name.trim().toLowerCase();
+  if (!wanted) return undefined;
+  const inputs = devices.filter(d => d.kind === "audioinput" && d.deviceId &&
+    d.deviceId !== "default" && d.deviceId !== "communications");
+  const exact = inputs.filter(d => d.label.trim().toLowerCase() === wanted);
+  const matches = exact.length ? exact : inputs.filter(d => d.label.toLowerCase().includes(wanted));
+  if (matches.length !== 1) throw new Error(matches.length
+    ? "Multiple microphones match. Pick a more specific mic in Voice settings."
+    : "Selected microphone unavailable. Check the device and Voice settings.");
+  return matches[0].deviceId;
+}

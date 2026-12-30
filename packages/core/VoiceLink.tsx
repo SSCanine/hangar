@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { VoiceDevices } from "./VoiceDevicePicker.tsx";
 import { conversation, openSkydive } from "./skydive";
 import { AudioLines, Mic, MicOff, Orbit, PhoneOff, X } from "lucide-react";
 import { createCall, type Host, type Mode } from "./voiceCall.ts";
@@ -14,6 +15,8 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [input, setInput] = useState("");
+  const [level, setLevel] = useState(0);
   const [muted, setMuted] = useState(false);
   const [history, setHistory] = useState<string[]>([]);
   const [lines, setLines] = useState<string[]>([]);
@@ -33,6 +36,8 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
     if (conversation.current?.id === id && conversation.current.session === session) conversation.current = undefined;
     setStatus("");
     setMuted(false);
+    setLevel(0);
+    setInput("");
     setPartial({});
     setError(reason);
   }
@@ -67,7 +72,7 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
   }, [partial, lines]);
 
   function start(mode: Mode) {
-    if (active.current || !enabled || !canTalk) return;
+    if (active.current || !enabled || (mode !== "test" && !canTalk)) return;
     conversation.current?.close();
     conversation.current = { id, session, close: end };
     setStatus("Starting");
@@ -76,7 +81,7 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
     setHistory([]);
     setUnsent("");
     const call = createCall(id, session, mode, { ...host, send: text => available.current && latest.current.send(text) }, {
-      end, status: setStatus, recover: setUnsent,
+      end, status: setStatus, input: setInput, level: setLevel, recover: setUnsent,
       caption(role, text, final) {
         setPartial(old => ({ ...old, [role]: final ? "" : text }));
         if (final && text && mode === "native") {
@@ -97,9 +102,16 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
         <AudioLines size={15} /> Voice
       </button>}
       {speaking && <>
+        {input && <span className="inline-flex items-center gap-2" title={input}>
+          <span className="max-w-48 truncate text-moon">{input}</span>
+          <span role="meter" aria-label="Microphone level" aria-valuenow={level} aria-valuemin={0} aria-valuemax={100}
+            className="h-2 w-16 overflow-hidden rounded-full bg-raise">
+            <span className="block h-full bg-live" style={{ width: level + "%" }} />
+          </span>
+        </span>}
         <span role="status" className="inline-flex items-center gap-2 text-moon px-2">
           <span className={muted ? "rounded-full size-2 bg-dim" : "rounded-full size-2 bg-live animate-pulse"} />
-          {active.current?.mode === "native" ? "ChatGPT" : "Local mic"} · {status}
+          {active.current?.mode === "native" ? "ChatGPT" : active.current?.mode === "test" ? "Mic check" : "Local mic"} · {status}
         </span>
         <button type="button" className={button} onClick={() => { active.current?.mute(!muted); setMuted(!muted); }}>
           {muted ? <MicOff size={14}/> : <Mic size={14}/>} {muted ? "Unmute" : "Mute"}
@@ -107,17 +119,21 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
         <button type="button" className={button + " text-bad"} title="Hang up (Esc). Work already sent continues."
           onClick={() => end()}><PhoneOff size={14}/> End</button>
       </>}
-      {codex && !speaking && <button type="button" className={button + " ml-auto opacity-50 hover:opacity-100 focus-visible:opacity-100"}
+      {codex && !speaking && <button type="button" className={button + " ml-auto"}
         title="Open Skydive in ChatGPT for Windows. Starts separately without this chat."
         aria-label="Open Skydive" onClick={() => {
           setError("");
           void openSkydive().catch(e => setError(String(e)));
-        }}><Orbit size={14}/></button>}
+        }}><Orbit size={14}/> Skydive</button>}
     </div>
-    {open && enabled && !speaking && <div className="rounded-lg border border-line bg-raise/50 p-2 mb-2 leading-5">
+    {open && enabled && !speaking && <div className="max-h-[36vh] overflow-y-auto rounded-lg border border-line bg-raise/50 p-2 mb-2 leading-5">
+      <VoiceDevices preferred={host.microphone} />
+      <button type="button" className={button + " bg-raise text-moon mb-1"} onClick={() => start("test")}>
+        <Mic size={14}/> Test mic
+      </button> <span>15 seconds, level only. Nothing is sent.</span>
       <p>Use headphones. Speech sends automatically to this chat. Talk over a reply to interrupt the audio. Sent work can continue.</p>
       {codex && <p>ChatGPT Live sends mic audio through this chat’s Codex account and uses its voice allowance. Availability varies.</p>}
-      {!codex && <p>For Claude’s own voice, open Claude separately and choose Talk to Claude. This chat stays here.</p>}
+      {!codex && <p>In this Claude Code chat, local speech waits for a pause. Claude’s own voice opens in a separate conversation.</p>}
       <p>Local speech sends transcribed text to {codex ? "Codex" : "Claude"} after each pause and reads replies aloud.</p>
       <div className="flex gap-1 flex-wrap mt-1">
         {codex && <button type="button" className={button + " bg-gold/10 text-gold"} disabled={!canTalk} onClick={() => start("native")}>Start ChatGPT Live</button>}

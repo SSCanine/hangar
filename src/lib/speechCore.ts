@@ -51,7 +51,7 @@ export interface Voice<S> {
   /** The text as lines, each with the pause after it in ms. */
   script(text: string): { text: string; pause: number }[];
   synth(line: string): Promise<S>;
-  play(sound: S): Clip;
+  play(sound: S, key: string): Clip;
   wait(ms: number): Promise<void>;
   /** How many lines to have ready beyond the one playing. */
   ahead: number;
@@ -143,7 +143,7 @@ export function speechQueue<S>(voice: Voice<S>) {
           loading = false;
           changed();
         }
-        clip = voice.play(sound);
+        clip = voice.play(sound, job.key);
         await clip.done;
         if (my !== run) return;
         clip = null;

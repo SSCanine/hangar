@@ -8,6 +8,7 @@ import { ensureRunning } from "../lib/actions";
 import { AppearanceCard } from "../components/AppearanceCard";
 import { RemoteCard } from "../components/RemoteCard";
 import { SessionsPanelCard } from "../components/SessionsPanelCard";
+import { VoiceDevices } from "../../packages/core/VoiceDevicePicker";
 import { VoiceHotkeyCard } from "../components/VoiceHotkeyCard";
 import { UpdatesCard } from "../components/UpdatesCard";
 import { hookSettings } from "../lib/chatSounds";
@@ -329,6 +330,11 @@ export function SettingsView() {
 
         <DuetSettingsCard />
         <SessionsPanelCard />
+        <section className="rounded-xl border border-line p-4 bg-panel">
+          <h3 className="font-semibold text-moon mb-1">Chat voice devices</h3>
+          <p className="text-dim text-xs mb-3">For ChatGPT Live and local speech in your chats. Choices are saved on this device. Start a new call to apply changes.</p>
+          <VoiceDevices preferred={async () => (await api.voiceGet()).settings.mic} />
+        </section>
         <VoiceHotkeyCard />
 
         <Card icon={<BellRing size={18} className="text-gold" />} title="Chat sounds">

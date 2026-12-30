@@ -1,6 +1,7 @@
 // Read-aloud: the voice behind the queue in speechCore.ts. A reply is first turned into a speech
 // script (speechScript.ts): whole sentences with the pause that follows each. Lines are prepared a
 // couple ahead of the one playing, so speech starts in a second or two and never waits mid-reply.
+import { setOutput } from "../../packages/core/voiceDevices";
 import { api, errText, inTauri } from "./api";
 import { ensureRunning } from "./actions";
 import { SOUNDS } from "./chatSounds";
@@ -22,7 +23,7 @@ async function synth(text: string): Promise<Blob> {
   }
 }
 
-function play(blob: Blob): Clip {
+function play(blob: Blob, key: string): Clip {
   const url = URL.createObjectURL(blob);
   const audio = new Audio(url);
   let end = () => {};
@@ -35,8 +36,20 @@ function play(blob: Blob): Clip {
   audio.onended = audio.onerror = end;
   let held = false;
   // Pausing before the sound has started makes play() fail: that is not its end.
-  const start = () => void audio.play().catch(() => held || end());
-  start();
+  // Route only this conversation. Preserve the existing output for unrelated alerts.
+  let ready = false;
+  const start = () => {
+    if (ready && !held) void audio.play().catch(() => held || end());
+  };
+  if (key.startsWith("call/")) {
+    void setOutput(audio).then(() => { ready = true; start(); }, e => {
+      if (!held) useStore.getState().toast(errText(e), "bad");
+      end();
+    });
+  } else {
+    ready = true;
+    start();
+  }
   return {
     done,
     pause() {

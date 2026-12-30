@@ -727,7 +727,10 @@ impl Session {
                 Ok(Event::Frame(v)) => {
                     if v.get("method").is_none() && v["id"] == self.seq {
                         // Never copy raw protocol errors to the transcript.
-                        if v.get("error").is_some() {
+                        if let Some(error) = v.get("error") {
+                            if method == "thread/realtime/start" {
+                                return Err(crate::voice_bridge::failure(error["message"].as_str().unwrap_or("")).into());
+                            }
                             return Ok(Value::Null);
                         }
                         return v.get("result").cloned().ok_or_else(|| PROTOCOL.into());
@@ -912,7 +915,7 @@ impl Session {
         self.connect(r, true)?;
         if !call.live() { return Ok(true); }
         if self.rpc(r, "thread/realtime/start", offer)?.is_null() {
-            return Err("Live audio unavailable. Check Codex voice access or use local speech.".into());
+            return Err("Codex could not start live audio. Try local speech in this chat.".into());
         }
         let mut listening = Some(call);
         loop {

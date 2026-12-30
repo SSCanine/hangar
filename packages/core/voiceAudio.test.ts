@@ -44,3 +44,43 @@ test("only new assistant text plays and a replaced transcript never replays", ()
   assert.deepEqual(newReplies(chat, stamp(next)), []);
   assert.deepEqual(newReplies(chat, "missing"), []);
 });
+
+import { selectInput } from "./voiceAudio.ts";
+
+test("use the configured input even when the default is a virtual camera", () => {
+  const mic = { kind: "audioinput", label: "Studio Mic (USB)", deviceId: "usb" };
+  const devices = [
+    { ...mic, deviceId: "default", label: "Default - Camera" },
+    { ...mic, deviceId: "communications", label: "Communications - Studio Mic (USB)" },
+    { ...mic, deviceId: "cam", label: "Camera" },
+    mic,
+  ];
+  assert.equal(selectInput(devices, " studio MIC "), "usb");
+  assert.equal(selectInput(devices, ""), undefined);
+  assert.throws(() => selectInput(devices, "Other"), /unavailable/);
+  assert.throws(() => selectInput([...devices, {...mic, deviceId: "duplicate"}], "Studio"), /Multiple/);
+  assert.equal(selectInput([...devices, {...mic, deviceId: "other", label: "Studio Mic"}], "Studio Mic"), "other");
+});
+
+import { choices, resolve, setOutput } from "./voiceDevices.ts";
+
+test("outputs are independent of inputs and survive a unique device ID change", () => {
+  const devices = [
+    { kind: "audiooutput", deviceId: "default", label: "Default" },
+    { kind: "audiooutput", deviceId: "headset", label: "Headphones" },
+    { kind: "audioinput", deviceId: "mic", label: "Headphones" },
+  ];
+  assert.deepEqual(choices(devices, "audiooutput"), [{ id: "headset", label: "Headphones" }]);
+  assert.equal(resolve(devices, "audiooutput", { id: "old", label: "Headphones" }), "headset");
+  assert.throws(() => resolve(devices, "audiooutput", { id: "old", label: "Unavailable" }), /unavailable/);
+  assert.throws(() => resolve([...devices, { ...devices[1], deviceId: "other" }], "audiooutput",
+    { id: "old", label: "Headphones" }), /unavailable/);
+});
+
+test("volume is per playback element and a missing sink API never plays to another device", async () => {
+  const audio = { volume: 1 } as HTMLAudioElement;
+  const settings = { input: { id: "", label: "" }, output: { id: "", label: "" }, volume: 30 };
+  await setOutput(audio, settings);
+  assert.equal(audio.volume, 0.3);
+  await assert.rejects(setOutput(audio, { ...settings, output: { id: "speaker", label: "Speaker" } }), /cannot switch/);
+});
