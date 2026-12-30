@@ -184,6 +184,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             voice_bridge::launch_skydive,
             voice_bridge::voice_presence,
+            crew_app::voice_private,
             chats::codex_chat::voice_connect,
             registry::registry_get,
             registry::registry_upsert,

@@ -10,6 +10,8 @@ export type Host = {
   interrupt(): void;
   send(text: string): boolean;
   say(text: string): void;
+  openClaude(): Promise<void>;
+  history?(): Promise<string[]>;
 };
 type Event = { kind: string; role?: string; text?: string; sdp?: string };
 type Hooks = {
@@ -19,11 +21,11 @@ type Hooks = {
   recover(text: string): void;
 };
 
-export function createCall(id: string, mode: Mode, host: Host, hooks: Hooks) {
+export function createCall(id: string, session: string, mode: Mode, host: Host, hooks: Hooks) {
   const key = crypto.randomUUID();
   let mic: MediaStream | undefined, peer: RTCPeerConnection | undefined;
   let audio: HTMLAudioElement | undefined, context: AudioContext | undefined;
-  let timer = 0, heartbeat = 0, generation = 0, segment = 0;
+  let privacy = 0, timer = 0, heartbeat = 0, generation = 0, segment = 0;
   let active = true, muted = false, gate = detector();
   const fail = (reason: string) => { if (active) hooks.end(reason); };
   function stop() {
@@ -31,6 +33,7 @@ export function createCall(id: string, mode: Mode, host: Host, hooks: Hooks) {
     active = false;
     window.clearTimeout(timer);
     window.clearInterval(heartbeat);
+    window.clearInterval(privacy);
     mic?.getTracks().forEach(t => t.stop());
     if (audio) { audio.pause(); audio.srcObject = null; }
     peer?.close();
@@ -124,7 +127,9 @@ export function createCall(id: string, mode: Mode, host: Host, hooks: Hooks) {
           hooks.caption("user", text, !!final);
           if (final) hooks.status("Listening");
         }
-        if (final && text && !host.send(text)) {
+        if (final && text) {
+          try { await personal(); } catch { return fail("Voice stopped. Check whether the chat is shared."); }
+          if (!active || token !== generation || host.send(text)) return;
           hooks.recover(text);
           fail("Voice paused. Review the unsent text before continuing.");
         }
@@ -136,8 +141,17 @@ export function createCall(id: string, mode: Mode, host: Host, hooks: Hooks) {
     hooks.status(muted ? "Muted" : "Listening");
   }
 
+  async function personal() {
+    await invoke("voice_private", { id, session });
+  }
+
   async function start() {
     try {
+      await personal();
+      if (!active) return;
+      privacy = window.setInterval(() => {
+        void personal().catch(() => fail("Voice stopped. Check whether the chat is shared."));
+      }, 4000);
       if (mode === "local" && !(await host.ready())) return fail("Start the local speech server first.");
       if (!active) return;
       hooks.status("Opening mic");

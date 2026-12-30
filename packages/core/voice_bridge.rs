@@ -10,6 +10,7 @@ struct Call {
     events: Channel<Value>,
     last_seen: Instant,
     ended: bool,
+    flat_captions: bool,
 }
 
 static ACTIVE: Mutex<Option<Call>> = Mutex::new(None);
@@ -26,7 +27,7 @@ impl Lease {
             return Err("End the current voice call first.".into());
         }
         *active = Some(Call {
-            key: key.clone(), thread: thread.into(), events, last_seen: Instant::now(), ended: false,
+            key: key.clone(), thread: thread.into(), events, last_seen: Instant::now(), ended: false, flat_captions: false,
         });
         Ok(Self(key))
     }
@@ -73,19 +74,34 @@ pub fn project(method: &str, p: &Value) -> Option<Value> {
             out["role"] = json!(role);
             out["text"] = json!(p["text"].as_str().or_else(|| p["delta"].as_str())?);
         }
+        "item/completed" if p["item"]["type"] == "transcriptSegment" => {
+            let role = p["item"]["role"].as_str()?;
+            if !matches!(role, "assistant" | "user") { return None; }
+            out["role"] = json!(role);
+            out["text"] = json!(p["item"]["text"].as_str()?);
+        }
         "closed" | "error" => {}
         _ => return None,
     }
     Some(out)
 }
 
-pub fn deliver(event: Value) {
-    let Some((key, tx)) = slot().as_ref().filter(|c| !c.ended && event["threadId"] == c.thread)
-        .map(|c| (c.key.clone(), c.events.clone())) else { return };
+pub fn deliver(mut event: Value) -> Option<Value> {
+    let (key, tx) = {
+        let mut active = slot();
+        let c = active.as_mut().filter(|c| !c.ended && event["threadId"] == c.thread)?;
+        if event["kind"] == "transcript/done" { c.flat_captions = true; }
+        if event["kind"] == "item/completed" {
+            if c.flat_captions { return None; }
+            event["kind"] = json!("transcript/done");
+        }
+        (c.key.clone(), c.events.clone())
+    };
     let done = matches!(event["kind"].as_str(), Some("closed" | "error"));
-    if tx.send(event).is_err() || done {
+    if tx.send(event.clone()).is_err() || done {
         voice_presence(key, true);
     }
+    Some(event)
 }
 
 #[tauri::command]

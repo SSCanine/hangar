@@ -21,19 +21,22 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [muted, setMuted] = useState(false);
+  const [history, setHistory] = useState<string[]>([]);
   const [lines, setLines] = useState<string[]>([]);
   const [partial, setPartial] = useState<Record<string, string>>({});
   const [unsent, setUnsent] = useState("");
   const active = useRef<ReturnType<typeof createCall> | null>(null);
   const tail = useRef("");
   const captions = useRef<HTMLDivElement>(null);
+  const available = useRef(enabled);
+  available.current = enabled;
   const latest = useRef(host);
   latest.current = host;
 
   function end(reason = "") {
     active.current?.stop();
     active.current = null;
-    if (owner?.close === end || owner?.id === id) owner = undefined;
+    if (owner?.id === id && owner.session === session) owner = undefined;
     setStatus("");
     setMuted(false);
     setPartial({});
@@ -76,7 +79,9 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
     setStatus("Starting");
     setError("");
     setLines([]);
-    const call = createCall(id, mode, { ...host, send: text => latest.current.send(text) }, {
+    setHistory([]);
+    setUnsent("");
+    const call = createCall(id, session, mode, { ...host, send: text => available.current && latest.current.send(text) }, {
       end, status: setStatus, recover: setUnsent,
       caption(role, text, final) {
         setPartial(old => ({ ...old, [role]: final ? "" : text }));
@@ -94,7 +99,7 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
   return <div className="mb-1 text-xs text-dim">
     <div className="flex items-center gap-1 flex-wrap">
       {enabled && !speaking && <button type="button" className={button} aria-expanded={open}
-        title="Hands-free conversation in this chat" onClick={() => { setOpen(!open); setError(""); }}>
+        title="Hands-free conversation in this chat" onClick={() => { setOpen(!open); setError(""); if (open) setLines([]); }}>
         <AudioLines size={15} /> Voice
       </button>}
       {speaking && <>
@@ -118,12 +123,28 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
     {open && enabled && !speaking && <div className="rounded-lg border border-line bg-raise/50 p-2 mb-2 leading-5">
       <p>Use headphones. Speech sends automatically to this chat. Talk over a reply to interrupt the audio. Sent work can continue.</p>
       {codex && <p>ChatGPT Live sends mic audio through this chat’s Codex account and uses its voice allowance. Availability varies.</p>}
+      {!codex && <p>For Claude’s own voice, open Claude separately and choose Talk to Claude. This chat stays here.</p>}
       <p>Local speech sends transcribed text to {codex ? "Codex" : "Claude"} after each pause and reads replies aloud.</p>
       <div className="flex gap-1 flex-wrap mt-1">
         {codex && <button type="button" className={button + " bg-gold/10 text-gold"} disabled={!canTalk} onClick={() => start("native")}>Start ChatGPT Live</button>}
         <button type="button" className={button + " text-moon bg-raise"} disabled={!canTalk} onClick={() => start("local")}>Start local speech</button>
+        {!codex && <button type="button" className={button}
+          title="Open a separate Claude conversation and select Talk to Claude. This chat stays here."
+          onClick={() => void host.openClaude().catch(() => setError("Could not open Claude."))}>
+          Open Claude separately ↗
+        </button>}
+        {codex && host.history && <button type="button" className={button} onClick={() => {
+          if (history.length) return setHistory([]);
+          void host.history?.().then(rows => {
+            setHistory(rows);
+            setError(rows.length ? "" : "No saved voice turns available yet.");
+          }).catch(() => setError("Saved voice turns are unavailable for this chat."));
+        }}>{history.length ? "Hide" : "Show"} saved voice turns</button>}
         {!canTalk && <span>Finish pending messages and plans first.</span>}
       </div>
+    </div>}
+    {open && !speaking && history.length > 0 && <div className="max-h-36 overflow-auto px-2 text-moon">
+      {history.map((line, i) => <p key={i}>{line}</p>)}
     </div>}
     {(lines.length > 0 || partial.user || partial.assistant) && <div ref={captions} className="max-h-28 overflow-auto text-sm text-moon py-1 px-2 bg-raise/50 rounded-lg">
       {lines.map((line, i) => <p key={i}>{line}</p>)}

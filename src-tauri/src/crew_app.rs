@@ -291,6 +291,19 @@ pub async fn crew_remove(app: tauri::AppHandle, peer: String) -> Result<(), Stri
     get(&app).await?.remove_peer(&peer).await.map_err(e)
 }
 
+// The saved links matter even when Crew is turned off or still starting.
+#[tauri::command]
+pub async fn voice_private(app: tauri::AppHandle, id: String, session: String) -> Result<(), String> {
+    let dir = app.state::<CrewState>().dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = crew::store::load(&dir).map_err(|_| "Could not verify chat privacy.")?;
+        let shared = state.shares.iter().filter_map(|s| s.chat.as_ref())
+            .chain(state.joined.iter().filter_map(|s| s.chat.as_ref()))
+            .any(|chat| chat.id == id || (!session.is_empty() && chat.session_id == session));
+        if shared { Err("Voice is available in personal chats only.".to_string()) } else { Ok(()) }
+    }).await.map_err(|_| "Could not verify chat privacy.")?
+}
+
 #[tauri::command]
 pub async fn crew_shares(app: tauri::AppHandle) -> Result<Vec<crew::ShareView>, String> {
     Ok(get(&app).await?.shares())

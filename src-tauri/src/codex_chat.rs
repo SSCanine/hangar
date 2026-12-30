@@ -684,13 +684,12 @@ impl Session {
         if r.thread.is_none() || p["threadId"].as_str() != r.thread.as_deref() {
             return Ok(());
         }
-        if let Some(event) = crate::voice_bridge::project(method, p) {
+        if let Some(event) = crate::voice_bridge::project(method, p).and_then(crate::voice_bridge::deliver) {
             if event["kind"] == "transcript/done" {
                 if let (Some(role), Some(text)) = (event["role"].as_str(), event["text"].as_str()) {
                     if !text.trim().is_empty() { r.append(role, text)?; }
                 }
             }
-            crate::voice_bridge::deliver(event);
             return Ok(());
         }
         match method {
@@ -884,7 +883,8 @@ impl Session {
 }
 
 #[tauri::command]
-pub async fn voice_connect(id: String, key: String, sdp: String, events: tauri::ipc::Channel<Value>) -> Result<(), String> {
+pub async fn voice_connect(app: tauri::AppHandle, id: String, key: String, sdp: String, events: tauri::ipc::Channel<Value>) -> Result<(), String> {
+    crate::crew_app::voice_private(app, id.clone(), id.clone()).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let profile = account(&id).ok_or("Select a Codex chat.")?;
         if !crate::accounts::connected(profile)? { return Err("Sign in to Codex first.".into()); }
@@ -914,13 +914,13 @@ impl Session {
         if self.rpc(r, "thread/realtime/start", offer)?.is_null() {
             return Err("Live audio unavailable. Check Codex voice access or use local speech.".into());
         }
-        let mut listening = true;
+        let mut listening = Some(call);
         loop {
-            if listening && !call.live() {
-                listening = false;
+            if listening.as_ref().is_some_and(|c| !c.live()) {
                 let _ = self.rpc(r, "thread/realtime/stop", json!({"threadId":r.thread}));
+                listening = None;
             }
-            if !listening && (self.turn.is_none() || self.finished.is_some()) {
+            if listening.is_none() && (self.turn.is_none() || self.finished.is_some()) {
                 return Ok(self.finished.unwrap_or(true));
             }
             if self.finished.is_some() {

@@ -577,6 +577,7 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
             enabled={!!voiceAllowed && !readOnly && !blocked && !planner.enabled}
             canTalk={!!msgs && !pending.length && !att.busy && !att.files.length}
             host={{
+              openClaude: () => api.openUrl("https://claude.ai/new"),
               ready: () => ensureSpeech(STT_TOOL, 45000),
               transcribe: audio => api.stt(STT_URL, audio, "audio/wav"),
               send(text) {
@@ -1731,7 +1732,7 @@ export function ChatsView() {
             onPick={(s) => split.setPane(i, s)}
             onFocus={(c) => (select(c.id), showMode(c.id, "chat"))}
             renderChat={(c) => isLocal(c) ? <LocalPane key={c.id} id={c.id}/> : (
-              <ChatPane key={c.id} c={c} voiceAllowed={!shareOf(c) && !joinedLinks.some(j => j.chat === c.id || (!!j.session && j.session === c.session_id))} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
+              <ChatPane key={c.id} c={c} voiceAllowed={sel === c.id && !shareOf(c) && !joinedLinks.some(j => j.chat === c.id || (!!j.session && j.session === c.session_id))} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
             )}
             renderNotes={() => <NotesView embedded />}
             className="flex-1"
@@ -1858,7 +1859,7 @@ export function ChatsView() {
           })}
           {newOpen && <NewChat onDone={(id) => void refresh().then(() => select(id))} />}
           {!newOpen && cur && curMode === "chat" && (isLocal(cur) ? <LocalPane key={cur.id} id={cur.id}/> :
-            <ChatPane key={cur.id} c={cur} voiceAllowed={!shareOf(cur) && !joinedLinks.some(j => j.chat === cur.id || (!!j.session && j.session === cur.session_id))} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} />
+            <ChatPane key={cur.id} c={cur} voiceAllowed={sel === cur.id && !shareOf(cur) && !joinedLinks.some(j => j.chat === cur.id || (!!j.session && j.session === cur.session_id))} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} />
           )}
           {!newOpen && cur && curNote && <p className="p-6 text-dim text-[13.5px] max-w-lg">{curNote}</p>}
           {!newOpen && !cur && crewSel && (
