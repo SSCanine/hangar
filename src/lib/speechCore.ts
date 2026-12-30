@@ -60,6 +60,8 @@ export interface Voice<S> {
 
 interface Job extends Waiting {
   text: Text;
+  /** It reads itself; nobody pressed play. */
+  auto: boolean;
   /** The line it is at, so a reply that was cut in on carries on from there. */
   at: number;
 }
@@ -179,7 +181,7 @@ export function speechQueue<S>(voice: Voice<S>) {
       const waiting = queue.find((j) => j.key === key);
       if (when === "next") {
         if (now?.key === key || waiting) return;
-        queue.push({ key, text, source, at: 0 });
+        queue.push({ key, text, source, auto: true, at: 0 });
         return pump();
       }
       if (now?.key === key) return skip();
@@ -188,7 +190,7 @@ export function speechQueue<S>(voice: Voice<S>) {
         queue.unshift(now);
         cut();
       }
-      queue.unshift(waiting ?? { key, text, source, at: 0 });
+      queue.unshift(waiting ? { ...waiting, auto: false } : { key, text, source, auto: false, at: 0 });
       pump();
     },
     pause() {
@@ -208,6 +210,17 @@ export function speechQueue<S>(voice: Voice<S>) {
     /** Takes one waiting reply out of the queue. */
     drop(key: string) {
       queue = queue.filter((j) => j.key !== key);
+      changed();
+    },
+    /** You wrote to this chat again: its replies that read themselves and have not started yet are
+     *  old news. One that is speaking plays on, and so does anything you pressed play on. */
+    movedOn(chat: string, session?: string) {
+      const old = (j: Job) => {
+        const c = j.source?.chat;
+        return j.auto && j.key.startsWith("inbox:") && j.at === 0 && !!c && [c.id, c.session_id].some((x) => !!x && (x === chat || x === session));
+      };
+      queue = queue.filter((j) => !old(j));
+      if (now && loading && old(now)) return skip();
       changed();
     },
     /** Empties the queue; what is being read plays on. */

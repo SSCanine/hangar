@@ -312,6 +312,9 @@ export const api = {
   panelSend: (session: PanelSession, text: string): Promise<string> => (inTauri ? invoke("panel_send", { session, text }) : Promise.resolve("Sent")),
   panelClose: (): Promise<void> => (inTauri ? invoke("panel_close") : Promise.resolve()),
   // Voice hotkey (src-tauri/src/voice.rs). In a plain browser the settings live in memory.
+  /** Whether a reply came after a spoken message that had to wait in line. */
+  spokenAnswer: (sessionId: string, cwd: string, said: string, at: number, reply: string): Promise<boolean> =>
+    inTauri ? invoke("spoken_answer", { sessionId, cwd, said, since: new Date(at).toISOString(), reply }) : Promise.resolve(true),
   voiceGet: (): Promise<VoiceStatus> => (inTauri ? invoke("voice_settings_get") : Promise.resolve({ settings: { ...mockVoice }, error: null })),
   voiceSet: (settings: VoiceSettings): Promise<VoiceStatus> => {
     if (inTauri) return invoke("voice_settings_set", { settings });

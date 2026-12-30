@@ -227,6 +227,50 @@ fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Whether `reply` was written after `said` came in, so it can be the answer to it. None: the reply
+/// is not in the transcript (yet). `since`: when it was said (ISO, UTC), so the same words from
+/// before are not taken for it.
+fn after_said(msgs: &[Message], said: &str, since: &str, reply: &str) -> Option<bool> {
+    let said = squash(said);
+    let start: String = squash(reply).chars().take(80).collect();
+    let theirs = msgs.iter().rposition(|m| m.role == "assistant" && squash(&m.text).contains(&start))?;
+    // Messages that waited together can arrive as one; short words must match on their own.
+    let same = |t: &str| t == said || (said.chars().count() >= 20 && t.contains(&said));
+    let mine = msgs.iter().rposition(|m| m.role == "user" && (m.at.is_empty() || m.at.as_str() >= since) && same(&squash(&m.text)));
+    Some(mine.is_some_and(|m| m < theirs))
+}
+
+/// The last `max` bytes of a file.
+fn last_bytes(p: &std::path::Path, max: u64) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(p)?;
+    let len = f.metadata()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(max)))?;
+    let mut b = Vec::new();
+    f.read_to_end(&mut b)?;
+    Ok(String::from_utf8_lossy(&b).into_owned())
+}
+
+/// A spoken message that waited in line while Claude was busy: the next reply can still be the one
+/// to the message before it. True when this reply came after it, and when nobody can tell.
+#[tauri::command]
+pub async fn spoken_answer(session_id: String, cwd: String, said: String, since: String, reply: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(p) = find_transcript(&session_id, &cwd) else { return true };
+        // The reply can reach the transcript a moment after its notice.
+        for _ in 0..4 {
+            let Ok(text) = last_bytes(&p, 8 << 20) else { return true };
+            if let Some(after) = after_said(&parse_transcript_with(&text, false).0, &said, &since, &reply) {
+                return after;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+        true
+    })
+    .await
+    .unwrap_or(true)
+}
+
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Delivery {
     /// Claude Code took it as the next message.
@@ -370,6 +414,26 @@ pub fn register_protocol() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_message_that_waited_in_line_gets_its_own_answer() {
+        let m = |role, text: &str| Message { role, text: text.into(), at: String::new() };
+        let mut all = vec![m("user", "Fix the menu"), m("assistant", "The menu is fixed.")];
+        assert_eq!(after_said(&all, "And the footer", "", "The menu is fixed."), Some(false), "not in the chat yet");
+        assert_eq!(after_said(&all, "Fix the menu", "", "Something newer"), None);
+        all.push(m("user", "And the  footer"));
+        assert_eq!(after_said(&all, "And the footer", "", "The menu is fixed."), Some(false), "the reply before it");
+        all.push(m("assistant", "The footer is done too."));
+        assert_eq!(after_said(&all, "And the footer", "", "The footer is done too."), Some(true));
+        let both = [m("user", "Please fix the menu first\nand then do the footer"), m("assistant", "Both done.")];
+        assert_eq!(after_said(&both, "and then do the footer", "", "Both done."), Some(true));
+        assert_eq!(after_said(&both, "menu", "", "Both done."), Some(false));
+        // "Continue", and "continue" again while that turn runs: its reply is not the second one's.
+        let first = Message { at: "2026-01-01T10:00:00.000Z".into(), ..m("user", "continue") };
+        let twice = [first, m("assistant", "Step one done.")];
+        assert_eq!(after_said(&twice, "continue", "2026-01-01T10:00:00.000Z", "Step one done."), Some(true));
+        assert_eq!(after_said(&twice, "continue", "2026-01-01T10:01:00.000Z", "Step one done."), Some(false));
+    }
+
     #[test]
     fn pasted_content_wrapper_is_dropped_but_its_text_kept() {
         let raw = "  <pasted_content id=\"1626\">

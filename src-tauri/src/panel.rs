@@ -300,13 +300,14 @@ fn target(session: &Candidate) -> (String, String) {
 
 /// Sends a typed reply from the panel.
 #[tauri::command]
-pub async fn panel_send(session: Candidate, text: String) -> Result<String, String> {
+pub async fn panel_send(app: AppHandle, session: Candidate, text: String) -> Result<String, String> {
     let text = text.trim().to_string();
     if text.is_empty() {
         return Err("Type a message first".into());
     }
     let (id, name) = target(&session);
     let (sid, cwd) = (session.session_id.clone(), session.cwd.clone());
+    let _ = app.emit_to("main", "hangar://wrote-to", serde_json::json!({"id": id, "session_id": sid}));
     let sent = tauri::async_runtime::spawn_blocking(move || crate::chats::send_blocking(&id, &sid, &cwd, &name, &text))
         .await
         .map_err(|e| e.to_string())??;

@@ -101,6 +101,7 @@ export const speech = {
   skip: queue.skip,
   drop: queue.drop,
   clear: queue.clear,
+  movedOn: queue.movedOn,
   stop: queue.stop,
   /** Reads a waiting reply right away. */
   now(key: string | undefined) {

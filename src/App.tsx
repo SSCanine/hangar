@@ -35,10 +35,12 @@ import { getBrief, readInbox } from "./lib/brief";
 import { hookSettings } from "./lib/chatSounds";
 import { ToolHost } from "./views/ToolHost";
 import { api, errText } from "./lib/api";
+import { speech } from "./lib/speech";
+import { spokenWatch } from "./lib/spokenWatch";
 import { refreshRegistry, refreshStatus, refreshTasks } from "./lib/actions";
 import { useStore } from "./lib/store";
 import { pushMachine } from "./lib/sysHistory";
-import { cueUrl, takeReply, watchReply } from "./lib/voiceHotkey";
+import { cueUrl, VOICE_WATCH_MS } from "./lib/voiceHotkey";
 
 function usePolling() {
   const starting = useStore((s) => Object.keys(s.starting).length > 0);
@@ -72,7 +74,7 @@ function usePolling() {
 }
 
 /** Chats you just spoke to with the voice hotkey: their next reply is read aloud (brief). */
-const voiceWatch = new Map<string, number>();
+const voiceWatch = spokenWatch(VOICE_WATCH_MS);
 
 /** The voice hotkey (src-tauri/src/voice.rs) asks this window to play its cues and to watch
     for the reply to what you said. */
@@ -83,10 +85,13 @@ function useVoiceHotkey() {
       const url = cueUrl(e.payload);
       if (url) void new Audio(url).play().catch(() => {});
     });
-    const sent = listen<{ session_id: string }>("hangar://voice-sent", (e) => watchReply(voiceWatch, e.payload.session_id, Date.now()));
+    const sent = listen<{ session_id: string; queued?: string | null; at?: number }>("hangar://voice-sent", (e) =>
+      voiceWatch.said(e.payload.session_id, e.payload.queued, Date.now(), e.payload.at));
+    const wrote = listen<{ id: string; session_id: string }>("hangar://wrote-to", (e) => speech.movedOn(e.payload.id, e.payload.session_id));
     return () => {
       void sound.then((f) => f());
       void sent.then((f) => f());
+      void wrote.then((f) => f());
     };
   }, []);
 }
@@ -97,6 +102,7 @@ function useInbox() {
     let sig: string | null = null;
     let lastAt = 0;
     let first = true;
+    let checking = Promise.resolve();
     const tick = async () => {
       const res = await api.inboxRead(sig).catch(() => null);
       if (!res) return;
@@ -111,12 +117,17 @@ function useInbox() {
       }
       if (!first) {
         // Every reply that came in is read, one after another. A chat you spoke to by voice is read
-        // as a brief, also with auto-read off.
+        // as a brief, also with auto-read off. Whose answer it is can take a look in the transcript,
+        // so the replies go through that check in order.
+        const auto = s.autoReadInbox;
         for (const m of res.items) {
           if (m.at <= lastAt || m.kind !== "done") continue;
-          const asked = takeReply(voiceWatch, m.session_id, Date.now());
-          if (s.autoReadInbox) readInbox(m, undefined, "next");
-          else if (asked) readInbox(m, "brief", "next");
+          checking = checking.then(async () => {
+            const sid = m.session_id;
+            const mine = await voiceWatch.take(sid, Date.now(), (said, at) => api.spokenAnswer(sid ?? "", m.cwd ?? "", said, at, m.text));
+            if (auto) readInbox(m, undefined, "next");
+            else if (mine) readInbox(m, "brief", "next");
+          }).catch(() => {});
         }
       }
       lastAt = newest?.at ?? lastAt;

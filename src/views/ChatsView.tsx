@@ -481,6 +481,7 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
   }
 
   function queue(text: string, idleOnly = false) {
+    voicePlayback.movedOn(c.id, c.session_id);
     setOut(c.id, (xs) => [...xs, { key: ++outSeq, text, state: "waiting", seen: youSaid(text), idleOnly }]);
     void drain(c, onMoved);
   }

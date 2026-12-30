@@ -213,3 +213,39 @@ test("a reply keeps its key when the chat grows and its place in the list moves"
   // No timestamp: fall back to the place.
   assert.equal(replyKey("c1", "", 3), "chat:c1:#3");
 });
+
+test("writing to a chat again drops its replies that have not started, and nothing else", async () => {
+  const { q, said, end } = rig();
+  q.say("inbox:1", "one", chat("a"), "next");
+  await settle();
+  q.say("inbox:2", "two", chat("a"), "next");
+  q.say("inbox:3", "three", chat("b"), "next");
+  q.say("chat:a:9", "pressed", chat("a"), "next");
+  q.movedOn("a-session");
+  assert.equal(q.get().key, "inbox:1", "what is speaking plays on");
+  assert.deepEqual(q.get().queue.map((w) => w.key), ["inbox:3", "chat:a:9"]);
+  await end();
+  await end();
+  assert.deepEqual(said, ["one", "three", "pressed"]);
+});
+
+test("a reply still being prepared is dropped when you write to its chat again", async () => {
+  const { q, said } = rig();
+  let ready = (_: string) => {};
+  q.say("inbox:1", () => new Promise<string>((r) => (ready = r)), chat("a"), "next");
+  q.say("inbox:2", "two", chat("b"), "next");
+  q.movedOn("a");
+  ready("old news");
+  await settle();
+  assert.deepEqual(said, ["two"]);
+});
+
+test("a reply you pressed play on is never dropped as old news", async () => {
+  const { q, said } = rig();
+  let ready = (_: string) => {};
+  q.say("inbox:1", () => new Promise<string>((r) => (ready = r)), chat("a"), "now");
+  q.movedOn("a");
+  ready("pressed");
+  await settle();
+  assert.deepEqual(said, ["pressed"]);
+});

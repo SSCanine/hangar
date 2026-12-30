@@ -694,12 +694,16 @@ async fn send(app: &AppHandle, c: &Candidate, text: &str) -> Result<String, Stri
     let id = if c.id.is_empty() { c.session_id.clone() } else { c.id.clone() };
     let name = if c.title.is_empty() { c.project.clone() } else { c.title.clone() };
     let (sid, cwd, text) = (c.session_id.clone(), c.cwd.clone(), text.to_string());
+    // Its older replies that wait to be read aloud are old news now (lib/speechCore.ts).
+    let _ = app.emit_to("main", "hangar://wrote-to", json!({"id": id, "session_id": sid}));
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let said = text.clone();
     let sent = tauri::async_runtime::spawn_blocking(move || chats::send_blocking(&id, &sid, &cwd, &name, &text))
         .await
         .map_err(|e| e.to_string())??;
     // The main window reads the answer aloud when it comes, if that is on.
     if with(app, |i| i.settings.read_back) {
-        let _ = app.emit_to("main", "hangar://voice-sent", json!({"session_id": sent.session_id}));
+        let _ = app.emit_to("main", "hangar://voice-sent", json!({"session_id": sent.session_id, "queued": sent.queued().then_some(said), "at": at}));
     }
     Ok(if sent.queued() { "queued: Claude was mid-task".into() } else { "sent".into() })
 }

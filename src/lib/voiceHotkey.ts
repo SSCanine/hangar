@@ -64,15 +64,3 @@ export function vocabFromText(text: string): string[] {
 
 /** Chats you just spoke to: their next reply is read aloud. Session id -> stop waiting at (ms). */
 export const VOICE_WATCH_MS = 2 * 60 * 60 * 1000;
-
-export function watchReply(watch: Map<string, number>, sessionId: string, now: number) {
-  if (sessionId) watch.set(sessionId, now + VOICE_WATCH_MS);
-}
-
-/** True once for a new reply from a chat you spoke to, while it is still being waited for. */
-export function takeReply(watch: Map<string, number>, sessionId: string | undefined, now: number): boolean {
-  const until = watch.get(sessionId ?? "");
-  if (until === undefined) return false;
-  watch.delete(sessionId ?? "");
-  return until > now;
-}

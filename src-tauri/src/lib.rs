@@ -305,6 +305,7 @@ pub fn run() {
             closeout::chats_procs,
             closeout::chats_close,
             sessions::session_path,
+            sessions::spoken_answer,
             phone::phone_status,
             phone::phone_start,
             phone::phone_stop,
