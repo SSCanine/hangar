@@ -77,9 +77,11 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
     conversation.current = { id, session, close: end };
     setStatus("Starting");
     setError("");
-    setLines([]);
-    setHistory([]);
-    setUnsent("");
+    if (mode !== "test") {
+      setLines([]);
+      setHistory([]);
+      setUnsent("");
+    }
     const call = createCall(id, session, mode, { ...host, send: text => available.current && latest.current.send(text) }, {
       end, status: setStatus, input: setInput, level: setLevel, recover: setUnsent,
       caption(role, text, final) {

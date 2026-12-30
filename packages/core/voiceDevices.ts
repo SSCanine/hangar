@@ -7,20 +7,25 @@ export const hotkey = { id: "hotkey", label: "Voice hotkey mic" };
 const storageKey = "chatVoice.devices.v1";
 type Device = Pick<MediaDeviceInfo, "kind" | "deviceId" | "label">;
 
-function endpoint(value: unknown, fallback: Endpoint): Endpoint {
-  if (!value || typeof value !== "object" || !("id" in value) || !("label" in value)
-    || typeof value.id !== "string" || typeof value.label !== "string") return fallback;
-  return { id: value.id, label: value.label };
+function endpoint(value: unknown): value is Endpoint {
+  return !!value && typeof value === "object" && "id" in value && "label" in value
+    && typeof value.id === "string" && typeof value.label === "string";
+}
+
+export const defaults: Route = { input: hotkey, output: system, volume: 85 };
+
+export function parseRoute(raw: string | null): Route {
+  if (raw === null) return defaults;
+  const saved = JSON.parse(raw);
+  if (!endpoint(saved?.input) || !endpoint(saved?.output) || !Number.isFinite(saved.volume)) {
+    throw new Error("Invalid audio settings.");
+  }
+  return { input: saved.input, output: saved.output, volume: Math.min(100, Math.max(0, saved.volume)) };
 }
 
 export function route(): Route {
-  const raw = localStorage.getItem(storageKey);
-  const saved = raw ? JSON.parse(raw) : {};
-  return {
-    input: endpoint(saved.input, hotkey),
-    output: endpoint(saved.output, system),
-    volume: typeof saved.volume === "number" ? Math.min(100, Math.max(0, saved.volume)) : 85,
-  };
+  try { return parseRoute(localStorage.getItem(storageKey)); }
+  catch { throw new Error("Cannot read audio settings. Reset chat voice devices and reselect them."); }
 }
 
 export function saveRoute(next: Route) {

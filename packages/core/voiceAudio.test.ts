@@ -62,7 +62,7 @@ test("use the configured input even when the default is a virtual camera", () =>
   assert.equal(selectInput([...devices, {...mic, deviceId: "other", label: "Studio Mic"}], "Studio Mic"), "other");
 });
 
-import { choices, resolve, setOutput } from "./voiceDevices.ts";
+import { choices, defaults, parseRoute, resolve, setOutput } from "./voiceDevices.ts";
 
 test("outputs are independent of inputs and survive a unique device ID change", () => {
   const devices = [
@@ -83,4 +83,12 @@ test("volume is per playback element and a missing sink API never plays to anoth
   await setOutput(audio, settings);
   assert.equal(audio.volume, 0.3);
   await assert.rejects(setOutput(audio, { ...settings, output: { id: "speaker", label: "Speaker" } }), /cannot switch/);
+});
+
+test("missing settings use defaults, unreadable selections require an explicit reset", () => {
+  assert.deepEqual(parseRoute(null), defaults);
+  assert.deepEqual(parseRoute(JSON.stringify(defaults)), defaults);
+  for (const raw of ["", "{", "null", "{}", '{"volume":5,"input":null}']) {
+    assert.throws(() => parseRoute(raw));
+  }
 });

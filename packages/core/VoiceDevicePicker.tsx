@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { choices, deviceList, hotkey, route, saveRoute, setOutput, system, type Endpoint, type Route } from "./voiceDevices.ts";
+import { choices, defaults, deviceList, hotkey, route, saveRoute, setOutput, system, type Endpoint, type Route } from "./voiceDevices.ts";
 import { wav } from "./voiceAudio.ts";
 
 function problem(error: unknown) {
   return error instanceof Error ? error.message : "Check microphone and speaker access.";
 }
 
+function readSettings() {
+  try { return route(); }
+  catch { return null; }
+}
+
 export function VoiceDevices({ preferred }: { preferred: () => Promise<string> }) {
-  const [settings, setSettings] = useState(route);
+  const [settings, setSettings] = useState(readSettings);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [name, setName] = useState("");
   const [issue, setIssue] = useState("");
@@ -28,7 +33,7 @@ export function VoiceDevices({ preferred }: { preferred: () => Promise<string> }
 
   useEffect(() => {
     const read = () => void refresh(false);
-    const sync = () => setSettings(route());
+    const sync = () => setSettings(readSettings());
     read();
     navigator.mediaDevices?.addEventListener("devicechange", read);
     window.addEventListener("voice-devices-changed", sync);
@@ -42,7 +47,7 @@ export function VoiceDevices({ preferred }: { preferred: () => Promise<string> }
 
   function update(change: Partial<Route>) {
     try {
-      const next = { ...settings, ...change };
+      const next = { ...(settings ?? defaults), ...change };
       saveRoute(next);
       if (test.current) test.current.pause();
       test.current = null;
@@ -50,7 +55,14 @@ export function VoiceDevices({ preferred }: { preferred: () => Promise<string> }
     } catch { setIssue("Could not save this audio selection."); }
   }
 
+  if (!settings) return <div className="mb-2 text-warn" role="alert">
+    <p>Cannot read saved audio settings. Reset and reselect your devices before using voice.</p>
+    <button type="button" className="text-moon hover:text-gold" onClick={() => update(defaults)}>Reset chat voice devices</button>
+    {issue && <p>{issue}</p>}
+  </div>;
+
   async function check() {
+    if (!settings) return;
     test.current?.pause();
     const sample = Float32Array.from({ length: 8000 }, (_, i) =>
       0.14 * Math.sin(Math.PI * i / 8000) * Math.sin(2 * Math.PI * 520 * i / 16000));
@@ -65,6 +77,7 @@ export function VoiceDevices({ preferred }: { preferred: () => Promise<string> }
   const mics = choices(devices, "audioinput");
   const outputs = choices(devices, "audiooutput");
   function picker(field: "input" | "output", title: string, options: Endpoint[]) {
+    if (!settings) return null;
     const chosen = settings[field];
     return <label className="min-w-0 grid gap-1">
       <span>{title}</span>
