@@ -10,7 +10,7 @@ struct Call {
     events: Channel<Value>,
     last_seen: Instant,
     ended: bool,
-    flat_captions: bool,
+    captions: Captions,
 }
 
 static ACTIVE: Mutex<Option<Call>> = Mutex::new(None);
@@ -27,7 +27,7 @@ impl Lease {
             return Err("End the current voice call first.".into());
         }
         *active = Some(Call {
-            key: key.clone(), thread: thread.into(), events, last_seen: Instant::now(), ended: false, flat_captions: false,
+            key: key.clone(), thread: thread.into(), events, last_seen: Instant::now(), ended: false, captions: Captions::default(),
         });
         Ok(Self(key))
     }
@@ -86,15 +86,33 @@ pub fn project(method: &str, p: &Value) -> Option<Value> {
     Some(out)
 }
 
+// Some versions send both the timeline item and a flat final caption.
+// Pair only opposite formats. Saying the same thing twice must still work.
+#[derive(Default)]
+struct Captions {
+    last: Option<(bool, String, String, Instant)>,
+}
+
+impl Captions {
+    fn accept(&mut self, event: &mut Value) -> bool {
+        let canonical = event["kind"] == "item/completed";
+        if !canonical && event["kind"] != "transcript/done" { return true; }
+        event["kind"] = json!("transcript/done");
+        let role = event["role"].as_str().unwrap_or("");
+        let text = event["text"].as_str().unwrap_or("");
+        if self.last.take().is_some_and(|(other, who, words, at)| {
+            other != canonical && who == role && words == text && at.elapsed() < Duration::from_secs(2)
+        }) { return false; }
+        self.last = Some((canonical, role.into(), text.into(), Instant::now()));
+        true
+    }
+}
+
 pub fn deliver(mut event: Value) -> Option<Value> {
     let (key, tx) = {
         let mut active = slot();
         let c = active.as_mut().filter(|c| !c.ended && event["threadId"] == c.thread)?;
-        if event["kind"] == "transcript/done" { c.flat_captions = true; }
-        if event["kind"] == "item/completed" {
-            if c.flat_captions { return None; }
-            event["kind"] = json!("transcript/done");
-        }
+        if !c.captions.accept(&mut event) { return None; }
         (c.key.clone(), c.events.clone())
     };
     let done = matches!(event["kind"].as_str(), Some("closed" | "error"));
@@ -129,6 +147,18 @@ $item.InvokeVerb('open')"#;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn paired_captions_are_shown_once_in_either_order() {
+        let mut state = Captions::default();
+        let mut show = |kind: &str| state.accept(&mut json!({"kind":kind,"role":"user","text":"yes"}));
+        assert!(show("item/completed"));
+        assert!(!show("transcript/done"));
+        assert!(show("transcript/done"));
+        assert!(!show("item/completed"));
+        assert!(show("transcript/done"));
+        assert!(show("transcript/done"));
+    }
+
     #[test]
     fn restrict_voice_events_to_visible_captions() {
         let p = json!({"threadId":"demo", "role":"user", "delta":"hello", "internal":"omit"});
