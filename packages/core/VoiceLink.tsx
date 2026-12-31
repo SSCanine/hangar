@@ -45,13 +45,9 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
   const [check, setCheck] = useState("");
   const [level, setLevel] = useState(0);
   const [muted, setMuted] = useState(false);
-  const [history, setHistory] = useState<string[]>([]);
-  const [lines, setLines] = useState<string[]>([]);
-  const [partial, setPartial] = useState<Record<string, string>>({});
   const [unsent, setUnsent] = useState("");
   const active = useRef<ReturnType<typeof createCall> | null>(null);
   const tail = useRef("");
-  const captions = useRef<HTMLDivElement>(null);
   const available = useRef(enabled);
   available.current = enabled;
   const latest = useRef(host);
@@ -65,7 +61,7 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
     setMuted(false);
     setLevel(0);
     setInput("");
-    setPartial({});
+    latest.current.caption?.();
     setError(reason);
   }
 
@@ -94,10 +90,6 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
     }
     tail.current = stamp(messages[messages.length - 1]);
   }, [messages]);
-  useEffect(() => {
-    if (captions.current) captions.current.scrollTop = captions.current.scrollHeight;
-  }, [partial, lines]);
-
   function start(mode: Mode) {
     if (active.current || !enabled || (mode !== "test" && !canTalk)) return;
     conversation.current?.close();
@@ -106,8 +98,7 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
     setCheck("");
     setError("");
     if (mode !== "test") {
-      setLines([]);
-      setHistory([]);
+      latest.current.beginCaptions?.();
       setUnsent("");
     }
     const call = createCall(id, session, mode, { ...host, send: text => available.current && latest.current.send(text) }, {
@@ -116,10 +107,9 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
         : "Mic check finished. Very little input. Check the mic selection and mute switch. The mic is off."),
       status: setStatus, input: setInput, level: setLevel, recover: setUnsent,
       caption(role, text, final) {
-        setPartial(old => ({ ...old, [role]: final ? "" : text }));
-        if (final && text && mode === "native") {
-          setLines(old => [...old, (role === "user" ? "You · " : "ChatGPT · ") + text]);
-        }
+        if (role !== "user" && role !== "assistant") return;
+        // Local final text goes through the existing typed outbox exactly once.
+        latest.current.caption?.({ role, text: mode === "local" && final ? "" : text, final });
       },
     });
     active.current = call;
@@ -131,7 +121,7 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
   return <div className="mb-1 text-xs text-dim">
     <div className="flex items-center gap-1 flex-wrap">
       {enabled && !speaking && <button type="button" className={button} aria-expanded={open}
-        title="Hands-free conversation in this chat" onClick={() => { setOpen(!open); setError(""); if (open) setLines([]); }}>
+        title="Hands-free conversation in this chat" onClick={() => { setOpen(!open); setError(""); }}>
         <AudioLines size={15} /> Voice
       </button>}
       {speaking && <>
@@ -171,23 +161,8 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
           onClick={() => void host.openClaude().catch(() => setError("Could not open Claude."))}>
           Open Claude separately ↗
         </button>}
-        {codex && host.history && <button type="button" className={button} onClick={() => {
-          if (history.length) return setHistory([]);
-          void host.history?.().then(rows => {
-            setHistory(rows);
-            setError(rows.length ? "" : "No saved voice turns available yet.");
-          }).catch(() => setError("Saved voice turns are unavailable for this chat."));
-        }}>{history.length ? "Hide" : "Show"} saved voice turns</button>}
         {!canTalk && <span>Finish pending messages and plans first.</span>}
       </div>
-    </div>}
-    {open && !speaking && history.length > 0 && <div className="max-h-36 overflow-auto px-2 text-moon">
-      {history.map((line, i) => <p key={i}>{line}</p>)}
-    </div>}
-    {(lines.length > 0 || partial.user || partial.assistant) && <div ref={captions} className="max-h-28 overflow-auto text-sm text-moon py-1 px-2 bg-raise/50 rounded-lg">
-      {lines.map((line, i) => <p key={i}>{line}</p>)}
-      {partial.user && <p className="text-gold">You · {partial.user}</p>}
-      {partial.assistant && <p>ChatGPT · {partial.assistant}</p>}
     </div>}
     {error && <p role="alert" className="text-warn px-2">{error}</p>}
     {unsent && <div className="flex gap-2 text-moon">Unsent · {unsent}<button aria-label="Dismiss unsent text" onClick={() => setUnsent("")}><X size={13}/></button></div>}

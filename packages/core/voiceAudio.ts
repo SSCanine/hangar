@@ -46,7 +46,7 @@ export function wav(blocks: Float32Array[], rate: number): string {
   return btoa(binary);
 }
 
-export type Message = { role: string; text: string; at: string };
+export type Message = { role: string; text: string; at: string; origin?: "voice" | "work" };
 export const stamp = (m: Message) => JSON.stringify([m.role, m.at, m.text]);
 
 // Anchor at the newest visible message. Loading older history must never speak it.
@@ -69,4 +69,58 @@ export function selectInput(devices: Pick<MediaDeviceInfo, "kind" | "deviceId" |
     ? "Multiple microphones match. Pick a more specific mic in Voice settings."
     : "Selected microphone unavailable. Check the device and Voice settings.");
   return matches[0].deviceId;
+}
+
+export type Caption = { role: "assistant" | "user"; text: string; final: boolean; onDisk?: boolean };
+export type Preview = { anchor: string; rows: Caption[]; matched: Set<string> };
+
+export function beginPreview(saved: Message[]): Preview {
+  return { anchor: saved.length ? stamp(saved[saved.length - 1]) : "", rows: [], matched: new Set() };
+}
+export const emptyPreview = beginPreview([]);
+
+// Each delta already contains the text so far. Preserve the order in which
+// speakers started when the user interrupts a reply.
+export function captionUpdate(state: Preview, next?: Caption): Preview {
+  const rows = state.rows.slice();
+  if (!next) return { ...state, rows: rows.filter(row => row.final) };
+  const i = rows.findIndex(row => !row.final && row.role === next.role);
+  if (!next.text.trim()) {
+    if (i >= 0) rows.splice(i, 1);
+  } else if (i >= 0) rows[i] = next;
+  else rows.push(next);
+  return { ...state, rows };
+}
+
+// Only a newly persisted voice segment can replace its live bubble. Matching
+// is one-to-one so a repeated phrase or identical typed text is never swallowed.
+export function reconcile(state: Preview, saved: Message[]): Preview {
+  if (!state.rows.length) return state;
+  let start = saved.length;
+  while (start && stamp(saved[start - 1]) !== state.anchor) start--;
+  const rows = state.rows.slice();
+  let changed = false;
+  const matched = new Set(state.matched);
+  const counts = new Map<string, number>();
+  for (const msg of saved.slice(start)) {
+    const key = stamp(msg);
+    const count = counts.get(key) ?? 0;
+    counts.set(key, count + 1);
+    const occurrence = key + ":" + count;
+    if (matched.has(occurrence)) continue;
+    const i = rows.findIndex(row => row.final && row.role === msg.role && row.text.trim() === msg.text.trim());
+    if (i < 0) {
+      const partial = rows.findIndex(row => !row.final && !row.onDisk && row.role === msg.role
+        && msg.text.trim().startsWith(row.text.trim()));
+      if (partial >= 0) {
+        rows[partial] = { ...rows[partial], onDisk: true };
+        changed = true;
+      }
+      continue;
+    }
+    changed = true;
+    rows.splice(i, 1);
+    matched.add(occurrence);
+  }
+  return changed ? { ...state, rows, matched } : state;
 }

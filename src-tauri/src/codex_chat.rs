@@ -145,6 +145,10 @@ impl Record {
     }
 
     fn append(&mut self, role: &str, text: &str) -> Result<(), String> {
+        self.append_message(role, text, None)
+    }
+
+    fn append_message(&mut self, role: &str, text: &str, origin: Option<&str>) -> Result<(), String> {
         let ms = now_ms();
         let at = format!(
             "{}T{:02}:{:02}:{:02}.{:03}Z",
@@ -154,7 +158,9 @@ impl Record {
             ms / 1000 % 60,
             ms % 1000
         );
-        let mut line = json!({"role": role,"text": text,"at": at}).to_string();
+        let mut entry = json!({"role": role,"text": text,"at": at});
+        if let Some(source) = origin { entry["origin"] = json!(source); }
+        let mut line = entry.to_string();
         line.push('\n');
         OpenOptions::new()
             .create(true)
@@ -274,6 +280,14 @@ pub(super) fn stamp(id: &str) -> Option<(u64, u64)> {
 }
 
 pub(super) fn read(id: &str, limit: usize, tools: bool) -> Result<Value, String> {
+    read_timeline(id, limit, tools, false)
+}
+
+fn visible_to_reader(m: &Value, private: bool, tools: bool) -> bool {
+    (private || m.get("origin").is_none()) && (tools || m["role"] != "tool")
+}
+
+pub(super) fn read_timeline(id: &str, limit: usize, tools: bool, private: bool) -> Result<Value, String> {
     let r = Record::load(id)?;
     let path = file(id, "jsonl")?;
     let mut messages = std::collections::VecDeque::new();
@@ -285,7 +299,7 @@ pub(super) fn read(id: &str, limit: usize, tools: bool) -> Result<Value, String>
                 let Ok(m) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
-                if m.get("origin").is_some() || (!tools && m["role"] == "tool") {
+                if !visible_to_reader(&m, private && r.partner.is_none(), tools) {
                     continue;
                 }
                 total += 1;
@@ -633,6 +647,7 @@ struct Session {
     seq: u64,
     turn: Option<String>,
     finished: Option<bool>,
+    delegated: bool,
     /// "Ask me" is on for this turn (codex_ask.rs).
     ask: bool,
     /// The file changes Codex announced, by item: its question names only the item.
@@ -695,13 +710,14 @@ impl Session {
         if let Some(event) = crate::voice_bridge::project(method, p).and_then(crate::voice_bridge::deliver) {
             if event["kind"] == "transcript/done" {
                 if let (Some(role), Some(text)) = (event["role"].as_str(), event["text"].as_str()) {
-                    if !text.trim().is_empty() { r.append(role, text)?; }
+                    if !text.trim().is_empty() { r.append_message(role, text.trim(), Some("voice"))?; }
                 }
             }
             return Ok(());
         }
         match method {
             "turn/started" if self.turn.is_none() && self.finished.is_none() => {
+                self.delegated = false;
                 self.turn = p["turn"]["id"].as_str().map(str::to_owned);
             }
             "turn/completed"
@@ -712,8 +728,17 @@ impl Session {
             "item/completed"
                 if self.turn.is_some() && p["turnId"].as_str() == self.turn.as_deref() =>
             {
-                if let Some((role, text)) = visible(&p["item"]) {
-                    r.append(role, text)?;
+                let item = &p["item"];
+                if item["type"] == "userMessage" {
+                    self.delegated = item["content"].as_array().is_some_and(|parts| parts.iter().any(|part| {
+                        let text = part["text"].as_str().unwrap_or("").trim();
+                        text.starts_with("<realtime_delegation>") && text.ends_with("</realtime_delegation>")
+                    }));
+                }
+                if let Some((role, text)) = visible(item) {
+                    if !self.delegated || role != "tool" {
+                        r.append_message(role, text, self.delegated.then_some("work"))?;
+                    }
                 }
             }
             _ => {}
@@ -972,7 +997,7 @@ fn worker_session(r: &Record, rx: Receiver<Event>, write: Sender<String>) -> Ses
         pending: VecDeque::new(),
         seq: 0,
         turn: None,
-        finished: None,
+        finished: None, delegated: false,
         // A friend's assistant writes to a Crew partner chat: it never gets to ask for more.
         ask: r.partner.is_none() && super::codex_asks(),
         changes: HashMap::new(),
@@ -1189,6 +1214,17 @@ mod tests {
     }
 
     #[test]
+    fn only_personal_desktop_reads_include_voice_rows() {
+        for origin in ["voice","work"] {
+            let row = json!({"role":"assistant","origin":origin,"text":"private"});
+            assert!(visible_to_reader(&row, true, true));
+            assert!(!visible_to_reader(&row, false, true));
+            assert!(!visible_to_reader(&row, false, false));
+        }
+        assert!(visible_to_reader(&json!({"role":"user","text":"typed"}), false, false));
+    }
+
+    #[test]
     fn steer_targets_only_the_active_turn() {
         let (method, p) = input_request("thread", Some("live"), "more", "high");
         assert!(p.get("effort").is_none());
@@ -1216,7 +1252,7 @@ mod tests {
             pending: VecDeque::new(),
             seq: 0,
             turn: Some("active".into()),
-            finished: None,
+            finished: None, delegated: false,
             ask: false,
             changes: HashMap::new(),
         };
@@ -1272,7 +1308,7 @@ mod tests {
     fn codex_asks_the_owner_answers_and_the_turn_goes_on() {
         let (_tx, rx) = mpsc::channel();
         let (write, sent) = mpsc::channel();
-        let mut s = Session { rx, write, pending: VecDeque::new(), seq: 0, turn: Some("active".into()), finished: None, ask: true, changes: HashMap::new() };
+        let mut s = Session { rx, write, pending: VecDeque::new(), seq: 0, turn: Some("active".into()), finished: None, delegated: false, ask: true, changes: HashMap::new() };
         let mut r = Record { effort: String::new(), partner: None, id: "mock-ask".into(), name: "Notes".into(), cwd: "".into(), thread: Some("chat".into()), updated: 0, archived: false, failed: false, stopped: false };
         let item = json!({"type":"fileChange","id":"f1","changes":[{"path":"D:\\out\\b.txt","kind":{"type":"add"},"diff":"hi\n"}],"status":"inProgress"});
         let question = json!({"method":"item/fileChange/requestApproval","id":1,"params":{"threadId":"chat","turnId":"active","itemId":"f1","startedAtMs":1,"reason":null,"grantRoot":null}});
@@ -1312,7 +1348,7 @@ mod tests {
             pending: VecDeque::new(),
             seq: 0,
             turn: Some("active".into()),
-            finished: None,
+            finished: None, delegated: false,
             ask: false,
             changes: HashMap::new(),
         };

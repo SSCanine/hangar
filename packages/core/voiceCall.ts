@@ -13,7 +13,8 @@ export type Host = {
   send(text: string): boolean;
   say(text: string): void;
   openClaude(): Promise<void>;
-  history?(): Promise<string[]>;
+  beginCaptions?(): void;
+  caption?(next?: import("./voiceAudio.ts").Caption): void;
 };
 type Event = { kind: string; reason?: string; role?: string; text?: string; sdp?: string };
 type Hooks = {

@@ -92,3 +92,43 @@ test("missing settings use defaults, unreadable selections require an explicit r
     assert.throws(() => parseRoute(raw));
   }
 });
+
+import { beginPreview, captionUpdate, emptyPreview, reconcile, type Message } from "./voiceAudio.ts";
+
+test("partial speech updates one chat bubble, even across an interruption", () => {
+  let state = captionUpdate(emptyPreview, {role:"assistant",text:"Part",final:false});
+  state = captionUpdate(state, {role:"assistant",text:"Partial",final:false});
+  state = captionUpdate(state, {role:"user",text:"Wait",final:false});
+  assert.deepEqual(state.rows.map(row=>row.text), ["Partial","Wait"]);
+  state = captionUpdate(state, {role:"assistant",text:"Partial",final:true});
+  assert.equal(captionUpdate(state).rows.length, 1);
+  assert.equal(captionUpdate(state, {role:"user",text:"",final:false}).rows.length, 1);
+});
+
+test("saved speech replaces each matching preview once, including repeated phrases", () => {
+  const first: Message = {role:"user",text:"again",at:"1",origin:"voice"};
+  const next = {...first,at:"2"};
+  const say = {role:"user",text:"again",final:true} as const;
+  let state = captionUpdate(beginPreview([first]), say);
+  state = captionUpdate(state, say);
+  assert.equal(reconcile(state,[first]).rows.length,2);
+  state = reconcile(state,[first,next]);
+  assert.equal(state.rows.length,1);
+  assert.equal(reconcile(state,[first,next]).rows.length,1);
+  assert.equal(reconcile(state,[first,next,{...first,at:"3"}]).rows.length,0);
+});
+
+test("disk may lead either speaker or save two overlapping turns in reverse event order", () => {
+  const user = {role:"user", text:"stop", at:"1", origin:"voice"} as const;
+  const reply = {role:"assistant", text:"okay", at:"2", origin:"voice"} as const;
+  const saved = [user,reply];
+  let state = beginPreview([]);
+  state = reconcile(state, saved);
+  state = captionUpdate(state, {...user, final:false});
+  state = captionUpdate(state, {...reply, final:true});
+  state = reconcile(state, saved);
+  assert.equal(state.rows.length,1);
+  assert.equal(state.rows[0].onDisk,true);
+  state = captionUpdate(state, {...user, final:true});
+  assert.equal(reconcile(state, saved).rows.length,0);
+});

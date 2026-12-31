@@ -1,3 +1,4 @@
+import { Spoken, useVoiceTimeline } from "../../packages/core/VoiceTimeline";
 import { VoiceLink } from "../../packages/core/VoiceLink";
 import { STT_TOOL, STT_URL } from "../lib/voice";
 import { ensureRunning as ensureSpeech } from "../lib/actions";
@@ -397,6 +398,7 @@ function ChatEffort({ c }: { c: ChatSession }) {
 
 function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSession; voiceAllowed?: boolean; onMoved: (r: SentResult) => void; onTerminal: () => void; inject?: { text: string; n: number } }) {
   const [msgs, setMsgs] = useState<ClaudeMessage[] | null>(null);
+  const voice = useVoiceTimeline(c.id + "/" + c.session_id, msgs);
   const [err, setErr] = useState("");
   // What you had started to type stays with this chat when you switch chats or pages (lib/drafts.ts).
   const [draft, setDraft] = useDraft(c.id);
@@ -425,7 +427,7 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
         if (key === stamp.current) return;
         stamp.current = key;
         if (!s) return void (alive && setMsgs([]));
-        const conv = await api.sessionRead(c.session_id, c.cwd);
+        const conv = await api.sessionRead(c.session_id, c.cwd, !!voiceAllowed);
         if (alive) (setMsgs(conv.messages), setErr(""));
       } catch (e) {
         if (alive) setErr(errText(e));
@@ -441,7 +443,7 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
 
   // A message leaves the outbox once the transcript has it (one more copy than when it was typed).
   // Pasted messages come back wrapped in <pasted_content> tags (lib/pasted.ts).
-  const youSaid = (text: string) => countSaid(msgs ?? [], text);
+  const youSaid = (text: string) => countSaid((msgs ?? []).filter(m => m.origin !== "voice"), text);
   useEffect(() => {
     if (!msgs) return;
     const before = outOf(c.id);
@@ -453,7 +455,7 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
-  }, [msgs?.length, pending.length]);
+  }, [msgs?.length, pending.length, voice.rows]);
 
   const readOnly = c.kind === "interactive";
   // Only an open dialog (status "waiting") needs the terminal. state "blocked" just means the
@@ -575,14 +577,20 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
         <div className="max-w-3xl mx-auto px-6 py-5 space-y-4">
           {msgs === null && !err && <p className="text-dim text-[13.5px]">Loading the conversation…</p>}
           {err && <p className="text-dim text-[13.5px]">{err}</p>}
-          {msgs?.length === 0 && pending.length === 0 && <p className="text-dim text-[13.5px]">No messages yet.</p>}
+          {msgs?.length === 0 && voice.rows.length === 0 && pending.length === 0 && <p className="text-dim text-[13.5px]">No messages yet.</p>}
           <DotOrigin.Provider value={readOnly ? undefined : c.id}>
           <DuetSendContext.Provider value={duetSend}>
             {blocks(msgs ?? []).map((b, i) =>
-              b.kind === "tools" ? <Steps key={i} lines={b.lines} /> : <Bubble key={i} m={b.m} speakId={replyKey(c.id, b.m.at, i)} speakSource={{ label: c.name || c.id, chat: { id: c.id, session_id: c.session_id } }} />,
+              b.kind === "tools" ? <Steps key={i} lines={b.lines} /> : b.m.origin === "voice"
+                ? <Spoken key={i} role={b.m.role} text={b.m.text} />
+                : b.m.origin === "work" ? <details key={i}>
+                  <summary className="cursor-pointer text-xs text-dim">Codex work</summary>
+                  <Bubble m={b.m} />
+                </details> : <Bubble key={i} m={b.m} speakId={replyKey(c.id, b.m.at, i)} speakSource={{ label: c.name || c.id, chat: { id: c.id, session_id: c.session_id } }} />,
             )}
           </DuetSendContext.Provider>
           </DotOrigin.Provider>
+          {voice.rows.map((row, i) => <Spoken key={i} role={row.role} text={row.text} />)}
           {pending.map((p) => (
             <div key={p.key} className={clsx(p.state === "failed" && "opacity-90")}>
               <Bubble m={{ role: "user", text: p.text, at: "" }} note={p.idleOnly && (p.state === "waiting" || p.state === "sending") ? "Queued for the next Codex turn" : OUT_NOTE[p.state]} />
@@ -631,6 +639,8 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
             enabled={personal && !blocked && !planner.enabled && !changing}
             canTalk={!!msgs && !pending.length && !att.busy && !att.files.length}
             host={{
+              beginCaptions: voice.begin,
+              caption: voice.caption,
               openClaude: () => api.openUrl("https://claude.ai/new"),
               microphone: async () => (await api.voiceGet()).settings.mic,
               ready: () => ensureSpeech(STT_TOOL, 45000),
@@ -1985,7 +1995,7 @@ export function ChatsView() {
       {closingCodex && <CodexClose key={closingCodex.id} chat={closingCodex}
         lastReply={async () => {
           const conversation = await api.sessionRead(closingCodex.session_id, closingCodex.cwd);
-          return [...conversation.messages].reverse().find(m => m.role === "assistant")?.text ?? "";
+          return [...conversation.messages].reverse().find(m => !m.origin && m.role === "assistant")?.text ?? "";
         }}
         check={() => blockCodexClose(closingCodex)}
        cancel={() => setClosingCodex(null)}

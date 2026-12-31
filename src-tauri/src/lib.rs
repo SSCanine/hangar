@@ -263,6 +263,7 @@ pub fn run() {
             chats::codex_chat_new,
             chats::codex_chats_list,
             chats::codex_session_read,
+            chats::codex_timeline,
             chats::codex_session_stamp,
             chats::codex_chat_send,
             chats::codex_chat_stop,

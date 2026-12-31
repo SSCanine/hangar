@@ -155,8 +155,8 @@ export const api = {
   chatsSend: (id: string, sessionId: string, cwd: string, name: string, text: string, idleOnly = false): Promise<SentResult> =>
     inTauri ? id.startsWith("codex:") ? invoke("codex_chat_send", { id, text, idleOnly }) : invoke("chats_send", { id, sessionId, cwd, name, text }) : Promise.resolve({ id, session_id: sessionId, queued: false }),
   /** A Claude Code transcript as you / Claude messages, with tool calls as short lines. */
-  sessionRead: (sessionId: string, cwd: string): Promise<ClaudeConversation> =>
-    inTauri ? sessionId.startsWith("codex:") ? invoke("codex_session_read", { id: sessionId, limit: 400, tools: true }) : invoke("session_read", { sessionId, cwd, limit: 400, tools: true }) : Promise.resolve(mockConversation(sessionId)),
+  sessionRead: (sessionId: string, cwd: string, timeline = false): Promise<ClaudeConversation> =>
+    inTauri ? sessionId.startsWith("codex:") ? invoke(timeline ? "codex_timeline" : "codex_session_read", { id: sessionId, limit: 400, tools: true }) : invoke("session_read", { sessionId, cwd, limit: 400, tools: true }) : Promise.resolve(mockConversation(sessionId)),
   /** [size, modified ms] of a transcript, or null before it exists. Cheap enough to poll. */
   sessionStamp: (sessionId: string, cwd: string): Promise<[number, number] | null> =>
     inTauri ? sessionId.startsWith("codex:") ? invoke("codex_session_stamp", { id: sessionId }) : invoke("session_stamp", { sessionId, cwd }) : Promise.resolve([1, 1]),

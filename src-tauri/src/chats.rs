@@ -443,6 +443,13 @@ pub async fn codex_chats_list() -> Result<Vec<ChatSession>, String> {
 }
 
 #[tauri::command]
+pub async fn codex_timeline(app: tauri::AppHandle, id: String, limit: Option<usize>, tools: Option<bool>) -> Result<Value, String> {
+    let private = crate::crew_app::voice_private(app, id.clone(), id.clone()).await.is_ok();
+    tauri::async_runtime::spawn_blocking(move || codex_chat::read_timeline(&id, limit.unwrap_or(400), tools.unwrap_or(false), private))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn codex_session_read(id: String, limit: Option<usize>, tools: Option<bool>) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || codex_chat::read(&id, limit.unwrap_or(400), tools.unwrap_or(false)))
         .await.map_err(|e| e.to_string())?
