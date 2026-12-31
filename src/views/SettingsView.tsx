@@ -1,6 +1,7 @@
+import { SoundPickerView } from "./SoundPickerView";
 import { AssistantAccounts } from "../components/AssistantAccounts";
 import clsx from "clsx";
-import { Bell, BellRing, CheckCircle2, FolderOpen, MessagesSquare, Play, Plus, Send, Trash2, Volume2, X, XCircle } from "lucide-react";
+import { AudioLines, Bell, BellRing, CheckCircle2, FolderOpen, MessagesSquare, Play, Plus, Send, Trash2, Volume2, X, XCircle } from "lucide-react";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useState } from "react";
 import { api, errText, type ChatMode } from "../lib/api";
@@ -181,6 +182,18 @@ function DuetSettingsCard() {
 
 export function SettingsView() {
   const s = useStore();
+  const [pickerOpen, setPickerOpen] = useState(false);
+  useEffect(() => {
+    // Older windows may still have the former standalone view saved.
+    if (s.view.type === "soundpicker") {
+      s.go({type:"settings", section:"soundpicker"});
+      return;
+    }
+    if (s.view.type !== "settings" || s.view.section !== "soundpicker") return;
+    setPickerOpen(true);
+    const frame = requestAnimationFrame(() => document.getElementById("settings-sound-picker")?.scrollIntoView({block:"start"}));
+    return () => cancelAnimationFrame(frame);
+  }, [s.view, s.go]);
   const { set } = s;
   const [voices, setVoices] = useState<string[]>([]);
   // "missing" = no voice server answered and Hangar couldn't start one, so read-aloud can't work yet.
@@ -337,6 +350,21 @@ export function SettingsView() {
         </section>
         <VoiceHotkeyCard />
 
+        <section id="settings-sound-picker" className="scroll-mt-5 rounded-2xl border border-line bg-panel/50 p-6 mb-5">
+          <h2>
+            <button type="button" aria-expanded={pickerOpen} aria-controls="sound-picker-tools"
+              onClick={() => {
+                setPickerOpen(!pickerOpen);
+                if (pickerOpen && s.view.type === "settings" && s.view.section) s.go({type:"settings"});
+              }}
+              className="flex items-center gap-2.5 w-full text-left font-semibold text-[17px] hover:text-gold">
+              <AudioLines size={18} className="text-gold" /> Sound picker
+              <span aria-hidden="true" className="ml-auto font-normal text-gold text-[13px]">{pickerOpen ? "Hide" : "Open"}</span>
+            </button>
+          </h2>
+          <div id="sound-picker-tools" hidden={!pickerOpen}>{pickerOpen && <SoundPickerView />}</div>
+          {!pickerOpen && <p className="text-[13.5px] text-dim mt-2">Find, preview and add sounds to a project.</p>}
+        </section>
         <Card icon={<BellRing size={18} className="text-gold" />} title="Chat sounds">
           <ChatSoundsCard />
         </Card>

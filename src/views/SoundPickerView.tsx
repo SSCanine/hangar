@@ -94,12 +94,11 @@ export function SoundPickerView() {
   const browse = () => void pickFile({ directory: true, defaultPath: project || undefined }).then((d) => typeof d === "string" && setProject(d));
 
   return (
-    <div className="absolute inset-0 flex flex-col">
+    <div className="flex flex-col max-h-[65vh] min-h-0">
       <div className="flex-1 overflow-y-auto min-h-0">
-        <div className="max-w-3xl mx-auto px-6 pt-10 pb-8">
-          <h1 className="text-[26px] font-semibold">Sound picker</h1>
+        <div className="pt-3 pb-1 pr-1">
           <p className="text-dim mt-1 text-[13.5px]">Find a sound, listen to it, then add it to a project.</p>
-          <div role="tablist" className="flex gap-1.5 mt-5 mb-4">
+          <div role="tablist" aria-label="Sound source" className="flex flex-wrap gap-1.5 mt-5 mb-4">
             {([["mine", "My sounds", AudioLines], ["make", "Make one", Wand2], ["online", "Free sounds online", Globe]] as const).map(([id, label, Icon]) => (
               <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={clsx("h-9 px-3.5 rounded-lg text-[13.5px] flex items-center gap-2", tab === id ? "bg-raise text-moon" : "text-dim hover:text-moon hover:bg-raise/50")}>
                 <Icon size={15} /> {label}

@@ -149,7 +149,7 @@ export type View =
   | { type: "calendar" }
   | { type: "tasks" }
   | { type: "soundpicker" }
-  | { type: "settings" };
+  | { type: "settings"; section?: "soundpicker" };
 
 /** A note on the notepad (Notes page and phone page). The first line of `text` is its title. */
 export interface Note {

@@ -1,7 +1,7 @@
 import { openSkydive } from "../../packages/core/skydive";
 import { Orbit } from "lucide-react";
 import { Command } from "cmdk";
-import { Activity, CalendarDays, Bot, FolderKanban, FolderOpen, House, MessageSquarePlus, Plus, RefreshCw } from "lucide-react";
+import { Activity, AudioLines, CalendarDays, Bot, FolderKanban, FolderOpen, House, MessageSquarePlus, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errText } from "../lib/api";
 import { openTool, refreshRegistry } from "../lib/actions";
@@ -146,6 +146,7 @@ export function CommandPalette() {
               { label: "New chat", Icon: MessageSquarePlus, act: () => set({ dockOpen: true, activeConv: null }) },
               { label: "Add a tool", Icon: Plus, act: () => set({ editing: { tool: null, open: true } }) },
               { label: "Reload the tool list", Icon: RefreshCw, act: () => refreshRegistry().then(() => toast("Tool list reloaded", "ok")) },
+              { label: "Sound picker", Icon: AudioLines, act: () => go({ type: "settings", section: "soundpicker" }) },
               { label: "Calendar", Icon: CalendarDays, act: () => go({ type: "calendar" }) },
               { label: "All projects", Icon: FolderKanban, act: () => go({ type: "projects" }) },
               { label: "System (CPU, GPU, RAM, drives, network)", Icon: Activity, act: () => go({ type: "system" }) },

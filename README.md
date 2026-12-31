@@ -268,7 +268,7 @@ How it connects: each Hangar has its own key (in `%APPDATA%\app.hangar.desktop\c
 
 **Page previews.** Ask a chat to look at the page it is building. It runs `hangar.exe preview http://localhost:5173/`, you say yes once for that address, and Hangar opens the page in Microsoft Edge without a window and without your sign-ins. The assistant gets pictures at phone, tablet and desktop size and a list of what doesn't fit: sideways scrolling, cut-off text, overlapping or tiny buttons, missing pictures. Only pages on your PC work, and the page can reach only that address (add others with `--also`). Pictures are kept for a week in `previews` in Hangar's app data.
 
-**Sound picker.** Search folders you add, make a simple game sound, or search free sounds on [Openverse](https://openverse.org). Listen, then **Add to project** copies the sound into the project's folder. The author, licence and page of an online sound go in `SOUND-CREDITS.txt` next to it. Check the licence before you publish something with it.
+**Settings > Sound picker.** Search folders you add, make a simple game sound, or search free sounds on [Openverse](https://openverse.org). Listen, then **Add to project** copies the sound into the project's folder. The author, licence and page of an online sound go in `SOUND-CREDITS.txt` next to it. Check the licence before you publish something with it.
 
 **Files in replies.** Click a file or folder an assistant names in a reply. Documents, pages, pictures, sound and video open in their own app. Programs, scripts and everything else only show in Explorer. Right-click to show it in Explorer or copy its path. A crossed-out one isn't on this PC. Network paths and files named in a friend's shared chat are not clickable.
 

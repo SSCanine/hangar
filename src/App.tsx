@@ -23,7 +23,6 @@ import { CrewView } from "./views/CrewView";
 import { NotesView } from "./views/NotesView";
 import { CalendarView, CalendarAlerts } from "./views/CalendarView";
 import { TasksView } from "./views/TasksView";
-import { SoundPickerView } from "./views/SoundPickerView";
 import { CodexAsks } from "./components/CodexAsks";
 import { CrewHeld } from "./components/CrewHeld";
 import { crew } from "./lib/crew";
@@ -313,14 +312,13 @@ export default function App() {
           {registry && view.type === "home" && <HomeView />}
           {registry && view.type === "theme" && <ThemeView id={view.id} />}
           {view.type === "projects" && <ProjectsView />}
-          {view.type === "settings" && <SettingsView />}
+          {(view.type === "settings" || view.type === "soundpicker") && <SettingsView />}
           {view.type === "system" && <SystemView />}
           {view.type === "chats" && <ChatsView />}
           {view.type === "crew" && <CrewView />}
           {view.type === "notes" && <NotesView />}
           {view.type === "calendar" && <CalendarView />}
           {view.type === "tasks" && <TasksView />}
-          {view.type === "soundpicker" && <SoundPickerView />}
           <ToolHost />
           {registry && view.type === "tool" && !registry.tools.some((t) => t.id === view.id) && (
             <div className="p-10 text-dim">That tool isn't in the tool list ({registryPath}).</div>

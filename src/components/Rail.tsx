@@ -1,7 +1,7 @@
 import { openSkydive } from "../../packages/core/skydive";
 import { Orbit, ArrowUpRight as LaunchArrow } from "lucide-react";
 import clsx from "clsx";
-import { AudioLines, CalendarDays, FolderKanban, House, ListTodo, MessagesSquare, Plus, Settings, Star, StickyNote, Users, X } from "lucide-react";
+import { CalendarDays, FolderKanban, House, ListTodo, MessagesSquare, Plus, Settings, Star, StickyNote, Users, X } from "lucide-react";
 import { openMenu } from "./ContextMenu";
 import { useStore, toolById } from "../lib/store";
 import { useShallow } from "zustand/react/shallow";
@@ -72,9 +72,6 @@ export function Rail() {
               {myTasks}
             </span>
           )}
-        </RailButton>
-        <RailButton active={view.type === "soundpicker"} onClick={() => go({ type: "soundpicker" })}>
-          <AudioLines size={16} /> Sound picker
         </RailButton>
         <RailButton active={view.type === "crew"} onClick={() => go({ type: "crew" })}>
           <Users size={16} /> <span className="flex-1">Crew</span>
