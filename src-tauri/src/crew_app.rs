@@ -292,6 +292,13 @@ pub async fn crew_remove(app: tauri::AppHandle, peer: String) -> Result<(), Stri
 }
 
 // The saved links matter even when Crew is turned off or still starting.
+pub(crate) fn personal_chat(app: &tauri::AppHandle, id: &str, session: &str) -> bool {
+    let Ok(state) = crew::store::load(&app.state::<CrewState>().dir) else { return false };
+    !state.shares.iter().filter_map(|s| s.chat.as_ref())
+        .chain(state.joined.iter().filter_map(|s| s.chat.as_ref()))
+        .any(|c| c.id == id || (!session.is_empty() && c.session_id == session))
+}
+
 #[tauri::command]
 pub async fn voice_private(app: tauri::AppHandle, id: String, session: String) -> Result<(), String> {
     let dir = app.state::<CrewState>().dir.clone();

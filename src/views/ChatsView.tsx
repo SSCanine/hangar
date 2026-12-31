@@ -8,6 +8,8 @@ import { DotMailDialog, DotInbox, DotOrigin, DotBriefs } from "../components/Dot
 import { DotChoices, DotComposer } from "../components/DotControls";
 import { requestDotCard, type DotSlot } from "../lib/dotCore";
 import { CrewFile } from "../components/CrewFile";
+import { AskChat, focusChat, LinkedCard, TargetPicker, usePlans } from "../components/ChatLinks";
+import { accountName, currentTarget, levels, linkedMessage, type Target } from "../lib/linkedChat";
 import { ProfilePicker } from "../components/AssistantAccounts";
 import { profileForChat, useCodexProfile } from "../lib/codexProfile";
 import { wheelTypesArrows } from "../lib/termWheel";
@@ -234,6 +236,8 @@ function Steps({ lines }: { lines: string[] }) {
 function Bubble({ m, note, speakId, speakSource }: { m: ClaudeMessage; note?: string; speakId?: string; speakSource?: SpeechSource }) {
   if (m.role === "user") {
     // Files sent with the message show as pictures and chips, not as a list of paths.
+    const linked = linkedMessage(stripPasted(m.text));
+    if (linked) return <LinkedCard message={linked}/>;
     const said = splitAttached(stripPasted(m.text));
     return (
       <div className="flex flex-col items-end gap-1.5">
@@ -363,13 +367,13 @@ const OUT_NOTE: Record<OutItem["state"], string> = {
 };
 
 /** The chat view of a session: its transcript as bubbles (live while it runs) and a box to reply. */
-function Effort({ value, disabled, change }: { value: string; disabled: boolean; change: (value: string) => void }) {
+function Effort({ value, disabled, change, claude = false }: { value: string; disabled: boolean; change: (value: string) => void; claude?: boolean }) {
   return <label className="flex gap-2 items-center text-xs text-dim" title="Applies to the next turn. Supported levels depend on your model. Higher effort uses more of your limit.">
     Effort
     <select className="h-8 px-2 bg-night border border-line rounded-lg text-moon" disabled={disabled}
       value={value} onChange={e => change(e.target.value)}>
       <option value="">Default</option>
-      {["low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map(e => <option key={e}>{e}</option>)}
+      {levels(claude).map(e => <option key={e}>{e}</option>)}
     </select>
   </label>;
 }
@@ -458,10 +462,39 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
   const lastIsYou = pending.some((p) => p.state !== "failed" && p.state !== "unconfirmed") || msgs?.[msgs.length - 1]?.role === "user";
   const working = (c.running && c.status === "busy") || (lastIsYou && c.running && !isCodex(c));
   const codexBusy = isCodex(c) && working;
+  const own = currentTarget(c.id);
+  const [target, setTarget] = useState<Target>(own);
+  const [level, setLevel] = useState(c.effort ?? "");
+  const [asking, setAsking] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const plans = usePlans(!!voiceAllowed);
+  const personal = !!voiceAllowed && !readOnly;
+  const changing = target !== own || (own === "claude" && level !== (c.effort ?? ""));
+  const switching = useRef(false);
+  const ordinary = useMemo(() => msgs?.filter(m=>m.role !== "user" || !linkedMessage(stripPasted(m.text))) ?? null, [msgs]);
+  useEffect(() => {
+    setTarget(own);
+    setLevel(c.effort ?? "");
+    setAsking(false);
+  }, [own, c.id, c.session_id, c.effort]);
+  async function continueWith(text: string) {
+    if (switching.current || !personal || working || pending.length || blocked || planner.enabled) return;
+    switching.current = true;
+    setMoving(true);
+    try {
+      const id = await invoke<string>("continue_chat", {id:c.id, session:c.session_id, target, effort:level, text});
+      setDraft(current => current === draft ? "" : current);
+      att.clear();
+      setTarget(own);
+      setLevel(c.effort ?? "");
+      focusChat(id);
+    } catch (e) { useStore.getState().toast(errText(e), "bad"); }
+    finally { switching.current = false; setMoving(false); }
+  }
 
   const planner = usePlanner(c.id, {
     target: { cwd: c.cwd, engine: isCodex(c) ? "codex" : "claude", account: String(profileForChat(c.id) ?? "") },
-    messages: msgs,
+    messages: ordinary,
     blocked: readOnly || blocked || working || !!pending.length,
     send: async text => queue(text),
     planned: text => {
@@ -473,6 +506,7 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
   function send(idleOnly = false) {
     const text = attachBlock(draft, att.files);
     if (!text || readOnly || att.busy) return;
+    if (changing) return void continueWith(text);
     if (planner.intercept(text)) return;
     composer.remember(c.id, draft);
     setDraft("");
@@ -514,10 +548,29 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [c.id]);
 
-  const canDrop = !readOnly && !blocked;
+  const canDrop = !readOnly && !blocked && !moving;
   return (
     <div className="absolute inset-0 flex flex-col" {...(canDrop ? att.dropProps : {})}>
       {canDrop && att.dragging && <DropHint />}
+      {!readOnly && <div className="flex flex-wrap items-center gap-2 border-b border-line bg-panel px-4 py-2 text-xs">
+        {personal && <TargetPicker target={target} plans={plans} disabled={moving || working || !!pending.length || planner.enabled || blocked}
+          pick={next=>{setTarget(next);setLevel(next===own ? c.effort ?? "" : "");setAsking(false);}}/>}
+        {own === "claude" && target === own && personal && <label className="flex items-center gap-1.5 text-dim">
+          <input type="checkbox" checked={!!level} disabled={working || moving || !!pending.length || blocked || planner.enabled}
+            onChange={e=>setLevel(e.target.checked ? "high" : "")}/>Custom effort
+        </label>}
+        {own === target && isCodex(c) ? <ChatEffort key={c.id} c={c}/> : personal &&
+          <Effort claude={target==="claude"} value={level} change={setLevel} disabled={working || moving || !!pending.length || planner.enabled || blocked}/>}
+        {personal && !changing && <button className="ml-auto text-gold hover:underline disabled:opacity-50"
+          disabled={moving || blocked} onClick={()=>setAsking(!asking)}>Ask a chat</button>}
+        {personal && asking && <AskChat chat={c} close={()=>setAsking(false)}/>}
+        {changing && <div className="w-full flex gap-2 text-dim items-center">
+          <span className="flex-1">{moving ? "Opening continuation…" : !personal ? "Select this personal chat to continue." :
+            own===target ? "Your next message starts a Claude continuation at this effort. The original stays available." :
+            "Your next message sends the saved conversation, chat name, ID and folder, excluding tool steps, to " + accountName(target,plans) + ". The original stays available."}</span>
+          <button className="text-gold" disabled={moving} onClick={()=>{setTarget(own);setLevel(c.effort ?? "");}}>Cancel</button>
+        </div>}
+      </div>}
       <div className="flex-1 min-h-0 overflow-y-auto">
         <div className="max-w-3xl mx-auto px-6 py-5 space-y-4">
           {msgs === null && !err && <p className="text-dim text-[13.5px]">Loading the conversation…</p>}
@@ -575,7 +628,7 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
       <div className="border-t border-line px-6 py-3">
         <div className="max-w-3xl mx-auto">
           <VoiceLink key={c.id} id={c.id} session={c.session_id} codex={isCodex(c)} messages={msgs}
-            enabled={!!voiceAllowed && !readOnly && !blocked && !planner.enabled}
+            enabled={personal && !blocked && !planner.enabled && !changing}
             canTalk={!!msgs && !pending.length && !att.busy && !att.files.length}
             host={{
               openClaude: () => api.openUrl("https://claude.ai/new"),
@@ -608,26 +661,26 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
           ) : (
             <>
               <div className="flex flex-wrap items-center gap-1">
-                {isCodex(c) && <ChatEffort key={c.id} c={c} />}
                 {isCodex(c) && <CrewFile local onPick={(v) => setDraft(d => d ? d+"\n\n"+v : v)} />}
                 <button type="button" className="rounded-md px-1.5 py-1 text-xs text-dim hover:text-gold hover:bg-raise disabled:opacity-50"
                   title="Ask this assistant to prepare a Dot review card from your draft or the current proposal. Nothing goes to Dots yet."
-                  disabled={planner.enabled || att.busy || !!att.files.length || working}
+                  disabled={changing || planner.enabled || att.busy || !!att.files.length || working}
                   onClick={() => { queue(requestDotCard(draft)); setDraft(""); }}>
                   Make Dot card
                 </button>
               </div>
-              {planner.card}
+              {!changing && planner.card}
               <DotBriefs origin={c.id} blocked={!!draft || !!att.files.length || att.busy}
                 draft={(text) => setDraft((current) => current || text)} />
               <AttachBar files={att.files} busy={att.busy} onRemove={att.remove} />
               <div className="flex items-end gap-2">
                 <textarea
                   value={draft}
+                  disabled={moving}
                   onChange={(e) => { composer.edited(e.currentTarget); setDraft(e.target.value); }}
                   onPaste={att.onPaste}
                   onKeyDown={(e) => {
-                    if (recallMessage(e, c.id, setDraft, att.busy || !!att.files.length, msgs ?? []) || e.nativeEvent.isComposing) return;
+                    if (recallMessage(e, c.id, setDraft, att.busy || !!att.files.length, ordinary ?? []) || e.nativeEvent.isComposing) return;
                     if (att.onKey(e)) return;
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
@@ -635,10 +688,10 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
                     }
                   }}
                   rows={Math.min(8, Math.max(1, draft.split("\n").length))}
-                  placeholder={codexBusy ? "Steer Codex now, or queue for the next turn" : isCodex(c) ? "Message Codex " + profileForChat(c.id) : c.running ? "Message Claude (drop or paste files to attach)" : "Message Claude to pick this chat back up"}
+                  placeholder={changing ? "Continue with " + accountName(target, plans) : codexBusy ? "Steer Codex now, or queue for the next turn" : isCodex(c) ? "Message Codex " + profileForChat(c.id) : c.running ? "Message Claude (drop or paste files to attach)" : "Message Claude to pick this chat back up"}
                   className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-night border border-line focus:outline-none focus:border-gold resize-none text-[14px]"
                 />
-                {!planner.enabled && codexBusy && (
+                {!changing && !planner.enabled && codexBusy && (
                   <button title="Send as a new turn after this one finishes. Keep Hangar open." onClick={() => send(true)}
                     disabled={(!draft.trim() && !att.files.length) || att.busy}
                     className="h-10 px-3 rounded-xl text-sm text-moon bg-raise disabled:opacity-40">Queue</button>
@@ -646,10 +699,10 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
                 <button
                   title={planner.enabled ? "Make plan (Enter)" : codexBusy ? "Steer Codex now (Enter)" : "Send (Enter)"}
                   onClick={() => void send()}
-                  disabled={(!draft.trim() && !att.files.length) || att.busy}
+                  disabled={moving || (changing && (!personal || working || !!pending.length || planner.enabled)) || (!draft.trim() && !att.files.length) || att.busy}
                   className="min-w-10 px-3 h-10 grid place-items-center rounded-xl bg-gold text-night text-sm font-medium disabled:opacity-40"
                 >
-                  {planner.enabled ? "Plan" : codexBusy ? "Steer" : <Send size={16} />}
+                  {changing ? "Continue" : planner.enabled ? "Plan" : codexBusy ? "Steer" : <Send size={16} />}
                 </button>
               </div>
             </>
@@ -741,13 +794,13 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
         {review ? <p className="text-gold">Review this email and choose the local assistant. Starting the chat will share the text below with that assistant.</p> : <DotChoices select={setDotSlot} disabled={busy} />}
         <div className="grid grid-cols-2 gap-2" role="group" aria-label="Assistant">
           {["Claude", "Codex"].map(label => <button key={label} aria-pressed={engine === label.toLowerCase()}
-            onClick={() => setEngine(label.toLowerCase())}
+            onClick={() => {setEngine(label.toLowerCase()); setEffort("");}}
             className={clsx("rounded-xl py-3 font-medium border", engine === label.toLowerCase() ? "border-gold bg-gold/10 text-gold" : "border-line text-dim hover:text-moon")}>{label}</button>)}
         </div>
-        {engine === "codex" && <div className="flex flex-wrap gap-3">
-          <ProfilePicker disabled={busy} />
-          <Effort value={effort} disabled={busy} change={setEffort} />
-        </div>}
+        <div className="flex flex-wrap gap-3">
+          {engine === "codex" && <ProfilePicker disabled={busy} />}
+          <Effort claude={engine==="claude"} value={effort} disabled={busy} change={setEffort} />
+        </div>
         <p className="text-dim">{engine === "codex" ? "Codex uses your local CLI and the workspace below. Keep Hangar open during a turn." : "Claude Code runs in the background with your local tools."} Sign in under Settings / Assistant accounts.</p>
         {planner.card}
         <textarea

@@ -1,4 +1,4 @@
-//! Read the numeric limit snapshots emitted by local Codex CLI sessions.
+//! Read limit snapshots and recognized plan labels from local Codex CLI sessions.
 //! No credential files, network calls, command output or transcript text reach the UI.
 use serde::Serialize;
 use serde_json::Value;
@@ -20,6 +20,8 @@ pub struct Window {
 pub struct Usage {
     at: i64,
     windows: Vec<Window>,
+    #[serde(default)]
+    plan: Option<String>,
 }
 
 fn window(raw: &Value) -> Option<Window> {
@@ -67,7 +69,14 @@ fn event(line: &[u8]) -> Option<Usage> {
         .filter_map(|key| limits.get(*key).and_then(window))
         .collect();
     windows.sort_by_key(|w| std::cmp::Reverse(w.minutes));
-    (!windows.is_empty()).then_some(Usage { at, windows })
+    let plan = match limits["plan_type"].as_str() {
+        Some("plus") => Some("Plus"),
+        Some("prolite" | "pro_lite" | "pro-lite") => Some("Pro Lite"),
+        Some("pro") => Some("Pro"),
+        Some("free") => Some("Free"),
+        _ => None,
+    }.map(str::to_owned);
+    (!windows.is_empty()).then_some(Usage { at, windows, plan })
 }
 
 fn latest(path: &Path) -> Option<Usage> {
@@ -104,7 +113,7 @@ fn saved(home: &Path) -> Option<Usage> {
     serde_json::from_slice(&fs::read(home.join("last-closed-usage.json")).ok()?).ok()
 }
 
-/// Retain only the latest numeric window readings, never the original event.
+/// Keep the latest limits and recognized plan label without storing the original event.
 pub(crate) fn preserve(home: &Path, transcript: &Path) -> Result<(), String> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -187,6 +196,11 @@ mod tests {
         assert!(!kept.contains("not for display"));
         let answer = parse(&row).unwrap();
         assert_eq!(answer.at, 1767225600);
+        assert_eq!(answer.plan, None);
+        row["payload"]["rate_limits"]["plan_type"] = json!("pro_lite");
+        assert_eq!(parse(&row).unwrap().plan.as_deref(), Some("Pro Lite"));
+        row["payload"]["rate_limits"]["plan_type"] = json!("unrecognized");
+        assert_eq!(parse(&row).unwrap().plan, None);
         assert_eq!(answer.windows[0].minutes, 10080);
         assert_eq!(answer.windows[1].pct, 12.5);
         assert!(!serde_json::to_string(&answer)

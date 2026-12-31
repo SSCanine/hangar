@@ -21,6 +21,7 @@ import { SystemView } from "./views/SystemView";
 import { ChatsView } from "./views/ChatsView";
 import { CrewView } from "./views/CrewView";
 import { NotesView } from "./views/NotesView";
+import { CalendarView, CalendarAlerts } from "./views/CalendarView";
 import { TasksView } from "./views/TasksView";
 import { SoundPickerView } from "./views/SoundPickerView";
 import { CodexAsks } from "./components/CodexAsks";
@@ -317,6 +318,7 @@ export default function App() {
           {view.type === "chats" && <ChatsView />}
           {view.type === "crew" && <CrewView />}
           {view.type === "notes" && <NotesView />}
+          {view.type === "calendar" && <CalendarView />}
           {view.type === "tasks" && <TasksView />}
           {view.type === "soundpicker" && <SoundPickerView />}
           <ToolHost />
@@ -335,6 +337,7 @@ export default function App() {
       <ConfirmDialog />
       <ContextMenu />
       <DotMailSync />
+      <CalendarAlerts />
       <Toasts />
       <CodexAsks />
       <CrewHeld />

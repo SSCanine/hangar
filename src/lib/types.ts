@@ -146,6 +146,7 @@ export type View =
   | { type: "chats" }
   | { type: "crew" }
   | { type: "notes" }
+  | { type: "calendar" }
   | { type: "tasks" }
   | { type: "soundpicker" }
   | { type: "settings" };

@@ -8,6 +8,7 @@ import { api, errText, inTauri, type UpdateState } from "../lib/api";
 import { askedBy, mayDo, RETURN_KEY, restartWaits, returnTo, type ChatRequest } from "../lib/chatRequests";
 import { useReadAll } from "../lib/readAll";
 import { useStore } from "../lib/store";
+import { Destination, usePersonalChats } from "./ChatLinks";
 import { useOtherCard } from "./CrewHeld";
 
 const btn = "h-9 px-4 rounded-lg text-[13.5px] font-medium disabled:opacity-40";
@@ -28,7 +29,8 @@ export function ChatRequests() {
     look();
     if (!inTauri) return;
     const un = listen("hangar://chat-requests", look);
-    return () => void un.then((f) => f());
+    const reply = listen<string>("hangar://chat-reply", e=>toast(e.payload || "Reply delivered to the asking chat.", e.payload ? "bad" : "ok"));
+    return () => { void un.then(f=>f()); void reply.then(f=>f()); };
   }, []);
   // Back in the chat that asked, after the restart.
   useEffect(() => {
@@ -40,6 +42,12 @@ export function ChatRequests() {
   const other = useOtherCard((s) => s.codex);
   const card = cards[0];
   const all = useReadAll(card?.id);
+  const link = card?.kind === "ask" || card?.kind === "send";
+  const {items, error} = usePersonalChats(link ? card.id : undefined);
+  const [selected, pick] = useState("");
+  useEffect(()=>pick(""),[card?.id]);
+  const origin = items.find(c=>c.id === card?.chat);
+  const recipient = items.find(c=>c.id === selected && c.id !== card?.chat);
   useEffect(() => useOtherCard.setState({ request: !!card }), [card]);
   useEffect(() => {
     setArmed(false);
@@ -52,7 +60,10 @@ export function ChatRequests() {
     if (!card || busy) return;
     setBusy(true);
     try {
-      const id = await api.chatRequestAnswer(card.id, allow);
+      const route = origin && recipient ? {session:origin.session_id,target:recipient.id,destination:recipient.session_id} : undefined;
+      if (allow && link && !route) return;
+      const id = await api.chatRequestAnswer(card.id, allow, route);
+      if (allow && link) toast("Message delivered.", "ok");
       setCards((l) => l.filter((c) => c.id !== card.id));
       if (allow && card.kind === "update") setFollow((n) => n + 1);
       if (id) {
@@ -71,7 +82,7 @@ export function ChatRequests() {
   if (other) return null;
   const isNew = card.kind === "new";
   const isLook = card.kind === "preview";
-  const title = isLook ? "Take pictures of this page?" : isNew ? `Start a new ${card.engine === "codex" ? "Codex" : "Claude"} chat?` : card.changes.length ? "Update and restart Hangar?" : "Restart Hangar into the update?";
+  const title = link ? "Message another chat?" : isLook ? "Take pictures of this page?" : isNew ? `Start a new ${card.engine === "codex" ? "Codex" : "Claude"} chat?` : card.changes.length ? "Update and restart Hangar?" : "Restart Hangar into the update?";
   const Icon = isLook ? Eye : isNew ? MessageSquarePlus : Download;
   const engine = card.engine === "codex" ? `Codex ${card.account}` : "Claude";
   return (
@@ -89,7 +100,16 @@ export function ChatRequests() {
           </ul>
           <p className="text-dim mt-3">Hangar opens it in a hidden browser without your sign-ins, takes pictures at phone, tablet and desktop size, and gives them to the assistant. Your yes counts for {card.urls.length > 1 ? "these addresses" : "this address"} until Hangar closes.</p>
         </>
-      ) : isNew ? (
+      ) : link ? <>
+          <p className="mt-2 text-xs text-dim break-words">Source · {origin ? (origin.name || origin.id) + " · " + origin.cwd : "No eligible source"}</p>
+          <p className="my-2 break-words">Requested chat · <bdi>{card.name}</bdi></p>
+          <Destination items={items} source={card.chat} value={selected} pick={pick}/>
+          {error && <p role="alert" className="text-bad">{error}</p>}
+          <div ref={all.box} onScroll={all.onScroll} className="mt-2 p-3 max-h-40 overflow-auto bg-night rounded-xl whitespace-pre-wrap break-words selectable">{card.text}</div>
+          {all.long && !all.read && <p className="text-warn">Read the whole message to continue.</p>}
+          <p className="text-dim mt-2">Each message includes the sending chat’s name, ID and folder and can start a turn.</p>
+          <p className="text-dim mt-2">{card.kind==="ask" ? "The next confirmed answer goes back to the source chat and can start another turn. Keep Hangar open." : "This starts one turn in the selected chat."}</p>
+        </> : isNew ? (
         <>
           <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
             <dt className="text-faint">Folder</dt>
@@ -121,8 +141,8 @@ export function ChatRequests() {
         <button className={clsx(btn, "text-dim hover:text-moon hover:bg-raise")} disabled={busy} onClick={() => void answer(false)}>
           No
         </button>
-        <button className={clsx(btn, "bg-gold text-night")} disabled={!armed || busy || (isNew && !all.read)} onClick={() => void answer(true)}>
-          {busy ? "Starting…" : isLook ? "Take pictures" : isNew ? "Start chat" : card.changes.length ? "Update and restart" : "Restart"}
+        <button className={clsx(btn, "bg-gold text-night")} disabled={!armed || busy || ((isNew || link) && !all.read) || (link && (!origin || !recipient))} onClick={() => void answer(true)}>
+          {busy ? "Starting…" : link ? (card.kind==="ask" ? "Send and return reply" : "Send") : isLook ? "Take pictures" : isNew ? "Start chat" : card.changes.length ? "Update and restart" : "Restart"}
         </button>
       </div>
     </div>

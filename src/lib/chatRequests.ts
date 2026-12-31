@@ -4,7 +4,7 @@
 
 export interface ChatRequest {
   id: string;
-  kind: "new" | "update" | "preview";
+  kind: "new" | "update" | "preview" | "ask" | "send";
   from: string;
   engine: "codex" | "claude" | "";
   account: number;

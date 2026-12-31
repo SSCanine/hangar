@@ -182,7 +182,7 @@ export const api = {
   chatProjectSet: (key: string, project: string | null): Promise<void> => invoke("chat_project_set", { key, project }),
   chatProjectsList: (): Promise<ProjectRef[]> => (inTauri ? invoke("chat_projects_list") : Promise.resolve(mockProjectList())),
   chatEffort: (id: string, effort: string): Promise<void> => inTauri ? invoke("codex_chat_effort", { id, effort }) : Promise.resolve(),
-  chatsNew: (cwd: string, name: string, prompt: string, engine = "claude", profile = 1, effort = ""): Promise<string> => invoke(engine === "codex" ? "codex_chat_new" : "chats_new", { cwd, name, prompt, profile, effort }),
+  chatsNew: (cwd: string, name: string, prompt: string, engine = "claude", profile = 1, effort = ""): Promise<string> => invoke(engine === "codex" ? "codex_chat_new" : "new_claude_chat", { cwd, name, prompt, profile, effort }),
   chatsOpenExternal: (id: string, title: string): Promise<void> => invoke("chats_open_external", { id, title }),
   /** Stops the chat if needed and moves its files to ~/.claude/chat-archive. Returns that folder ("" if nothing was on disk). */
   /** What closing a session would end: whether it runs, and every process it started. */
@@ -218,7 +218,7 @@ export const api = {
   codexWorking: (): Promise<number> => (inTauri ? invoke("codex_working") : Promise.resolve(0)),
   /** What chats ask the owner to allow (components/ChatRequests.tsx). */
   chatRequests: (): Promise<ChatRequest[]> => (inTauri ? invoke("chat_requests") : Promise.resolve(mockRequests())),
-  chatRequestAnswer: (id: string, allow: boolean): Promise<string> => (inTauri ? invoke("chat_request_answer", { id, allow }) : Promise.resolve("")),
+  chatRequestAnswer: (id: string, allow: boolean, route?: {session: string; target: string; destination: string}): Promise<string> => (inTauri ? invoke("chat_request_answer", { id, allow, ...route }) : Promise.resolve("")),
   chatsDone: (id: string, sessionId: string, cwd: string, name: string): Promise<string> =>
     inTauri ? invoke("chats_done", { id, sessionId, cwd, name }) : Promise.resolve(""),
   /** Done, then keeps only a short Haiku note and the usage numbers; the rest goes to the Recycle Bin. */

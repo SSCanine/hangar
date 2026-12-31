@@ -128,9 +128,13 @@ function AccountMeter({profile}: {profile: CodexProfile}) {
           </div>
           <MeterHint bars={bars} />
           {readings.map((w) => (
-            <div key={w.name} className="flex gap-2 items-center py-2 border-t border-line">
+            <div key={w.name} className="flex flex-wrap gap-2 items-center py-2 border-t border-line">
               <MeterCheck bars={bars} metric={w.key} label={w.name} /><b className="num">{w.text}</b>
               <span className="ml-auto text-dim text-[12px]">{w.reset}</span>
+              {w.pct != null && <div role="meter" aria-label={w.name + " used"} aria-valuenow={w.pct}
+                aria-valuemin={0} aria-valuemax={100} className="basis-full rounded-full h-1.5 bg-raise overflow-hidden">
+                <div className="bg-gold h-full" style={{width: w.pct + "%"}} />
+              </div>}
             </div>
           ))}
           <p className="text-dim mt-2">{status}</p>

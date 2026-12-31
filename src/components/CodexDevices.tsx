@@ -1,3 +1,4 @@
+import { count, deviceTotals } from "../lib/deviceTotals";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { errText, inTauri } from "../lib/api";
@@ -21,9 +22,7 @@ type Device = {
 };
 type Summary = { mine: Numbers & { profiles?: Record<string, Numbers> }; peers: Device[] };
 
-function count(n?: Numbers) {
-  return n?.input != null && n.output != null ? n.input + n.output : null;
-}
+const accents = ["bg-gold", "bg-live", "bg-sky-400", "bg-violet-400", "bg-rose-400"];
 
 function Breakdown({ usage }: { usage: Numbers }) {
   const models = Object.entries(usage.models ?? {}).map(([model, [i, o]]) => ({ model, i, o, total: i + o }));
@@ -65,6 +64,7 @@ export function CodexDevices({ profile }: { profile: string }) {
   }
   const rows: Device[] = data ? [{ name: "This PC", peer: "", shared: true, i_share: false, usage: data.mine, error: "" }, ...data.peers] : [];
   rows.sort((a, b) => (count(b.usage) ?? -1) - (count(a.usage) ?? -1));
+  const totals = deviceTotals(rows);
   const local = data?.mine.profiles?.[profile];
   return (
     <div className="mt-3 pt-2 border-t border-line">
@@ -80,11 +80,23 @@ export function CodexDevices({ profile }: { profile: string }) {
           <Breakdown usage={local} />
         </div>}
         <p className="mt-2 font-medium">Devices · all Codex profiles</p>
-        {rows.map(r => {
+        <div className="mt-2 rounded-lg border border-line p-2">
+          <div className="flex items-center justify-between text-xs text-dim gap-2">
+            <span>Total used · 24h</span>
+            <strong className="text-moon num">{totals.total === null ? "No readings" : totals.total.toLocaleString() + " tokens"}</strong>
+          </div>
+          <div className="mt-2 flex h-2.5 overflow-hidden rounded-full bg-raise" aria-hidden="true">
+            {rows.map((r, i) => <span key={r.peer} className={accents[i % accents.length]} style={{ width: (totals.shares[i] ?? 0) + "%" }}/>)}
+          </div>
+          <p className="mt-1 text-[11px] text-dim">Share of reported tokens across devices</p>
+        </div>
+        {rows.map((r, i) => {
           const total = count(r.usage);
           return <div key={r.peer} className="mt-2 border-t border-line pt-1">
             <div className="flex gap-2">
-              <span className="flex-1 truncate">{r.name}</span>
+              {total !== null && <span className={"size-2 rounded-full self-center " + accents[i % accents.length]} />}
+              <span className="flex-1 truncate" title={r.name}>{r.name}</span>
+              {totals.shares[i] != null && <span className="text-dim num">{totals.shares[i]?.toFixed(1)}%</span>}
               <b className="num">{total === null ? (r.error ? "Unavailable" : r.shared ? "No readings" : "Private") : total.toLocaleString() + " tokens"}</b>
             </div>
             {total !== null && r.usage && <>

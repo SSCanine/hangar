@@ -192,9 +192,16 @@ mod windows {
             let id = format!("{:032x}", getrandom::u64().unwrap());
             let mut run = Run::register(id.clone()).unwrap();
             assert!(Run::register(id.clone()).is_err());
-            let mut cmd = Command::new("powershell.exe");
-            cmd.args(["-NoProfile", "-NonInteractive", "-Command",
-                "$p = Start-Process powershell.exe -ArgumentList '-NoProfile -Command Start-Sleep -Seconds 30' -WindowStyle Hidden -PassThru; [Console]::WriteLine($p.Id); Start-Sleep -Seconds 30"]);
+            // Keep both processes alive without requiring a shell to initialize
+            // network drives or load a user profile before the test deadline.
+            let mut cmd = Command::new("node.exe");
+            cmd.args(["-e", r#"
+                const child = require("node:child_process").spawn(process.execPath,
+                    ["-e", "setTimeout(() => {}, 30000)"],
+                    { windowsHide: true, stdio: "ignore" });
+                console.log(child.pid);
+                setTimeout(() => {}, 30000);
+            "#]);
             let (mut child, job) = launch(cmd).unwrap();
             // This fixture never reads stdin. Keep the input pipe full.
             let mut input = child.stdin.take().unwrap();

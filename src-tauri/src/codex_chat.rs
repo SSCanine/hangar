@@ -203,6 +203,10 @@ pub(super) fn by_thread(thread: &str) -> Option<(String, String)> {
     records().ok()?.into_iter().find(|r| r.thread.as_deref() == Some(thread)).map(|r| (r.id, r.name))
 }
 
+pub(super) fn personal(id: &str) -> bool {
+    Record::load(id).is_ok_and(|r| r.partner.is_none() && !r.archived)
+}
+
 pub(super) fn list() -> Result<Vec<ChatSession>, String> {
     let rows = records()?;
     let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
@@ -281,7 +285,7 @@ pub(super) fn read(id: &str, limit: usize, tools: bool) -> Result<Value, String>
                 let Ok(m) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
-                if !tools && m["role"] == "tool" {
+                if m.get("origin").is_some() || (!tools && m["role"] == "tool") {
                     continue;
                 }
                 total += 1;
@@ -365,6 +369,10 @@ pub(super) fn send_if(id: &str, text: &str, still: &dyn Fn() -> bool) -> Result<
 }
 
 pub(super) const BUSY: &str = "Codex is still working. Kept for the next turn.";
+
+pub(super) fn send_personal(id: &str, text: &str, still: &dyn Fn() -> bool) -> Result<(), String> {
+    submit(id, None, text, true, still)
+}
 
 pub(super) fn send_when_idle(id: &str, text: &str) -> Result<(), String> {
     submit(id, None, text, true, &|| true)

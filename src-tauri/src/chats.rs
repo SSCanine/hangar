@@ -8,6 +8,8 @@
 use crate::sessions;
 #[path = "codex_chat.rs"]
 pub(crate) mod codex_chat;
+#[path = "chat_links.rs"]
+pub(crate) mod links;
 
 pub(crate) fn crew_codex_lines(id: &str, session: &str) -> Result<Vec<crew::ChatLine>, String> {
     if id != session || !codex_chat::valid_id(id) ||
@@ -334,7 +336,9 @@ fn build(list: Vec<Value>) -> Vec<ChatSession> {
             };
             let updated = job.as_ref().map(|j| ms(&j["updatedAt"])).filter(|v| *v > 0).unwrap_or_else(|| ms(&a["startedAt"]));
             Some(ChatSession {
-                effort: String::new(),
+                effort: job.as_ref().and_then(|j| j["respawnFlags"].as_array())
+                    .and_then(|a| a.windows(2).find(|p| p[0] == "--effort"))
+                    .and_then(|p| p[1].as_str()).unwrap_or_default().to_owned(),
                 session_id: pick("sessionId"),
                 name: pick("name"),
                 cwd: pick("cwd"),
@@ -609,12 +613,22 @@ pub(crate) fn done_blocking(id: &str, session_id: &str, cwd: &str, name: &str) -
 /// Starts a new background session in `cwd` and returns its id.
 #[tauri::command]
 pub async fn chats_new(cwd: String, name: String, prompt: String) -> Result<String, String> {
+    claude_start(cwd, name, prompt, String::new(), None).await
+}
+
+async fn claude_start(cwd: String, name: String, prompt: String, effort: String, resume: Option<String>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        if !links::claude_level(&effort) { return Err("Unsupported Claude effort.".into()); }
         let dir = workspace(&cwd)?;
         let mut c = crate::accounts::cli("claude")?;
         #[cfg(windows)]
         c.creation_flags(CREATE_NO_WINDOW);
         c.current_dir(&dir).arg("--bg").args(mode_flags()).args(note_flags(&dir));
+        if !effort.is_empty() { c.args(["--effort", &effort]); }
+        if let Some(sid) = resume {
+            if !valid(&sid) { return Err("Invalid conversation.".into()); }
+            c.args(["--resume", &sid, "--fork-session"]);
+        }
         if !name.trim().is_empty() {
             c.args(["-n", name.trim()]);
         }
