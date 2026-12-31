@@ -254,6 +254,7 @@ pub fn run() {
             chats::chats_stop,
             accounts::assistant_login,
             accounts::codex_connected,
+            chats::codex_chat::codex_profile_address,
             codex_meter::codex_usage,
             chats::codex_chat_effort,
             chats::links::continue_chat,

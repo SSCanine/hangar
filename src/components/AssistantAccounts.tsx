@@ -3,13 +3,50 @@ import { useEffect, useState } from "react";
 import { inTauri } from "../lib/api";
 import { chooseProfile, useCodexProfile, type CodexProfile } from "../lib/codexProfile";
 
+// Sign-in details live only for the lifetime of the visible control.
+export function ProfileAddress({ profile }: { profile: CodexProfile }) {
+  const [address, setAddress] = useState<string | null>();
+  const [shared, setShared] = useState(false);
+  const alternate = profile === 1 ? 2 : 1;
+  useEffect(() => {
+    let sequence = 0;
+    async function identify() {
+      const attempt = ++sequence;
+      setAddress(undefined);
+      setShared(false);
+      const read = (slot: number) => inTauri
+        ? invoke<string | null>("codex_profile_address", { profile: slot }).catch(() => null)
+        : Promise.resolve(null);
+      const selected = await read(profile);
+      if (sequence !== attempt) return;
+      setAddress(selected);
+      if (!selected) return;
+      const second = await read(alternate);
+      if (sequence === attempt) setShared(second?.toLowerCase() === selected.toLowerCase());
+    }
+    void identify();
+    window.addEventListener("focus", identify);
+    return () => {
+      sequence++;
+      window.removeEventListener("focus", identify);
+    };
+  }, [profile, alternate]);
+  return <div role="status" className="min-w-0 basis-full text-xs text-dim">
+    {address ? <>Signed in as <bdi className="break-all select-text text-moon">{address}</bdi></>
+      : address === undefined ? "Checking account..." : "Email unavailable"}
+    {shared && <p className="text-gold mt-1">Codex {alternate} uses this email too.</p>}
+  </div>;
+}
+
 export function ProfilePicker({ disabled = false }: { disabled?: boolean }) {
   const profile = useCodexProfile();
-  return <div role="group" aria-label="Codex account" className="flex gap-2">
+  return <div className="flex flex-col gap-1.5 min-w-0"><div role="group" aria-label="Codex account" className="flex gap-2">
     {([1, 2] as const).map(n =>
       <button key={n} disabled={disabled} aria-pressed={profile === n}
         className="border rounded-lg px-3 py-1.5 text-[13px] border-line aria-pressed:text-gold aria-pressed:border-gold aria-pressed:bg-gold/10"
         onClick={() => chooseProfile(n)}>Codex {n}</button>)}
+  </div>
+    {!disabled && <ProfileAddress key={profile} profile={profile} />}
   </div>;
 }
 

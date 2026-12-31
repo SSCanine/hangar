@@ -1,3 +1,4 @@
+import { ProfileAddress } from "./AssistantAccounts";
 import { MeterCheck, MeterHint, useMeterBars } from "./MeterBars";
 import { windowKey } from "../lib/usageLimits";
 import { CodexDevices } from "./CodexDevices";
@@ -40,6 +41,7 @@ function AccountMeter({profile}: {profile: CodexProfile}) {
   const go = useStore((s) => s.go);
   const root = useRef<HTMLDivElement>(null);
   const pending = useRef(false);
+  const [revision, setRevision] = useState(0);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [usage, setUsage] = useState<Usage | null>(null);
@@ -121,11 +123,12 @@ function AccountMeter({profile}: {profile: CodexProfile}) {
         <section role="dialog" aria-label="Codex usage" className="absolute top-full left-1/2 -translate-x-1/2 mt-2 z-[90] w-[330px] max-h-[80vh] overflow-y-auto bg-panel rounded-xl shadow-xl border border-line p-4 text-[13px]">
           <div className="flex items-center gap-3 mb-3">
             <b className="flex-1 text-moon">Codex {profile} usage</b>
-            <button onClick={() => void refresh()} disabled={busy} title="Read latest local usage" aria-label="Refresh local usage">
+            <button onClick={() => { setRevision((n) => n + 1); void refresh(); }} disabled={busy} title="Read latest local usage" aria-label="Refresh local usage">
               <RefreshCw size={15} className={busy ? "animate-spin" : ""} />
             </button>
             <button onClick={() => setOpen(false)} aria-label="Close Codex usage"><X size={16} /></button>
           </div>
+          <ProfileAddress key={revision} profile={profile} />
           <MeterHint bars={bars} />
           {readings.map((w) => (
             <div key={w.name} className="flex flex-wrap gap-2 items-center py-2 border-t border-line">

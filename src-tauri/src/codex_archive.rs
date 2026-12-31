@@ -87,6 +87,38 @@ impl Connection {
     }
 }
 
+fn profile_address(response: &Value) -> Option<String> {
+    let account = response.get("account")?;
+    if account["type"] != "chatgpt" {
+        return None;
+    }
+    let address = account["email"].as_str()?.trim();
+    let (local, host) = address.split_once('@')?;
+    if local.is_empty() || host.is_empty() || host.contains('@')
+        || address.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    Some(address.to_string())
+}
+
+pub(super) fn read_address(slot: u8) -> Option<String> {
+    let mut connection = Connection::open(slot).ok()?;
+    let response = connection
+        .request("account/read", json!({"refreshToken": false}))
+        .ok()?;
+    profile_address(&response)
+}
+
+#[test]
+fn profile_address_requires_a_signed_in_user() {
+    let example = json!({"account":{"type":"chatgpt","email":"alex@example.com"}});
+    assert_eq!(profile_address(&example).as_deref(), Some("alex@example.com"));
+    assert!(profile_address(&json!({"account":null})).is_none());
+    assert!(profile_address(&json!({"account":{"type":"apiKey"}})).is_none());
+    assert!(profile_address(&json!({"account":{"type":"chatgpt","email":"  "}})).is_none());
+}
+
 fn matching_file(home: &Path, thread: &str, metadata: &Value) -> Result<PathBuf, String> {
     let why = "Could not confirm this chat's own idle Codex transcript.";
     if metadata["id"] != thread

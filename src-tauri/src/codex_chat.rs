@@ -1045,6 +1045,19 @@ fn finish_worker(mut r: Record, mut session: Session, result: Result<bool, Strin
 use crate::close_review::{self as review, Approval, Review};
 #[path = "codex_archive.rs"]
 mod archive_files;
+
+// Account labels are for the local desktop only. Never include them in chat metadata.
+#[tauri::command]
+pub async fn codex_profile_address(window: tauri::WebviewWindow, profile: u8) -> Option<String> {
+    if window.label() != "main" || !matches!(profile, 1 | 2) {
+        return None;
+    }
+    tauri::async_runtime::spawn_blocking(move || archive_files::read_address(profile))
+        .await
+        .ok()
+        .flatten()
+}
+
 fn build_key(id: &str) -> String {
     if !valid_id(id) {
         return String::new();
