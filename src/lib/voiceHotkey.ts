@@ -16,11 +16,27 @@ export interface VoiceSettings {
   sounds: boolean;
   /** Names to spell right, or "heard => meant" fixes. */
   vocabulary: string[];
+  /** Ends a recording or a voice call without sending; "" = none. */
+  stop_hotkey: string;
+  /** Days spoken messages are kept: 0 = not at all, -1 = until deleted. */
+  keep_days: number;
+  /** Where they are kept; "" = Hangar's own data folder. */
+  keep_dir: string;
 }
 
 export interface VoiceStatus {
   settings: VoiceSettings;
   error: string | null;
+  /** The folder spoken messages are in right now. */
+  folder: string;
+}
+
+/** What Learn came to (voice.rs). */
+export interface HotkeyCheck {
+  combo: string | null;
+  cancelled: boolean;
+  error: string | null;
+  warning: string | null;
 }
 
 export const VOICE_SERVER = "http://127.0.0.1:3621";
@@ -36,9 +52,13 @@ export const VOICE_DEFAULTS: VoiceSettings = {
   read_back: true,
   sounds: true,
   vocabulary: [],
+  stop_hotkey: "F9",
+  keep_days: 7,
+  keep_dir: "",
 };
 
-export const VOICE_KEYS = ["Ctrl+Alt+Space", "Ctrl+Shift+Space", "Alt+Backquote", "F13", "Ctrl+Alt+V"];
+export const VOICE_KEYS = ["Ctrl+Alt+Space", "Ctrl+Shift+Space", "MediaPlayPause", "F13"];
+export const STOP_KEYS = ["F9", "F10", "Pause", ""];
 
 export const VOICE_DELAYS = [
   { ms: 0, name: "Right away" },

@@ -40,6 +40,9 @@ import { spokenWatch } from "./lib/spokenWatch";
 import { refreshRegistry, refreshStatus, refreshTasks } from "./lib/actions";
 import { useStore } from "./lib/store";
 import { pushMachine } from "./lib/sysHistory";
+import { addVoiceDraft } from "./lib/voiceDraft";
+import { draftOf, putDraft } from "./lib/drafts";
+import { conversation } from "../packages/core/skydive";
 import { cueUrl, VOICE_WATCH_MS } from "./lib/voiceHotkey";
 
 function usePolling() {
@@ -87,11 +90,20 @@ function useVoiceHotkey() {
     });
     const sent = listen<{ session_id: string; queued?: string | null; at?: number }>("hangar://voice-sent", (e) =>
       voiceWatch.said(e.payload.session_id, e.payload.queued, Date.now(), e.payload.at));
+    // A call that was on when this page was loaded again is over.
+    void api.voiceCallOn(false).catch(() => {});
+    const draft = listen<string>("hangar://voice-draft", (e) => {
+      const seen = addVoiceDraft(e.payload, { read: () => draftOf("new-chat")?.text ?? "", write: (text) => putDraft("new-chat", { text }) });
+      if (!seen) useStore.getState().toast("What you said is waiting in New chat", "info");
+    });
+    const hangUp = listen("hangar://voice-stop-call", () => conversation.current?.close());
     const wrote = listen<{ id: string; session_id: string }>("hangar://wrote-to", (e) => speech.movedOn(e.payload.id, e.payload.session_id));
     return () => {
       void sound.then((f) => f());
       void sent.then((f) => f());
       void wrote.then((f) => f());
+      void hangUp.then((f) => f());
+      void draft.then((f) => f());
     };
   }, []);
 }

@@ -10,15 +10,25 @@
 //! ignored by on_hotkey (`held`).
 //!
 //! "Set button" in Settings arms a capture: the next key or mouse button pressed (not Esc,
-//! not the left or right click) becomes its name, and is eaten so it doesn't fire in Hangar.
+//! not the left or right click) becomes its name, caught as it goes down (holding it is fine).
+//! A modifier waits a moment in case another key follows (combo.rs `SinglePick`).
+//!
+//! "Learn" on the main hotkey arms a chord capture the same way: every key goes to
+//! combo.rs `Learner` until the combo is let go or held steady. While either capture runs the
+//! hook eats the keys, so Hangar's own hotkey, another app's hotkey, the Start menu and the
+//! webview never see them. A key whose press was eaten also has its release eaten, even after
+//! the capture ended, so nothing gets a stray release (a lone Win or Alt up, or a mouse
+//! back-button up that would navigate the webview).
 //!
 //! Hook callbacks must return within the LowLevelHooksTimeout or Windows drops the hook, so
 //! they only compare numbers and hand events to a worker thread over a channel.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::combo::{self, Learned, Learner, Pick, SinglePick, Step};
 
 use tauri::AppHandle;
 #[cfg(not(test))]
@@ -115,18 +125,33 @@ pub fn warning_for(b: Button) -> Option<&'static str> {
 enum Ev {
     Down,
     Up,
-    Captured(Button),
+    /// A press or release grabbed during a capture.
+    Grab(Button, bool),
 }
+
+/// What a waiting capture receives.
+enum GrabMsg {
+    Press(Button, bool),
+    Cancel,
+}
+
+const MODE_OFF: u8 = 0;
+/// "Set button": one key or mouse button.
+const MODE_SINGLE: u8 = 1;
+/// "Learn": a keyboard chord (mouse buttons pass through).
+const MODE_CHORD: u8 = 2;
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static TX: OnceLock<Mutex<Sender<Ev>>> = OnceLock::new();
 /// Bound button, encoded: 0 = none, 1..=255 = virtual key, 0x1000 + n = mouse button n.
 static BOUND: AtomicU32 = AtomicU32::new(0);
-static CAPTURING: AtomicBool = AtomicBool::new(false);
+static MODE: AtomicU8 = AtomicU8::new(MODE_OFF);
+/// Buttons whose press the hook ate during a capture: their release is eaten too.
+static EATEN: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 /// Down seen for the bound button (so an Up without a Down, e.g. bound while held, is ignored).
 static DOWN: AtomicBool = AtomicBool::new(false);
 static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
-static CAPTURE_WAIT: Mutex<Option<Sender<Button>>> = Mutex::new(None);
+static GRAB_WAIT: Mutex<Option<Sender<GrabMsg>>> = Mutex::new(None);
 /// Tests: receives each press (true) and release (false) instead of the voice code.
 #[cfg(test)]
 static OBSERVER: Mutex<Option<Sender<bool>>> = Mutex::new(None);
@@ -139,6 +164,32 @@ fn encode(b: Option<Button>) -> u32 {
         Some(Button::Mouse(MouseBtn::X1)) => 0x1002,
         Some(Button::Mouse(MouseBtn::X2)) => 0x1003,
     }
+}
+
+fn eaten_mark(b: Button, on: bool) {
+    let i = combo::bit_of(b);
+    let m = 1u64 << (i % 64);
+    if on {
+        EATEN[i / 64].fetch_or(m, Ordering::SeqCst);
+    } else {
+        EATEN[i / 64].fetch_and(!m, Ordering::SeqCst);
+    }
+}
+
+fn eaten_is(b: Button) -> bool {
+    let i = combo::bit_of(b);
+    EATEN[i / 64].load(Ordering::SeqCst) & (1u64 << (i % 64)) != 0
+}
+
+/// Clears the mark and says whether it was set.
+fn eaten_take(b: Button) -> bool {
+    let i = combo::bit_of(b);
+    let m = 1u64 << (i % 64);
+    EATEN[i / 64].fetch_and(!m, Ordering::SeqCst) & m != 0
+}
+
+fn eaten_any() -> bool {
+    EATEN.iter().any(|w| w.load(Ordering::SeqCst) != 0)
 }
 
 fn send(ev: Ev) {
@@ -154,25 +205,141 @@ pub fn set(app: &AppHandle, button: Option<Button>) {
     DOWN.store(false, Ordering::SeqCst);
     if button.is_some() {
         ensure_running();
-    } else if !CAPTURING.load(Ordering::SeqCst) {
-        stop();
+    } else {
+        stop_when_idle();
     }
 }
 
-/// Waits for the next key or mouse button (Esc or the timeout = None).
-pub async fn capture(app: &AppHandle, timeout: Duration) -> Option<Button> {
-    let _ = APP.set(app.clone());
-    let (tx, rx) = channel();
-    *CAPTURE_WAIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-    CAPTURING.store(true, Ordering::SeqCst);
-    ensure_running();
-    let got = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(timeout).ok()).await.ok().flatten();
-    CAPTURING.store(false, Ordering::SeqCst);
-    *CAPTURE_WAIT.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    if BOUND.load(Ordering::SeqCst) == 0 {
-        stop();
+/// Stops the hooks once nothing needs them: no button bound, no capture running, and every
+/// eaten press has had its release eaten (or 10 s passed), so no stray release leaks out.
+fn stop_when_idle() {
+    let idle = || BOUND.load(Ordering::SeqCst) == 0 && MODE.load(Ordering::SeqCst) == MODE_OFF;
+    if !idle() {
+        return;
     }
-    got.filter(|b| *b != Button::Key(0x1B))
+    if !eaten_any() {
+        stop();
+        return;
+    }
+    std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(10);
+        while eaten_any() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if idle() {
+            for w in &EATEN {
+                w.store(0, Ordering::SeqCst);
+            }
+            stop();
+        }
+    });
+}
+
+/// How a capture ended without an answer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ended {
+    Cancelled,
+    TimedOut,
+    /// Another capture is already running.
+    Busy,
+    NoHook,
+}
+
+/// Runs one capture: the hook grabs input (per `mode`) and `step` sees every press, release
+/// and tick (None) with the ms since the start, until it answers, Esc/cancel, or the timeout.
+async fn grab<T: Send + 'static>(
+    app: &AppHandle,
+    mode: u8,
+    timeout: Duration,
+    mut step: impl FnMut(Option<(Button, bool)>, u64) -> Option<Result<T, Ended>> + Send + 'static,
+) -> Result<T, Ended> {
+    let _ = APP.set(app.clone());
+    if MODE.compare_exchange(MODE_OFF, mode, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        return Err(Ended::Busy);
+    }
+    let (tx, rx) = channel();
+    *GRAB_WAIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    ensure_running();
+    let res = if hooked() {
+        tauri::async_runtime::spawn_blocking(move || {
+            let t0 = Instant::now();
+            loop {
+                let now = t0.elapsed();
+                if now >= timeout {
+                    return Err(Ended::TimedOut);
+                }
+                let got = match rx.recv_timeout(Duration::from_millis(25)) {
+                    Ok(GrabMsg::Cancel) | Err(RecvTimeoutError::Disconnected) => return Err(Ended::Cancelled),
+                    Ok(GrabMsg::Press(b, down)) => step(Some((b, down)), t0.elapsed().as_millis() as u64),
+                    Err(RecvTimeoutError::Timeout) => step(None, now.as_millis() as u64),
+                };
+                if let Some(r) = got {
+                    return r;
+                }
+            }
+        })
+        .await
+        .unwrap_or(Err(Ended::Cancelled))
+    } else {
+        Err(Ended::NoHook)
+    };
+    *GRAB_WAIT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    MODE.store(MODE_OFF, Ordering::SeqCst);
+    stop_when_idle();
+    res
+}
+
+/// Ends a running capture ("Learn" or "Set button") with no answer.
+pub fn cancel() {
+    if let Some(tx) = GRAB_WAIT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = tx.send(GrabMsg::Cancel);
+    }
+}
+
+/// "Set button": the next key or mouse button, and whether a modifier was held with it.
+/// Esc, cancel or the timeout = None.
+pub async fn capture(app: &AppHandle, timeout: Duration) -> Option<(Button, bool)> {
+    let mut pick = SinglePick::new();
+    let got = grab(app, MODE_SINGLE, timeout, move |ev, now| {
+        let p = match ev {
+            Some((b, down)) => pick.press(b, down, now),
+            None => pick.tick(now),
+        };
+        match p {
+            Pick::Got(Button::Key(0x1B), _) => Some(Err(Ended::Cancelled)),
+            Pick::Got(b, combo) => Some(Ok((b, combo))),
+            Pick::Wait => None,
+        }
+    })
+    .await;
+    got.ok()
+}
+
+/// "Learn": the next key combo, as `combo::Learned`. `live` gets the label as keys go down
+/// and up ("Ctrl + Alt + ...").
+pub async fn learn(app: &AppHandle, timeout: Duration, mut live: impl FnMut(String) + Send + 'static) -> Result<Learned, Ended> {
+    let mut l = Learner::new();
+    grab(app, MODE_CHORD, timeout, move |ev, now| {
+        let st = match ev {
+            Some((Button::Key(vk), down)) => l.key(vk, down, now),
+            Some(_) => Step::Nothing,
+            None => l.tick(now),
+        };
+        match st {
+            Step::Nothing => None,
+            Step::Live(s) => {
+                live(s);
+                None
+            }
+            Step::Done(d) => Some(Ok(d)),
+            Step::Cancel => Some(Err(Ended::Cancelled)),
+        }
+    })
+    .await
+}
+
+fn hooked() -> bool {
+    cfg!(not(windows)) || HOOK_THREAD.load(Ordering::SeqCst) != 0
 }
 
 #[cfg(windows)]
@@ -207,9 +374,9 @@ fn ensure_running() {
                                 crate::voice::on_hotkey(app, st);
                             }
                         }
-                        Ev::Captured(b) => {
-                            if let Some(tx) = CAPTURE_WAIT.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                                let _ = tx.send(b);
+                        Ev::Grab(b, down) => {
+                            if let Some(tx) = GRAB_WAIT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                                let _ = tx.send(GrabMsg::Press(b, down));
                             }
                         }
                     }
@@ -270,12 +437,22 @@ fn stop() {}
 
 /// What the hook does with one event: true = eat it.
 fn handle(b: Button, down: bool) -> bool {
-    if CAPTURING.load(Ordering::SeqCst) {
+    let mode = MODE.load(Ordering::SeqCst);
+    if mode == MODE_SINGLE || (mode == MODE_CHORD && matches!(b, Button::Key(_))) {
         if down {
-            send(Ev::Captured(b));
-            CAPTURING.store(false, Ordering::SeqCst);
+            eaten_mark(b, true);
+        } else if !eaten_take(b) {
+            return false; // let go of something pressed before the capture started
         }
-        return true; // its up arrives after capture ended; see the DOWN check below
+        send(Ev::Grab(b, down));
+        return true;
+    }
+    // A press a capture ate, still held: its repeats and its release are eaten too. (Should its
+    // release ever get lost, the next press of that key is eaten and everything is normal again.)
+    if down && eaten_is(b) {
+        return true;
+    } else if !down && eaten_take(b) {
+        return true;
     }
     if encode(Some(b)) != BOUND.load(Ordering::SeqCst) {
         return false;
@@ -405,6 +582,47 @@ mod tests {
         stop();
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(HOOK_THREAD.load(Ordering::SeqCst), 0, "hook thread didn't stop");
+    }
+
+    /// The hook's eat-or-pass decisions during and after a capture (no real input involved).
+    #[test]
+    fn capture_eats_presses_and_their_releases() {
+        let x1 = Button::Mouse(MouseBtn::X1);
+        let k = Button::Key(0x4B);
+        let ctrl = Button::Key(0xA2);
+        BOUND.store(0, Ordering::SeqCst);
+        // Set button: a held side button is grabbed on press...
+        MODE.store(MODE_SINGLE, Ordering::SeqCst);
+        assert!(handle(x1, true));
+        // ...the capture ends while it is still held, and its release is eaten too (a stray
+        // XButton1 up would make the webview go back).
+        MODE.store(MODE_OFF, Ordering::SeqCst);
+        assert!(handle(x1, false));
+        assert!(!handle(x1, false), "only once");
+        assert!(!handle(x1, true), "normal again");
+        // Learn: keys are grabbed, mouse buttons pass.
+        MODE.store(MODE_CHORD, Ordering::SeqCst);
+        assert!(!handle(ctrl, false), "a release of a key held before Learn passes");
+        assert!(handle(ctrl, true));
+        assert!(handle(k, true));
+        assert!(!handle(x1, true), "mouse passes during Learn");
+        assert!(handle(k, false));
+        MODE.store(MODE_OFF, Ordering::SeqCst);
+        assert!(handle(ctrl, false), "Ctrl let go after Learn ended: eaten, no lone Ctrl up");
+        // Still held after the capture: its repeats are not new presses (the talk button would start
+        // a recording, a plain Space would press the focused button).
+        MODE.store(MODE_CHORD, Ordering::SeqCst);
+        assert!(handle(ctrl, true));
+        MODE.store(MODE_OFF, Ordering::SeqCst);
+        BOUND.store(encode(Some(ctrl)), Ordering::SeqCst);
+        assert!(handle(ctrl, true) && handle(ctrl, true));
+        assert!(!DOWN.load(Ordering::SeqCst), "no talk press");
+        assert!(handle(ctrl, false));
+        BOUND.store(0, Ordering::SeqCst);
+        // Then it is an ordinary key again.
+        assert!(!handle(ctrl, true));
+        assert!(!handle(ctrl, false));
+        assert!(!eaten_any());
     }
 
     #[test]

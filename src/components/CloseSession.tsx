@@ -48,6 +48,7 @@ export function CloseSession() {
     try {
       const r = await api.chatsClose(target.id, target.session_id, target.cwd, target.name);
       forgetChat(target.id);
+      void api.voiceForgetChat(target.id).catch(() => {});
       const said = [
         r.ended ? "Session ended" : "Session was already stopped",
         r.killed.length ? `${plural(r.killed.length, "program")} closed` : "",

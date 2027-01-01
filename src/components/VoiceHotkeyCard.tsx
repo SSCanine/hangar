@@ -1,9 +1,13 @@
 // Settings > Voice hotkey: talk to your Claude chats from anywhere. Off until turned on.
 import clsx from "clsx";
+import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { Mic } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { KEEP_CHOICES } from "../lib/kept";
+import { KeptList } from "./KeptMessages";
+import { KeyPicker, useCancelOnClickAway } from "./KeyPicker";
 import { api, errText } from "../lib/api";
-import { VOICE_DEFAULTS, VOICE_DELAYS, VOICE_KEYS, VOICE_SERVER, vocabFromText, type VoiceSettings } from "../lib/voiceHotkey";
+import { STOP_KEYS, VOICE_DEFAULTS, VOICE_DELAYS, VOICE_KEYS, VOICE_SERVER, vocabFromText, type VoiceSettings } from "../lib/voiceHotkey";
 
 function Switch({ on, onChange, label, hint }: { on: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
   return (
@@ -28,18 +32,20 @@ export function VoiceHotkeyCard() {
   const [v, setV] = useState<VoiceSettings>(VOICE_DEFAULTS);
   const [err, setErr] = useState<string | null>(null);
   const [mics, setMics] = useState<string[] | null>(null);
-  const [keyDraft, setKeyDraft] = useState("");
+  const [folder, setFolder] = useState("");
   const [serverDraft, setServerDraft] = useState("");
   const [capturing, setCapturing] = useState(false);
   const [btnWarn, setBtnWarn] = useState<string | null>(null);
   const [vocabDraft, setVocabDraft] = useState("");
+  const captureBtn = useRef<HTMLButtonElement>(null);
+  useCancelOnClickAway(capturing, captureBtn);
 
   useEffect(() => {
     void api
       .voiceGet()
       .then((st) => {
         setV(st.settings);
-        setKeyDraft(st.settings.hotkey);
+        setFolder(st.folder);
         setServerDraft(st.settings.server);
         setVocabDraft(st.settings.vocabulary.join("\n"));
         setErr(st.error);
@@ -59,19 +65,30 @@ export function VoiceHotkeyCard() {
       });
   }
 
-  async function save(patch: Partial<VoiceSettings>) {
+  /** Resolves to what went wrong, or null. */
+  async function save(patch: Partial<VoiceSettings>): Promise<string | null> {
     const next = { ...v, ...patch };
     try {
       const st = await api.voiceSet(next);
       setV(st.settings);
-      setKeyDraft(st.settings.hotkey);
+      setFolder(st.folder);
       setServerDraft(st.settings.server);
       setErr(st.error);
       if (st.settings.enabled && (mics === null || patch.server !== undefined)) loadMics();
+      return st.error;
     } catch (e) {
       setErr(errText(e));
-      setKeyDraft(v.hotkey);
       setServerDraft(v.server);
+      return errText(e);
+    }
+  }
+
+  async function chooseFolder() {
+    try {
+      const got = await pickFolder({ directory: true, multiple: false, defaultPath: folder || undefined, title: "Where to keep your voice messages" });
+      if (typeof got === "string") await save({ keep_dir: got });
+    } catch (e) {
+      setErr(errText(e));
     }
   }
 
@@ -97,7 +114,6 @@ export function VoiceHotkeyCard() {
   }
 
   const micMatch = (mics ?? []).find((m) => v.mic && m.toLowerCase().includes(v.mic.toLowerCase()));
-  const keys = VOICE_KEYS.includes(v.hotkey) ? VOICE_KEYS : [...VOICE_KEYS, v.hotkey];
 
   return (
     <section data-advanced className="rounded-2xl border border-line bg-panel/50 p-6 mb-5">
@@ -106,40 +122,62 @@ export function VoiceHotkeyCard() {
       </h2>
       <p className="text-[13.5px] text-dim mb-3">
         Talk to your Claude chats from anywhere in Windows, even over a full-screen app. <b className="text-moon">Hold</b> the key and talk, let go to send.
-        Or <b className="text-moon">tap</b> it, talk, and it sends when you stop. It goes to the chat you were last in, after a short countdown; press the
-        key again during the countdown to cancel, or say "never mind".
+        Or <b className="text-moon">tap</b> it, talk, and it sends when you stop. It goes to the chat you have open, after a short countdown. Press
+        the key again during the countdown to stop it, or say "never mind".
       </p>
 
       <Switch on={v.enabled} onChange={(on) => void save({ enabled: on })} label="Voice hotkey on" hint="Needs Hangar's speech-to-text (see the README)." />
       {err && <p className="text-[13px] text-bad mb-2">{err}</p>}
 
       <div className={clsx(!v.enabled && "opacity-50 pointer-events-none")}>
-        <div className="mt-2 text-[13px] text-dim mb-1.5">Key</div>
-        <div className="flex flex-wrap gap-2 items-center">
-          {keys.map((k) => (
-            <button
-              key={k}
-              aria-pressed={v.hotkey === k}
-              onClick={() => void save({ hotkey: k })}
-              className={clsx("rounded-lg border px-2.5 py-1.5 text-[13px]", v.hotkey === k ? "border-gold bg-gold/10" : "border-line hover:border-faint")}
-            >
-              {k}
-            </button>
-          ))}
-          <input
-            value={keyDraft}
-            onChange={(e) => setKeyDraft(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && keyDraft.trim() !== v.hotkey && void save({ hotkey: keyDraft.trim() })}
-            onBlur={() => keyDraft.trim() && keyDraft.trim() !== v.hotkey && void save({ hotkey: keyDraft.trim() })}
-            className="w-44 rounded-lg border border-line bg-night px-2.5 py-1.5 text-[13px]"
-            placeholder="Your own, e.g. Ctrl+Alt+K"
-          />
-        </div>
-        <p className="text-[12px] text-faint mt-1">Pick one your other apps don't use. While Hangar runs, no other app sees this key.</p>
+        <KeyPicker
+          label="Talk key"
+          value={v.hotkey}
+          presets={VOICE_KEYS}
+          hint="Click Learn and press the key you want, also the play/pause key of your keyboard. While Hangar runs, no other app sees this key."
+          save={(hotkey) => save({ hotkey })}
+        />
+      </div>
+      <KeyPicker
+        label="Stop key"
+        value={v.stop_hotkey}
+        presets={STOP_KEYS}
+        hint="Ends a recording or a voice call in a chat without sending. Hangar only takes this key while one is on, so your other apps keep it."
+        save={(stop_hotkey) => save({ stop_hotkey })}
+      />
 
+      <div className="mt-4 text-[13px] text-dim mb-1.5">Keep my voice messages</div>
+      <div className="flex flex-wrap gap-2">
+        {KEEP_CHOICES.map((c) => (
+          <button
+            key={c.days}
+            aria-pressed={v.keep_days === c.days}
+            onClick={() => void save({ keep_days: c.days })}
+            className={clsx("rounded-lg border px-2.5 py-1.5 text-[13px]", v.keep_days === c.days ? "border-gold bg-gold/10" : "border-line hover:border-faint")}
+          >
+            {c.name}
+          </button>
+        ))}
+      </div>
+      <p className="text-[12px] text-faint mt-1">
+        A message you stopped, or that failed to send, waits above the message box of your chat. Words and sound stay on this PC and go to the Recycle Bin
+        after that time.
+      </p>
+      <div className="flex flex-wrap items-center gap-2 mt-2 text-[13px]">
+        <span className="text-dim">Folder</span>
+        <code className="rounded-md bg-night border border-line px-2 py-1 text-[12px] break-all">{folder}</code>
+        <button onClick={() => void chooseFolder()} className="rounded-lg border border-line px-2.5 py-1 hover:border-faint">Change</button>
+        {v.keep_dir && (
+          <button onClick={() => void save({ keep_dir: "" })} className="rounded-lg border border-line px-2.5 py-1 text-dim hover:border-faint">Use Hangar's own</button>
+        )}
+      </div>
+      <KeptList />
+
+      <div className={clsx(!v.enabled && "opacity-50 pointer-events-none")}>
         <div className="mt-4 text-[13px] text-dim mb-1.5">Push-to-talk button</div>
         <div className="flex flex-wrap gap-2 items-center">
           <button
+            ref={captureBtn}
             onClick={() => void captureButton()}
             disabled={capturing}
             className={clsx(

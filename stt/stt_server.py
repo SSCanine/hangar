@@ -34,7 +34,7 @@ import threading
 import time
 
 import uvicorn
-from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Response, UploadFile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--port", type=int, default=int(os.getenv("PORT", "3621")))
@@ -98,6 +98,7 @@ def health():
         "live_model": args.live_model, "final_model": args.final_model,
         "ready": args.live_model in _models and args.final_model in _models,
         "listening": live.listening,
+        "audio": True,  # hands over a recording's sound (/listen/audio)
         "vocab": True,  # knows "vocab"/"fixes"/"tail_ms"; Hangar restarts a server without it
     }}
 
@@ -190,6 +191,7 @@ class Live:
         self.started = time.time()
         self.last_voice = None
         self.device_name = ""
+        self.take = ""
 
     # sounddevice callback thread
     def on_audio(self, indata, frames, t, status):
@@ -368,6 +370,7 @@ def listen_start(body: dict = Body(default={})):
         live.vocab = [str(v) for v in body.get("vocab") or []]
         live.fixes = [f for f in body.get("fixes") or [] if isinstance(f, (list, tuple)) and len(f) == 2]
         live.device_name = name
+        live.take = str(body.get("take") or "")
         live.gen += 1
         gen = live.gen
         live.listening = True
@@ -434,6 +437,31 @@ def listen_stop(body: dict = Body(default={})):
         print("final decode failed:", e, flush=True)
         text = live_text
     return {"text": text or live_text, "live_text": live_text, "seconds": seconds, "decode_s": round(time.time() - t0, 2)}
+
+
+@app.get("/listen/audio")
+def listen_audio(take: str):
+    """The sound of the recording that just ended, as a WAV file. Hangar keeps it with the words.
+    Only for the recording `take` names: the next one may have begun."""
+    import io
+    import wave
+
+    import numpy as np
+
+    with live.lock:
+        mine = bool(take) and live.take == take and not live.listening
+    audio = live.audio16() if mine else []
+    with live.lock:
+        mine = mine and live.take == take
+    if not mine or not len(audio):
+        raise HTTPException(status_code=404, detail="That recording isn't here")
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
+    return Response(out.getvalue(), media_type="audio/wav")
 
 
 def warm_live():

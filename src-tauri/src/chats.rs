@@ -774,6 +774,15 @@ pub fn send_blocking(id: &str, session_id: &str, cwd: &str, name: &str, text: &s
     send_if(id, session_id, cwd, name, text, &|| true)
 }
 
+/// `send_blocking` for a chat of either assistant.
+pub fn send_any(id: &str, session_id: &str, cwd: &str, name: &str, text: &str) -> Result<Sent, String> {
+    if id.starts_with("codex:") {
+        codex_chat::send(id, text)?;
+        return Ok(Sent { id: id.into(), session_id: id.into(), queued: false });
+    }
+    send_blocking(id, session_id, cwd, name, text)
+}
+
 /// `send_blocking` for a message that may be called off while it waits for its turn: `still` is
 /// asked right before anything is typed or started, and nothing is sent when it says no.
 pub fn send_if(id: &str, session_id: &str, cwd: &str, name: &str, text: &str, still: &dyn Fn() -> bool) -> Result<Sent, String> {

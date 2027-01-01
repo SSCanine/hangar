@@ -14,6 +14,7 @@ mod planning;
 mod dots;
 mod dot_mail;
 mod closeout;
+mod combo;
 mod crew_app;
 mod fsx;
 mod pty;
@@ -38,6 +39,7 @@ mod procs;
 mod programs;
 mod recent;
 mod voice;
+mod voice_keep;
 mod registry;
 mod remote;
 mod roles;
@@ -132,6 +134,10 @@ fn attach_console() {}
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // The window library registers for raw keyboard input while a Hangar window is in front, and
+        // Windows then skips this process's own low-level hooks: "Set button", Learn and the talk
+        // button (ptt.rs) went deaf exactly while Settings was open. Hangar uses no device events.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         // First: a second launch (a notification's hangar:// link) hands its link to this Hangar.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             match sessions::url_from_args(&argv) {
@@ -351,6 +357,17 @@ pub fn run() {
             voice::voice_settings_set,
             voice::voice_mics,
             voice::voice_capture_button,
+            voice::voice_learn_hotkey,
+            voice::voice_learn_cancel,
+            voice::voice_on_screen,
+            voice::voice_call_on,
+            voice::voice_forget_chat,
+            voice::voice_kept,
+            voice::voice_kept_sound,
+            voice::voice_kept_delete,
+            voice::voice_kept_seen,
+            voice::voice_kept_send,
+            voice::voice_keep_text,
             crew_app::crew_status,
             crew_app::crew_enable,
             crew_app::crew_set_name,

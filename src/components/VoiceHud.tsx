@@ -39,7 +39,7 @@ export function VoiceHud() {
   const st = hudStatus(s);
   const listening = s.phase === "listening";
   const level = Math.max(0, Math.min(1, s.level ?? 0));
-  const showLabel = (s.phase === "countdown" || s.phase === "sending" || s.phase === "sent" || s.phase === "error") && s.label;
+  const showLabel = (s.phase === "listening" || s.phase === "countdown" || s.phase === "sending" || s.phase === "sent" || s.phase === "error") && s.label;
 
   return (
     <div className="h-screen w-screen flex items-start justify-center p-2 select-none overflow-hidden">
@@ -65,9 +65,9 @@ export function VoiceHud() {
           )}
         </div>
 
-        {showLabel && <div className="mt-1.5 text-[12.5px] text-gold font-semibold truncate">{s.label}</div>}
+        {showLabel && <div className="mt-1.5 text-[12.5px] text-gold font-semibold truncate">{listening ? `To: ${s.label}` : s.label}</div>}
         <div ref={textRef} className={clsx("mt-2 max-h-[150px] overflow-hidden text-[16px] leading-snug", s.text ? "text-moon" : "text-faint italic")}>
-          {s.text || (listening ? "Say it like you'd type it. It goes to the chat you were last in." : "")}
+          {s.text || (listening ? "Say it like you'd type it." : "")}
         </div>
 
         {s.phase === "countdown" && (

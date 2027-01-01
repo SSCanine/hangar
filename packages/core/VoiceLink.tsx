@@ -48,12 +48,21 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
   const [unsent, setUnsent] = useState("");
   const active = useRef<ReturnType<typeof createCall> | null>(null);
   const tail = useRef("");
+  // What is being said right now with local speech, in case the call ends before it is sent.
+  const saying = useRef("");
+  const waiting = useRef("");
   const available = useRef(enabled);
   available.current = enabled;
   const latest = useRef(host);
   latest.current = host;
 
   function end(reason = "") {
+    if (active.current) {
+      const left = [waiting.current, saying.current].map(t => t.trim()).filter(Boolean).join(" ");
+      if (left) latest.current.unsent?.(left, "The voice call ended before it was sent");
+      latest.current.live?.(false);
+    }
+    saying.current = waiting.current = "";
     active.current?.stop();
     active.current = null;
     if (conversation.current?.id === id && conversation.current.session === session) conversation.current = undefined;
@@ -101,18 +110,35 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
       latest.current.beginCaptions?.();
       setUnsent("");
     }
-    const call = createCall(id, session, mode, { ...host, send: text => available.current && latest.current.send(text) }, {
+    const call = createCall(id, session, mode, { ...host, send(text) {
+      const taken = available.current && latest.current.send(text);
+      if (taken) waiting.current = "";
+      return taken;
+    } }, {
       end, checked: detected => setCheck(detected
         ? "Mic check finished. Input detected. The mic is off."
         : "Mic check finished. Very little input. Check the mic selection and mute switch. The mic is off."),
-      status: setStatus, input: setInput, level: setLevel, recover: setUnsent,
+      status: setStatus, input: setInput, level: setLevel,
+      // Finished words wait here until the chat has taken them.
+      heard(text) { waiting.current = text; },
+      recover(text) {
+        waiting.current = "";
+        setUnsent(text);
+        latest.current.unsent?.(text, "The chat couldn't take it");
+      },
       caption(role, text, final) {
         if (role !== "user" && role !== "assistant") return;
+        if (mode === "local" && role === "user") {
+          // The next sentence began before this one was read for good.
+          if (!final && !text && saying.current) waiting.current = saying.current;
+          saying.current = final ? "" : text;
+        }
         // Local final text goes through the existing typed outbox exactly once.
         latest.current.caption?.({ role, text: mode === "local" && final ? "" : text, final });
       },
     });
     active.current = call;
+    latest.current.live?.(true);
     void call.start();
   }
 

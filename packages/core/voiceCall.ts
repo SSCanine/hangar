@@ -15,6 +15,10 @@ export type Host = {
   openClaude(): Promise<void>;
   beginCaptions?(): void;
   caption?(next?: import("./voiceAudio.ts").Caption): void;
+  /** The mic is in use, or free again: the app can offer a key that ends the call. */
+  live?(on: boolean): void;
+  /** Words that were spoken and didn't reach the chat. */
+  unsent?(text: string, reason: string): void;
 };
 type Event = { kind: string; reason?: string; role?: string; text?: string; sdp?: string };
 type Hooks = {
@@ -25,6 +29,8 @@ type Hooks = {
   caption(who: string, text: string, final: boolean): void;
   end(reason?: string): void;
   recover(text: string): void;
+  /** A finished sentence, before it is handed to the chat. */
+  heard(text: string): void;
 };
 
 export function createCall(id: string, session: string, mode: Mode, host: Host, hooks: Hooks) {
@@ -137,6 +143,7 @@ export function createCall(id: string, session: string, mode: Mode, host: Host, 
           if (final) hooks.status("Listening");
         }
         if (final && text) {
+          hooks.heard(text);
           try { await personal(); } catch { return fail("Voice stopped. Check whether the chat is shared."); }
           if (!active || token !== generation || host.send(text)) return;
           hooks.recover(text);

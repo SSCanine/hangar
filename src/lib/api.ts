@@ -12,8 +12,20 @@ import type { ChatThumbs } from "./chatThumbs";
 import type { ChatProjects, ProjectRef } from "./chatProjects";
 import type { Task, TaskFields } from "./tasks";
 import { mockPanelSessions, type PanelSession, type PanelSettings, type PanelStatus } from "./sessionsPanel";
-import { VOICE_DEFAULTS, type VoiceSettings, type VoiceStatus } from "./voiceHotkey";
+import { VOICE_DEFAULTS, type HotkeyCheck, type VoiceSettings, type VoiceStatus } from "./voiceHotkey";
+import type { Kept } from "./kept";
+import type { OnScreen } from "./voiceTarget";
 
+// Browser preview: two kept voice messages to look at and try the buttons on.
+let mockKept: Kept[] = [
+  { id: String(Date.now() - 60_000), state: "unsent", reason: "You stopped it before it was sent", text: "Add a coupon box under the cart total.", rough: false, seconds: 6, to: { id: "demo", title: "coupon flow", project: "shop" }, seen: false, sound: false },
+  { id: String(Date.now() - 3_600_000), state: "sent", reason: "", text: "Run the tests again.", rough: false, seconds: 3, to: { id: "demo", title: "coupon flow", project: "shop" }, seen: false, sound: false },
+];
+const keptWatch = new Set<() => void>();
+function mockKeep(id: string, patch: Partial<Kept> | null) {
+  mockKept = mockKept.flatMap((k) => (k.id !== id ? [k] : patch ? [{ ...k, ...patch }] : []));
+  keptWatch.forEach((f) => f());
+}
 let mockVoice: VoiceSettings = { ...VOICE_DEFAULTS };
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -315,11 +327,44 @@ export const api = {
   /** Whether a reply came after a spoken message that had to wait in line. */
   spokenAnswer: (sessionId: string, cwd: string, said: string, at: number, reply: string): Promise<boolean> =>
     inTauri ? invoke("spoken_answer", { sessionId, cwd, said, since: new Date(at).toISOString(), reply }) : Promise.resolve(true),
-  voiceGet: (): Promise<VoiceStatus> => (inTauri ? invoke("voice_settings_get") : Promise.resolve({ settings: { ...mockVoice }, error: null })),
+  voiceGet: (): Promise<VoiceStatus> => (inTauri ? invoke("voice_settings_get") : Promise.resolve({ settings: { ...mockVoice }, error: null, folder: mockVoice.keep_dir || "C:\\Hangar\\voice-messages" })),
   voiceSet: (settings: VoiceSettings): Promise<VoiceStatus> => {
     if (inTauri) return invoke("voice_settings_set", { settings });
     mockVoice = { ...settings };
-    return Promise.resolve({ settings: { ...mockVoice }, error: null });
+    return Promise.resolve({ settings: { ...mockVoice }, error: null, folder: mockVoice.keep_dir || "C:\\Hangar\\voice-messages" });
+  },
+  /** The Chats page says what is on screen: a spoken message goes there. */
+  voiceOnScreen: (view: OnScreen): Promise<void> => (inTauri ? invoke("voice_on_screen", { view }) : Promise.resolve()),
+  /** A voice call in a chat is on: the stop key ends it. */
+  voiceCallOn: (on: boolean): Promise<void> => (inTauri ? invoke("voice_call_on", { on }) : Promise.resolve()),
+  /** A chat was closed: a spoken message with no chat open doesn't go back to it. */
+  voiceForgetChat: (id: string): Promise<void> => (inTauri ? invoke("voice_forget_chat", { id }) : Promise.resolve()),
+  /** Waits for the next key or combination. Labels while keys are held come through onVoiceLearn. */
+  voiceLearnHotkey: (): Promise<HotkeyCheck> =>
+    inTauri ? invoke("voice_learn_hotkey") : new Promise((r) => setTimeout(() => r({ combo: "Ctrl+Alt+K", cancelled: false, error: null, warning: null }), 1200)),
+  voiceLearnCancel: (): Promise<void> => (inTauri ? invoke("voice_learn_cancel") : Promise.resolve()),
+  onVoiceLearn: (cb: (live: string) => void): (() => void) => {
+    if (!inTauri) return () => {};
+    const un = listen<string>("hangar://voice-learn", (e) => cb(e.payload));
+    return () => void un.then((f) => f());
+  },
+  /** Spoken messages kept on this PC, newest first (voice_keep.rs). */
+  voiceKept: (): Promise<Kept[]> => (inTauri ? invoke("voice_kept") : Promise.resolve(mockKept.map((k) => ({ ...k })))),
+  voiceKeptSend: (id: string, view: OnScreen | null): Promise<string> =>
+    inTauri ? invoke("voice_kept_send", { id, view }) : (mockKeep(id, { state: "sent", reason: "" }), Promise.resolve("sent")),
+  voiceKeptSeen: (id: string, taken: boolean): Promise<void> =>
+    inTauri ? invoke("voice_kept_seen", { id, taken }) : Promise.resolve(mockKeep(id, { seen: true })),
+  voiceKeptDelete: (id: string): Promise<void> => (inTauri ? invoke("voice_kept_delete", { id }) : Promise.resolve(mockKeep(id, null))),
+  voiceKeptSound: async (id: string): Promise<Blob> => new Blob([await invoke<ArrayBuffer>("voice_kept_sound", { id })], { type: "audio/wav" }),
+  voiceKeepText: (text: string, view: OnScreen, reason: string): Promise<void> =>
+    inTauri ? invoke("voice_keep_text", { text, view, reason }) : Promise.resolve(),
+  onVoiceKept: (cb: () => void): (() => void) => {
+    if (!inTauri) {
+      keptWatch.add(cb);
+      return () => void keptWatch.delete(cb);
+    }
+    const un = listen("hangar://voice-kept", cb);
+    return () => void un.then((f) => f());
   },
   /** Mic names the speech server can open (starts Hangar's speech server if needed). */
   voiceMics: (): Promise<string[]> => (inTauri ? invoke("voice_mics") : Promise.resolve(["Microphone (USB Audio)", "Headset Microphone"])),

@@ -1,6 +1,11 @@
 import { Spoken, useVoiceTimeline } from "../../packages/core/VoiceTimeline";
 import { VoiceLink } from "../../packages/core/VoiceLink";
 import { STT_TOOL, STT_URL } from "../lib/voice";
+import { visible as visiblePanes } from "../lib/chatSplit";
+import { onVoiceDraft, withWords, wordsSince } from "../lib/voiceDraft";
+import { listen } from "@tauri-apps/api/event";
+import { KeptCard } from "../components/KeptMessages";
+import { chatOnScreen, onScreen } from "../lib/voiceTarget";
 import { ensureRunning as ensureSpeech } from "../lib/actions";
 import { reading as voiceReading, speech as voicePlayback, speak as speakTurn } from "../lib/speech";
 import { LocalBadge, LocalButton, LocalHeader, LocalPane, NewLocal, changeLocal, isLocal, useLocalRows } from "../localChat/Local.tsx";
@@ -34,7 +39,7 @@ import type { ChatSession, ClaudeChatRef, ClaudeMessage, OutItem, PhoneStatus } 
 import { CODEX_BUSY, UNCONFIRMED_NOTE, isUnconfirmed, nextToSend, releases, resumes, retryOne, settleOutbox } from "../lib/outbox";
 import { countSaid, stripPasted } from "../lib/pasted";
 import { attachBlock, baseName, isImage, splitAttached, useAttachments } from "../lib/attach";
-import { clearDraft, firstHandover, moveDraft, useDraft } from "../lib/drafts";
+import { clearDraft, draftOf, firstHandover, moveDraft, putDraft, useDraft } from "../lib/drafts";
 import { ChatAttachments } from "../components/ChatAttachments";
 import { PastChats, gb } from "../components/PastChats";
 import { SpeakButton } from "../components/InboxPanel";
@@ -635,10 +640,13 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
       </div>
       <div className="border-t border-line px-6 py-3">
         <div className="max-w-3xl mx-auto">
+          {!readOnly && <KeptCard view={chatOnScreen(c, false)} edit={(text) => setDraft((d) => (d ? d + "\n\n" + text : text))} />}
           <VoiceLink key={c.id} id={c.id} session={c.session_id} codex={isCodex(c)} messages={msgs}
             enabled={personal && !blocked && !planner.enabled && !changing}
             canTalk={!!msgs && !pending.length && !att.busy && !att.files.length}
             host={{
+              live: (on) => void api.voiceCallOn(on).catch(() => {}),
+              unsent: (text, reason) => void api.voiceKeepText(text, chatOnScreen(c, false), reason).catch(() => {}),
               beginCaptions: voice.begin,
               caption: voice.caption,
               openClaude: () => api.openUrl("https://claude.ai/new"),
@@ -748,6 +756,12 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
   const [prepared, editPrepared] = useState(review ?? "");
   const [prompt, setPrompt] = review ? [prepared, editPrepared] as const : [kept, editKept] as const;
   const [busy, setBusy] = useState(false);
+  // What you say with the voice hotkey while this page is open lands in the box, to check and send.
+  const addWords = useRef(editKept);
+  addWords.current = editKept;
+  useEffect(() => {
+    if (!review) return onVoiceDraft((words) => (addWords.current((d) => withWords(d, words)), !local));
+  }, [review, local]);
   const att = useAttachments(review ? "dot-review" : "new-chat");
   // The model this chat will run on: Claude Code's setting for this folder (it can differ per folder).
   const [model, setModel] = useState<{ model: string; source: string } | null>(null);
@@ -779,7 +793,12 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
       composer.remember(id, original ?? prompt);
       if (!original || original === attachBlock(prompt, att.files)) {
         if (review) clearDraft("dot-review");
-        else { clearDraft("new-chat"); clearDraft("new-chat:name"); }
+        else {
+          const since = wordsSince(draftOf("new-chat")?.text ?? "", prompt);
+          clearDraft("new-chat");
+          clearDraft("new-chat:name");
+          if (since) putDraft("new-chat", { text: since });
+        }
       }
       localStorage.setItem("chat.engine", engine);
       onDone(id);
@@ -1120,6 +1139,8 @@ export function ChatsView() {
     };
   }, []);
   const [newOpen, setNewOpen] = useState(false);
+  // The side pane you clicked last, when the view is split.
+  const [pane, setPane] = useState<number | null>(null);
   const [q, setQ] = useState("");
   const [pastKey, setPastKey] = useState(0);
   // The new name being typed for the open chat (null = not renaming).
@@ -1368,6 +1389,7 @@ export function ChatsView() {
 
   /** Opens the chat with its title turned into a box to type the new name in. */
   function startRename(c: ChatSession) {
+    setPane(null);
     setNewOpen(false);
     setSel(c.id);
     setRenaming(c.name || "");
@@ -1412,6 +1434,7 @@ export function ChatsView() {
   function select(id: string) {
     // Clicking away from the name box already saved it (like Explorer); the box never follows you to another chat.
     if (id !== sel) setRenaming(null);
+    setPane(null);
     setNewOpen(false);
     setCrewSel(null);
     setSel(id);
@@ -1449,6 +1472,30 @@ export function ChatsView() {
   }
 
   const cur = sel ? byId.get(sel) : undefined;
+
+  // The voice hotkey sends to the chat on screen: the pane you clicked last, else the open one.
+  const clicked = pane !== null && visiblePanes(split).some((x) => x === pane) ? split.panes[pane] : undefined;
+  const view = onScreen({
+    newChat: newOpen && !clicked,
+    open: clicked ? (clicked.kind === "chat" ? byId.get(clicked.id) : undefined) : cur,
+    friend: clicked ? clicked.kind === "crew" : !!crewSel,
+    isLocal: (c) => isLocal(c as ChatSession),
+  });
+  const viewKey = JSON.stringify(view);
+  useEffect(() => {
+    void api.voiceOnScreen(JSON.parse(viewKey)).catch(() => {});
+  }, [viewKey]);
+  useEffect(() => () => void api.voiceOnScreen({ kind: "elsewhere" }).catch(() => {}), []);
+  useEffect(() => setPane(null), [newOpen, crewSel]);
+  // A spoken message can carry a chat on as a new session too: follow it, as for a typed one.
+  const follow = useRef(moved);
+  follow.current = moved;
+  useEffect(() => {
+    if (!inTauri) return;
+    const un = listen<{ from: string; id: string; session_id: string }>("hangar://voice-moved", (e) =>
+      follow.current(e.payload.from, { id: e.payload.id, session_id: e.payload.session_id, queued: false }));
+    return () => void un.then((f) => f());
+  }, []);
   const curMode = cur && !isCodex(cur) ? (mode[cur.id] ?? "chat") : "chat";
   // The room beside the open chat: mine when I share it, or the friend's chat that is open.
   const curShare = cur ? shareOf(cur) : undefined;
@@ -1524,7 +1571,7 @@ export function ChatsView() {
             .chatsDone(c.id, c.session_id, c.cwd, c.name)
             .then((dest) => {
               detach(c.id);
-              forgetChat(c.id);
+              (forgetChat(c.id), void api.voiceForgetChat(c.id).catch(() => {}));
               setColor(c, null);
               clearPicture("chat", c);
               if (c.claude_name !== undefined) void setName(c, "");
@@ -1554,7 +1601,7 @@ export function ChatsView() {
             .chatsDoneWipe(c.id, c.session_id, c.cwd, c.name)
             .then((w) => {
               detach(c.id);
-              forgetChat(c.id);
+              (forgetChat(c.id), void api.voiceForgetChat(c.id).catch(() => {}));
               setColor(c, null);
               clearPicture("chat", c);
               if (c.claude_name !== undefined) void setName(c, "");
@@ -1671,7 +1718,7 @@ export function ChatsView() {
             <button
               title="Board: every chat as a picture card"
               aria-pressed={!sel && !newOpen && !crewSel}
-              onClick={() => (setSel(null), setCrewSel(null), setNewOpen(false), setRenaming(null))}
+              onClick={() => (setSel(null), setPane(null), setCrewSel(null), setNewOpen(false), setRenaming(null))}
               className={clsx("w-8 h-8 grid place-items-center rounded-lg hover:bg-raise", !sel && !newOpen && !crewSel ? "text-gold bg-raise" : "text-dim hover:text-moon")}
             >
               <LayoutGrid size={15} />
@@ -1790,6 +1837,7 @@ export function ChatsView() {
         split={split}
         onDropChat={dropChat}
         side={(i) => (
+          <div className="contents" onPointerDownCapture={() => setPane(i)} onFocusCapture={() => setPane(i)}>
           <SidePane
             item={i}
             spec={split.panes[i]}
@@ -1802,6 +1850,7 @@ export function ChatsView() {
             renderNotes={() => <NotesView embedded />}
             className="flex-1"
           />
+          </div>
         )}
         main={
       <>
@@ -1913,7 +1962,7 @@ export function ChatsView() {
           </div>
         )}
         <div className="flex-1 min-h-0 flex">
-        <div className="relative flex-1 min-h-0 min-w-0">
+        <div className="relative flex-1 min-h-0 min-w-0" onPointerDownCapture={() => setPane(null)} onFocusCapture={() => setPane(null)}>
           <DotMailDialog
             openLocal={(id) => void refresh().then(() => select(id))}
             local={(text, done) => <NewChat review={text} onDone={done} />}
@@ -2004,7 +2053,7 @@ export function ChatsView() {
          setClosingCodex(null);
          setColor(c, null);
          detach(c.id);
-         forgetChat(c.id);
+         (forgetChat(c.id), void api.voiceForgetChat(c.id).catch(() => {}));
          if (sel === c.id) setSel(null);
          setPastKey(k => k + 1);
          toast(message, "ok");

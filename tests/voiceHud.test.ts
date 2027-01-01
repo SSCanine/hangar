@@ -5,8 +5,11 @@ import { hudStatus, mergeHud, type HudState } from "../src/lib/voiceHud.ts";
 test("each step says what is happening and names the user's key", () => {
   assert.equal(hudStatus({ phase: "listening", hotkey: "F13" }).label, "Listening: let go to send");
   assert.equal(hudStatus({ phase: "listening", hands_free: true, hotkey: "F13" }).label, "Listening: stop talking or press F13 to send");
-  assert.equal(hudStatus({ phase: "countdown", hotkey: "Mouse4" }).label, "Sending: press Mouse4 to cancel");
-  assert.equal(hudStatus({ phase: "countdown" }).label, "Sending: press the key to cancel");
+  assert.equal(hudStatus({ phase: "countdown", hotkey: "Mouse4" }).label, "Sending: press Mouse4 to stop it");
+  assert.equal(hudStatus({ phase: "countdown", hotkey: "Mouse4", stop_key: "F9" }).label, "Sending: press F9 to stop it");
+  assert.equal(hudStatus({ phase: "listening", stop_key: "F9" }).label, "Listening: let go to send, F9 to stop");
+  assert.equal(hudStatus({ phase: "cancelled", kept: true }).label, "Stopped, not sent. It's kept in Hangar");
+  assert.equal(hudStatus({ phase: "countdown" }).label, "Sending: press the key to stop it");
   assert.equal(hudStatus({ phase: "sent", note: "queued: Claude was mid-task" }).label, "Sent (queued: Claude was mid-task)");
   assert.equal(hudStatus({ phase: "sent", note: "sent" }).label, "Sent");
   assert.deepEqual(hudStatus({ phase: "error", error: "No mic" }), { label: "No mic", tone: "bad" });

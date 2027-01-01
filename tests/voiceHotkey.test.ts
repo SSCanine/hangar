@@ -7,6 +7,7 @@ test("the voice hotkey is off by default and uses Hangar's own speech server", (
   assert.equal(VOICE_DEFAULTS.server, VOICE_SERVER);
   assert.equal(VOICE_DEFAULTS.mic, "");
   assert.equal(VOICE_DEFAULTS.ptt_button, "");
+  assert.deepEqual([VOICE_DEFAULTS.stop_hotkey, VOICE_DEFAULTS.keep_days, VOICE_DEFAULTS.keep_dir], ["F9", 7, ""]);
 });
 
 test("only the known cues map to a sound file", () => {

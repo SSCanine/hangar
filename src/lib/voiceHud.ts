@@ -17,6 +17,10 @@ export interface HudState {
   error?: string;
   /** The key or button to name in "press ... to cancel". */
   hotkey?: string;
+  /** The stop key, while Hangar holds it. */
+  stop_key?: string;
+  /** It wasn't sent, and it is kept. */
+  kept?: boolean;
 }
 
 export type HudTone = "live" | "gold" | "dim" | "bad";
@@ -27,17 +31,17 @@ export function hudStatus(s: HudState): { label: string; tone: HudTone } {
     case "starting":
       return { label: "Waking up speech...", tone: "dim" };
     case "listening":
-      return s.hands_free ? { label: `Listening: stop talking or press ${KEY} to send`, tone: "live" } : { label: "Listening: let go to send", tone: "live" };
+      return { label: (s.hands_free ? `Listening: stop talking or press ${KEY} to send` : "Listening: let go to send") + (s.stop_key ? `, ${s.stop_key} to stop` : ""), tone: "live" };
     case "transcribing":
       return { label: "Getting every word...", tone: "gold" };
     case "countdown":
-      return { label: `Sending: press ${KEY} to cancel`, tone: "gold" };
+      return { label: `Sending: press ${s.stop_key || KEY} to stop it`, tone: "gold" };
     case "sending":
       return { label: "Sending...", tone: "gold" };
     case "sent":
       return { label: s.note && s.note !== "sent" ? `Sent (${s.note})` : "Sent", tone: "live" };
     case "cancelled":
-      return { label: "Cancelled, nothing sent", tone: "dim" };
+      return { label: s.kept ? "Stopped, not sent. It's kept in Hangar" : "Cancelled, nothing sent", tone: "dim" };
     case "nothing":
       return { label: "Didn't hear anything", tone: "dim" };
     case "error":
