@@ -177,11 +177,15 @@ const LOCK_STALE: Duration = Duration::from_secs(10);
 /// Keeps other Hangar processes (the app and a `task` command) from writing at the same moment:
 /// the lock file's path and the token written in it. Dropping it removes the lock file while it
 /// still holds that token.
-struct FileLock(PathBuf, String);
+pub(crate) struct FileLock(PathBuf, String);
 
 impl FileLock {
-    fn take(file: &Path) -> FileLock {
+    pub(crate) fn take(file: &Path) -> FileLock {
         let lock = file.with_extension("json.lock");
+        // The very first write: without its folder the lock could never be made.
+        if let Some(d) = lock.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
         let mut b = [0u8; 8];
         let _ = getrandom::fill(&mut b);
         let token = format!("{}-{:016x}", std::process::id(), u64::from_le_bytes(b));
@@ -244,7 +248,6 @@ impl Tasks {
         Tasks { file, lock: Mutex::new(()) }
     }
 
-    #[cfg(test)]
     fn path(&self) -> &Path {
         &self.file
     }
@@ -437,6 +440,7 @@ At the start, check the open tasks for this folder with \"{exe}\" task list -p \
 When you finish work, log anything left open-ended with \"{exe}\" task add \"<title>\" -p \"{folder}\" -w me|claude -n \"<one concrete next step>\". \
 Use -w me when it waits on the owner (an approval, a test or a decision) and -w claude for a follow-up a later session can do. \
 Mark tasks you finished with \"{exe}\" task done <id> -m \"<what was done>\". \
+When the owner mentions an idea to remember that isn't a task, note it with \"{exe}\" task jot \"<idea>\" -p \"{folder}\". \
 Skip trivia, and never put secrets in a task."
     )
 }
@@ -488,6 +492,9 @@ pub enum Cmd {
     Note { id: u64, text: String },
     Update { id: u64, fields: Fields },
     List { project: Option<String>, all: bool, who: Option<String>, json: bool },
+    /// A note on the notepad, not a task (notes.rs).
+    Jot { text: String, project: Option<String>, color: Option<String>, priority: Option<String> },
+    Notes { project: Option<String>, words: Option<String>, deleted: bool, json: bool },
     Help,
 }
 
@@ -506,7 +513,10 @@ pub const USAGE: &str = "Hangar tasks
   hangar task update <id> [-t \"<title>\"] [-p project] [-w me|claude] [-n \"<next>\"] [-d \"<notes>\"] [-P priority] [--reopen]
   hangar task drop <id> [-m \"<why>\"]
   hangar task list [-p project] [-w me|claude] [--all] [--json]
+  hangar task jot \"<idea>\" [-p project] [-c color] [-P high|normal|low]
+  hangar task notes [-p project] [-q words] [--deleted] [--json]
 
+jot writes a note on the owner's notepad: an idea or a thought that isn't a task.
 -w me: waiting on you (an approval, a test, a decision). -w claude: a later Claude session can do it.
 list shows open tasks; --all adds done and dropped ones.";
 
@@ -522,6 +532,7 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
     let mut pos: Vec<String> = Vec::new();
     let mut f = Fields::default();
     let (mut all, mut json, mut msg, mut reopen) = (false, false, None::<String>, false);
+    let (mut color, mut words, mut deleted) = (None::<String>, None::<String>, false);
     let mut i = 0;
     while i < rest.len() {
         let a = rest[i].as_str();
@@ -541,6 +552,9 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
             "--all" | "-a" => all = true,
             "--json" => json = true,
             "--reopen" => reopen = true,
+            "-c" | "--color" if verb == "jot" => color = Some(val()?.to_lowercase()),
+            "-q" | "--search" if verb == "notes" => words = Some(val()?),
+            "--deleted" if verb == "notes" => deleted = true,
             "-h" | "--help" => return Ok(Cmd::Help),
             _ if a.starts_with('-') && a.len() > 1 && a.parse::<i64>().is_err() => return Err(format!("Unknown option {a}.")),
             _ => pos.push(a.to_string()),
@@ -589,6 +603,15 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
             extra(0)?;
             Cmd::List { project: f.project, all, who: f.who, json }
         }
+        "jot" => {
+            extra(1)?;
+            let text = pos.first().cloned().filter(|t| !t.trim().is_empty()).ok_or("What is the note? Like: task jot \"Idea: a darker theme\"")?;
+            Cmd::Jot { text, project: f.project, color, priority: f.priority }
+        }
+        "notes" => {
+            extra(0)?;
+            Cmd::Notes { project: f.project, words, deleted, json }
+        }
         "help" | "-h" | "--help" => Cmd::Help,
         other => return Err(format!("Unknown task command \"{other}\".")),
     };
@@ -632,6 +655,22 @@ fn pri_rank(p: &str) -> u8 {
     }
 }
 
+/// The notepad next to this task list.
+fn notepad(store: &Tasks) -> crate::notes::Notes {
+    crate::notes::Notes::new(store.path().with_file_name("notes.json"))
+}
+
+fn note_line(n: &crate::notes::Note) -> String {
+    let mut s = n.text.trim().replace('\n', "\n    ");
+    if n.priority != "normal" {
+        s.push_str(&format!(" ({} priority)", n.priority));
+    }
+    if !n.project.is_empty() {
+        s.push_str(&format!("\n    project: {}", n.project));
+    }
+    s
+}
+
 /// Runs one `task` command against `store`. Returns what to print and the exit code.
 pub fn run(store: &Tasks, cmd: Cmd) -> (String, i32) {
     let r: Result<String, String> = match cmd {
@@ -645,6 +684,26 @@ pub fn run(store: &Tasks, cmd: Cmd) -> (String, i32) {
         }),
         Cmd::Done { id, what } => store.done(id, &what).map(|t| format!("Marked #{} done.", t.id)),
         Cmd::Drop { id, why } => store.drop_task(id, &why).map(|t| format!("Dropped #{}.", t.id)),
+        Cmd::Jot { text, project, color, priority } => notepad(store)
+            .add(crate::notes::Fields { text: Some(text), project, color: color.map(|c| if c == "plain" { String::new() } else { c }), priority, ..Default::default() })
+            .map(|n| format!("Noted: {}", note_line(&n))),
+        Cmd::Notes { project, words, deleted, json } => notepad(store).list().map(|list| {
+            let words = words.unwrap_or_default().to_lowercase();
+            let mut rows: Vec<_> = list
+                .into_iter()
+                .filter(|n| n.deleted.is_some() == deleted)
+                .filter(|n| project.as_deref().is_none_or(|p| project_matches(&n.project, p)))
+                .filter(|n| words.is_empty() || format!("{} {}", n.text, n.project).to_lowercase().contains(&words))
+                .collect();
+            rows.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(pri_rank(&a.priority).cmp(&pri_rank(&b.priority))).then(b.created.cmp(&a.created)));
+            if json {
+                serde_json::to_string_pretty(&rows).unwrap_or_default()
+            } else if rows.is_empty() {
+                "No notes.".to_string()
+            } else {
+                rows.iter().map(note_line).collect::<Vec<_>>().join("\n")
+            }
+        }),
         Cmd::Note { id, text } => store.note(id, &text).map(|t| format!("Added a note to #{}.", t.id)),
         Cmd::Update { id, fields } => store.update(id, fields).map(|t| format!("Updated #{}.\n{}", t.id, line(&t))),
         Cmd::List { project, all, who, json } => store.list().map(|list| {
@@ -714,6 +773,51 @@ mod tests {
         assert!(s.path().with_extension("json.bak").is_file(), "a backup is kept");
         assert!(!s.path().with_extension("json.lock").exists(), "the lock is let go");
         assert_eq!(s.list().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn ideas_go_on_the_notepad_not_on_the_list() {
+        let s = temp();
+        let (out, code) = run(&s, parse(&args(&["jot", "Idea: a darker theme\nlike slate", "-p", "C:/work/app", "-c", "Blue", "-P", "high"])).unwrap());
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out, "Noted: Idea: a darker theme\n    like slate (high priority)\n    project: C:/work/app");
+        run(&s, parse(&args(&["jot", "Buy milk"])).unwrap());
+        assert!(s.list().unwrap().is_empty(), "no task came of it");
+        let pad = notepad(&s).list().unwrap();
+        assert_eq!((pad.len(), pad[0].color.as_str()), (2, "blue"));
+        let notes = |v: &[&str]| run(&s, parse(&args(v)).unwrap()).0;
+        assert!(notes(&["notes"]).starts_with("Idea"), "high priority first");
+        assert_eq!(notes(&["notes", "-q", "milk"]), "Buy milk");
+        assert!(!notes(&["notes", "-p", "C:/work/app/sub"]).contains("milk"));
+        assert_eq!(notes(&["notes", "--deleted"]), "No notes.");
+        notepad(&s).set_deleted(&pad[1].id, true).unwrap();
+        assert_eq!(notes(&["notes", "--deleted"]), "Buy milk");
+        // A color that doesn't exist, no text, and options of other commands are refused.
+        assert_eq!(run(&s, parse(&args(&["jot", "x", "-c", "mauve"])).unwrap()).1, 1);
+        assert!(parse(&args(&["jot"])).is_err() && parse(&args(&["jot", " "])).is_err());
+        assert!(parse(&args(&["add", "x", "-c", "blue"])).is_err() && parse(&args(&["list", "--deleted"])).is_err());
+    }
+
+    #[test]
+    fn two_processes_can_write_notes_at_once() {
+        let s = temp();
+        let file = s.path().with_file_name("notes.json");
+        // Two stores on one file share no memory lock, like the app and a chat's command.
+        let writers: Vec<_> = (0..2)
+            .map(|w| {
+                let file = file.clone();
+                std::thread::spawn(move || {
+                    let pad = crate::notes::Notes::new(file);
+                    for i in 0..10 {
+                        pad.add(crate::notes::Fields { text: Some(format!("{w}-{i}")), ..Default::default() }).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        assert_eq!(notepad(&s).list().unwrap().len(), 20);
     }
 
     #[test]

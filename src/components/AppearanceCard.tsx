@@ -89,6 +89,12 @@ export function AppearanceCard() {
         label="Calm motion"
         hint="No flames, pulses or sliding: everything holds still."
       />
+      <Switch
+        on={a.railNotes}
+        onChange={(railNotes) => setAppearance({ railNotes })}
+        label="Notes in the side panel"
+        hint="Notes is a tab of Tasks. Turn this on to give it a button of its own as well."
+      />
     </section>
   );
 }

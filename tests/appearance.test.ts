@@ -9,7 +9,7 @@ test("nothing saved, or something broken, gives the original look", () => {
 
 test("saved choices come back; unknown ones fall back one by one", () => {
   const a = parseAppearance(JSON.stringify({ palette: "forest", font: "readable", size: "xl", simple: true, calm: true }));
-  assert.deepEqual(a, { palette: "forest", font: "readable", size: "xl", simple: true, calm: true });
+  assert.deepEqual(a, { palette: "forest", font: "readable", size: "xl", simple: true, calm: true, railNotes: false });
   const b = parseAppearance(JSON.stringify({ palette: "neon", font: "readable", size: 3, simple: "yes" }));
   assert.deepEqual(b, { ...DEFAULT_APPEARANCE, font: "readable" });
 });

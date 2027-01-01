@@ -68,6 +68,10 @@ pub struct VoiceSettings {
     pub keep_days: i64,
     /// Where they are kept. Empty = Hangar's own data folder.
     pub keep_dir: String,
+    /// Old messages free their space at once instead of going to the Recycle Bin.
+    pub keep_skip_bin: bool,
+    /// The folder before, while messages still have to come over from it.
+    pub keep_from: String,
 }
 
 impl Default for VoiceSettings {
@@ -84,8 +88,10 @@ impl Default for VoiceSettings {
             sounds: true,
             vocabulary: Vec::new(),
             stop_hotkey: "F9".into(),
-            keep_days: 7,
+            keep_days: 3,
             keep_dir: String::new(),
+            keep_skip_bin: false,
+            keep_from: String::new(),
         }
     }
 }
@@ -379,31 +385,26 @@ fn keep_dir(app: &AppHandle) -> PathBuf {
     dir_for(app, &s)
 }
 
-#[tauri::command]
-pub async fn voice_settings_set(app: AppHandle, settings: VoiceSettings) -> Result<VoiceStatus, String> {
-    let s = clean(settings)?;
-    let path = settings_path(&app);
+/// One change to the settings at a time: a move to another folder can take a while.
+static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn write_settings(path: &std::path::Path, s: &VoiceSettings) -> Result<(), String> {
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
+    crate::fsx::write_atomic(path, serde_json::to_string_pretty(s).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn voice_settings_set(app: AppHandle, settings: VoiceSettings) -> Result<VoiceStatus, String> {
+    let mut s = clean(settings)?;
+    let _one = SAVING.lock().await;
     if with(&app, |i| i.unread) {
         return Err(IN_USE.into());
     }
-    let (old, new) = (keep_dir(&app), dir_for(&app, &s));
-    let mut stayed = None;
-    if old != new {
-        if with(&app, |i| i.m.phase != Phase::Idle) || SENDING.load(Ordering::SeqCst) > 0 {
-            return Err("A voice message is still on its way. Change the folder when it is done.".into());
-        }
-        let typed = new.display().to_string();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        // In line with the notes: whatever is still being written is there before it moves.
-        in_order(move || {
-            let _ = tx.send(keep::check_dir(&typed).map(|new| keep::move_all(&old, &new).err()));
-        });
-        stayed = rx.await.map_err(|e| e.to_string())??;
-    }
-    crate::fsx::write_atomic(&path, serde_json::to_string_pretty(&s).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
+    // The page may show the folder from before a change: that has a command of its own.
+    (s.keep_dir, s.keep_from) = with(&app, |i| (i.settings.keep_dir.clone(), i.settings.keep_from.clone()));
+    write_settings(&settings_path(&app), &s)?;
     let on = s.enabled;
     with(&app, |i| i.settings = s);
     if on {
@@ -413,10 +414,50 @@ pub async fn voice_settings_set(app: AppHandle, settings: VoiceSettings) -> Resu
     if on {
         tauri::async_runtime::spawn(warm(app.clone()));
     }
-    if stayed.is_some() {
-        with(&app, |i| i.error = stayed);
-    }
     kept_changed(&app);
+    Ok(voice_settings_get(app))
+}
+
+/// Keeps spoken messages in `folder` from now on ("" = Hangar's own) and takes the others along.
+#[tauri::command]
+pub async fn voice_keep_folder(app: AppHandle, folder: String) -> Result<VoiceStatus, String> {
+    let _one = SAVING.lock().await;
+    if with(&app, |i| i.unread) {
+        return Err(IN_USE.into());
+    }
+    let old = keep_dir(&app);
+    let folder = folder.trim().to_string();
+    let new = dir_for(&app, &VoiceSettings { keep_dir: folder.clone(), ..Default::default() });
+    if old == new {
+        return Ok(voice_settings_get(app));
+    }
+    if with(&app, |i| i.m.phase != Phase::Idle) || SENDING.load(Ordering::SeqCst) > 0 {
+        return Err("A voice message is still on its way. Change the folder when it is done.".into());
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // In line with the notes: what was being written is there before it moves, and what comes after
+    // goes to the new folder. The change is saved first and remembers the old folder, so a move that
+    // is cut short goes on later (`bring_over`).
+    let app2 = app.clone();
+    in_order(move || {
+        let _ = tx.send((|| {
+            let new = keep::check_dir(&new.display().to_string())?;
+            let mut s = with(&app2, |i| i.settings.clone());
+            if !s.keep_from.is_empty() {
+                keep::move_all(std::path::Path::new(&s.keep_from), &old)?;
+            }
+            (s.keep_dir, s.keep_from) = (folder, old.display().to_string());
+            write_settings(&settings_path(&app2), &s)?;
+            with(&app2, |i| (i.settings.keep_dir, i.settings.keep_from) = (s.keep_dir.clone(), s.keep_from.clone()));
+            keep::move_all(&old, &new)?;
+            s.keep_from.clear();
+            with(&app2, |i| i.settings.keep_from.clear());
+            write_settings(&settings_path(&app2), &s)
+        })());
+    });
+    let moved = rx.await.map_err(|e| e.to_string())?;
+    kept_changed(&app);
+    moved?;
     Ok(voice_settings_get(app))
 }
 
@@ -542,6 +583,25 @@ pub fn init(app: &AppHandle) {
     }
 }
 
+/// Messages a folder change left behind (Hangar closed half way, or a file was in use) come over now.
+fn bring_over(app: &AppHandle) {
+    let app = app.clone();
+    in_order(move || {
+        let from = with(&app, |i| i.settings.keep_from.clone());
+        if from.is_empty() || keep::move_all(std::path::Path::new(&from), &keep_dir(&app)).is_err() {
+            return;
+        }
+        let s = with(&app, |i| {
+            i.settings.keep_from.clear();
+            i.settings.clone()
+        });
+        if let Err(e) = write_settings(&settings_path(&app), &s) {
+            eprintln!("voice: {e}");
+        }
+        kept_changed(&app);
+    });
+}
+
 /// When this Hangar began: older messages that are still open were cut off with the last one.
 static STARTED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -554,11 +614,13 @@ fn start(app: &AppHandle, settings: VoiceSettings) {
         kept_changed(&tidy);
         loop {
             // "Not at all" leaves what is there: it was kept on purpose before.
-            let days = with(&tidy, |i| i.settings.keep_days);
+            bring_over(&tidy);
+            let (days, skip_bin) = with(&tidy, |i| (i.settings.keep_days, i.settings.keep_skip_bin));
             if days != 0 {
-                keep::clean_up(&keep_dir(&tidy), days);
+                keep::clean_up(&keep_dir(&tidy), days, skip_bin);
+                kept_changed(&tidy);
             }
-            std::thread::sleep(Duration::from_secs(6 * 60 * 60));
+            std::thread::sleep(Duration::from_secs(20 * 60));
         }
     });
     if on {
@@ -706,9 +768,9 @@ fn in_order(work: impl FnOnce() + Send + 'static) {
 fn jot(app: &AppHandle, take: &str, f: impl FnOnce(&std::path::Path, &str) -> Result<(), String> + Send + 'static) -> tokio::sync::oneshot::Receiver<bool> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     if !take.is_empty() {
-        let (app, dir, id) = (app.clone(), keep_dir(app), take.to_string());
+        let (app, id) = (app.clone(), take.to_string());
         in_order(move || {
-            let done = f(&dir, &id);
+            let done = f(&keep_dir(&app), &id);
             if let Err(e) = &done {
                 eprintln!("voice: couldn't keep a message: {e}");
             }
@@ -760,6 +822,13 @@ fn forget(app: &AppHandle, take: &str) {
         keep::change(d, id, |k| keep::unsent(k, "", ""))?;
         keep::delete(d, id)
     });
+}
+
+/// How much room the kept messages take.
+#[tauri::command]
+pub async fn voice_kept_bytes(app: AppHandle) -> Result<u64, String> {
+    let d = keep_dir(&app);
+    blocking(move || Ok(keep::bytes(&d))).await
 }
 
 /// The kept messages, newest first.
@@ -1613,7 +1682,7 @@ mod tests {
     #[test]
     fn stop_key_and_keeping_are_checked() {
         let d = VoiceSettings::default();
-        assert_eq!((d.stop_hotkey.as_str(), d.keep_days, d.keep_dir.as_str()), ("F9", 7, ""));
+        assert_eq!((d.stop_hotkey.as_str(), d.keep_days, d.keep_dir.as_str()), ("F9", 3, ""));
         assert_eq!(clean(VoiceSettings { stop_hotkey: " f10 ".into(), ..Default::default() }).unwrap().stop_hotkey, "F10");
         assert_eq!(clean(VoiceSettings { stop_hotkey: "".into(), ..Default::default() }).unwrap().stop_hotkey, "");
         assert!(clean(VoiceSettings { stop_hotkey: "S".into(), ..Default::default() }).is_err());

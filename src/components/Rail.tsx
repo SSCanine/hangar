@@ -1,3 +1,4 @@
+import { useAppearance } from "../lib/appearance";
 import { openSkydive } from "../../packages/core/skydive";
 import { Orbit, ArrowUpRight as LaunchArrow } from "lucide-react";
 import clsx from "clsx";
@@ -36,6 +37,7 @@ export function Rail() {
   // Tools merged into a hub (part_of) count once, as the hub.
   const listed = listedTools(registry?.tools ?? []);
   const myTasks = waitingOnYou(s.tasks ?? []);
+  const railNotes = useAppearance().railNotes;
 
   return (
     <nav className="w-[248px] shrink-0 border-r border-line bg-panel/40 flex flex-col min-h-0">
@@ -59,13 +61,15 @@ export function Rail() {
             </span>
           )}
         </RailButton>
-        <RailButton active={view.type === "notes"} onClick={() => go({ type: "notes" })}>
-          <StickyNote size={16} /> Notes
-        </RailButton>
+        {railNotes && (
+          <RailButton active={view.type === "notes"} onClick={() => go({ type: "notes" })}>
+            <StickyNote size={16} /> Notes
+          </RailButton>
+        )}
         <RailButton active={view.type === "calendar"} onClick={() => go({ type: "calendar" })}>
           <CalendarDays size={16} /> Calendar
         </RailButton>
-        <RailButton active={view.type === "tasks"} onClick={() => go({ type: "tasks" })}>
+        <RailButton active={view.type === "tasks" || (view.type === "notes" && !railNotes)} onClick={() => go({ type: "tasks" })}>
           <ListTodo size={16} /> <span className="flex-1">Tasks</span>
           {!!myTasks && (
             <span title="Open tasks waiting on you" className="min-w-5 h-5 px-1.5 rounded-full bg-gold text-night text-[11.5px] font-semibold grid place-items-center num">

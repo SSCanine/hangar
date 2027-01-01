@@ -83,10 +83,26 @@ export function VoiceHotkeyCard() {
     }
   }
 
+  const [moving, setMoving] = useState(false);
+  async function moveTo(dir: string) {
+    setMoving(true);
+    setErr(null);
+    try {
+      const st = await api.voiceKeepFolder(dir);
+      setV(st.settings);
+      setFolder(st.folder);
+    } catch (e) {
+      setErr(errText(e));
+      void api.voiceGet().then((st) => (setV(st.settings), setFolder(st.folder))).catch(() => {});
+    } finally {
+      setMoving(false);
+    }
+  }
+
   async function chooseFolder() {
     try {
       const got = await pickFolder({ directory: true, multiple: false, defaultPath: folder || undefined, title: "Where to keep your voice messages" });
-      if (typeof got === "string") await save({ keep_dir: got });
+      if (typeof got === "string") await moveTo(got);
     } catch (e) {
       setErr(errText(e));
     }
@@ -160,17 +176,23 @@ export function VoiceHotkeyCard() {
         ))}
       </div>
       <p className="text-[12px] text-faint mt-1">
-        A message you stopped, or that failed to send, waits above the message box of your chat. Words and sound stay on this PC and go to the Recycle Bin
-        after that time.
+        A message you stopped, or that failed to send, waits above the message box of your chat. Words and sound stay on this PC. Once a message
+        is sent its sound goes after an hour, because that is what takes the space.
       </p>
       <div className="flex flex-wrap items-center gap-2 mt-2 text-[13px]">
         <span className="text-dim">Folder</span>
         <code className="rounded-md bg-night border border-line px-2 py-1 text-[12px] break-all">{folder}</code>
-        <button onClick={() => void chooseFolder()} className="rounded-lg border border-line px-2.5 py-1 hover:border-faint">Change</button>
+        <button disabled={moving} onClick={() => void chooseFolder()} className="rounded-lg border border-line px-2.5 py-1 hover:border-faint">{moving ? "Moving them…" : "Change"}</button>
         {v.keep_dir && (
-          <button onClick={() => void save({ keep_dir: "" })} className="rounded-lg border border-line px-2.5 py-1 text-dim hover:border-faint">Use Hangar's own</button>
+          <button disabled={moving} onClick={() => void moveTo("")} className="rounded-lg border border-line px-2.5 py-1 text-dim hover:border-faint">Use Hangar's own</button>
         )}
       </div>
+      <Switch
+        on={v.keep_skip_bin}
+        onChange={(keep_skip_bin) => void save({ keep_skip_bin })}
+        label="Free the space right away"
+        hint="Old messages are deleted for good. Off: they go to the Recycle Bin and take up space there until it is emptied."
+      />
       <KeptList />
 
       <div className={clsx(!v.enabled && "opacity-50 pointer-events-none")}>

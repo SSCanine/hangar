@@ -1,8 +1,9 @@
 import clsx from "clsx";
-import { Flag, Maximize2, Pin, Plus, RotateCcw, StickyNote, Trash2 } from "lucide-react";
+import { Flag, ListTodo, Maximize2, Pin, Plus, RotateCcw, StickyNote, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { openMenu } from "../components/ContextMenu";
 import { api, errText } from "../lib/api";
+import { handOver, taskFromNote, type TaskStart } from "../lib/noteTask";
 import { useStore } from "../lib/store";
 import type { Note } from "../lib/types";
 
@@ -41,8 +42,9 @@ function ago(iso: string) {
 }
 
 /** The notepad: sticky notes for ideas that aren't tasks. Each saves itself as you type; the phone page shows the same notes.
- * `embedded`: shown in a side pane of Chats (split view), so no page title and tighter spacing. */
-export function NotesView({ embedded = false }: { embedded?: boolean }) {
+ * `embedded`: shown in a side pane of Chats (split view), so no page title and tighter spacing.
+ * `inTasks`: the Notes tab of the Tasks page, which has the title and takes a note made into a task. */
+export function NotesView({ embedded = false, inTasks, onCount }: { embedded?: boolean; inTasks?: (t: TaskStart) => void; onCount?: (n: number) => void }) {
   const toast = useStore((s) => s.toast);
   const [notes, setNotes] = useState<Note[] | null>(null);
   const [q, setQ] = useState("");
@@ -101,6 +103,16 @@ export function NotesView({ embedded = false }: { embedded?: boolean }) {
 
   const all = notes ?? [];
   const live = all.filter((n) => !n.deleted);
+  useEffect(() => {
+    if (notes) onCount?.(live.length);
+  }, [notes, live.length, onCount]);
+  function makeTask(n: Note) {
+    const t = taskFromNote(n);
+    if (!t.title) return toast("Write something in the note first.");
+    if (inTasks) return inTasks(t);
+    handOver(t);
+    useStore.getState().set({ view: { type: "tasks" } });
+  }
   const gone = all.filter((n) => n.deleted);
   const projects = [...new Set(live.map((n) => n.project).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const needle = q.trim().toLowerCase();
@@ -113,11 +125,11 @@ export function NotesView({ embedded = false }: { embedded?: boolean }) {
   const chip = (on: boolean) => clsx("h-7 px-3 rounded-full border text-[12.5px] disabled:opacity-40", on ? "bg-raise border-faint text-moon" : "bg-panel border-line text-dim hover:text-moon");
 
   return (
-    <div className={clsx("h-full overflow-y-auto", embedded && "absolute inset-0")}>
-      <div className={embedded ? "px-4 pt-3 pb-10" : "max-w-[1100px] mx-auto px-10 pt-10 pb-16"}>
-        <header className={clsx("flex items-end gap-4", embedded ? "mb-3" : "mb-6")}>
+    <div className={clsx(!inTasks && "h-full overflow-y-auto", embedded && "absolute inset-0")}>
+      <div className={inTasks ? "" : embedded ? "px-4 pt-3 pb-10" : "max-w-[1100px] mx-auto px-10 pt-10 pb-16"}>
+        <header className={clsx("flex items-end gap-4", embedded ? "mb-3" : inTasks ? "mb-4" : "mb-6")}>
           <div className="flex-1">
-            {!embedded && (
+            {!embedded && !inTasks && (
               <>
                 <h1 className="text-[34px] leading-none font-semibold tracking-[-0.02em]" style={{ fontVariationSettings: '"wdth" 90' }}>
                   Notes
@@ -187,6 +199,7 @@ export function NotesView({ embedded = false }: { embedded?: boolean }) {
                   onError={(e) => toast(errText(e), "bad")}
                   onChange={(f) => void change(n, f)}
                   onDelete={() => void setDeleted(n, true)}
+                  onTask={(text) => makeTask({ ...n, text })}
                 />
               ),
             )}
@@ -226,12 +239,15 @@ function NoteCard(props: {
   onError: (e: unknown) => void;
   onChange: (f: Change) => void;
   onDelete: () => void;
+  onTask: (text: string) => void;
 }) {
   const { note, dirty } = props;
   const [text, setText] = useState(note.text);
   const [state, setState] = useState<"" | "saving" | "saved" | "failed">("");
   const [proj, setProj] = useState(note.project);
   const ta = useRef<HTMLTextAreaElement>(null);
+  // The box itself is gone by the time the last save runs as the page closes.
+  const typed = useRef(note.text);
   const timer = useRef<number>(0);
   const chain = useRef<Promise<void>>(Promise.resolve());
   const latest = useRef(note);
@@ -241,7 +257,10 @@ function NoteCard(props: {
 
   // Another device changed it (and nothing is typed here): show its text.
   useEffect(() => {
-    if (!dirty.has(note.id)) setText(note.text);
+    if (!dirty.has(note.id)) {
+      typed.current = note.text;
+      setText(note.text);
+    }
   }, [note.text, note.id, dirty]);
   useEffect(() => setProj(note.project), [note.project]);
 
@@ -266,11 +285,11 @@ function NoteCard(props: {
   const flush = useCallback(() => {
     window.clearTimeout(timer.current);
     if (!dirty.has(note.id)) return chain.current;
-    const value = ta.current?.value ?? "";
+    const value = typed.current;
     chain.current = chain.current.then(async () => {
       try {
         const r = await api.notesUpdate(note.id, { text: value, base: latest.current.updated });
-        if ((ta.current?.value ?? value) === value) dirty.delete(note.id);
+        if (typed.current === value) dirty.delete(note.id);
         setState(dirty.has(note.id) ? "saving" : "saved");
         cb.current.onSaved(r.note, !!r.conflict);
       } catch (e) {
@@ -303,6 +322,7 @@ function NoteCard(props: {
         aria-label="Note"
         placeholder="Write it down. The first line is the title."
         onChange={(e) => {
+          typed.current = e.target.value;
           setText(e.target.value);
           dirty.add(note.id);
           setState("saving");
@@ -373,6 +393,18 @@ function NoteCard(props: {
           className={clsx("w-6 h-6 grid place-items-center rounded-md hover:bg-raise", note.pinned ? "text-gold" : "text-faint hover:text-moon")}
         >
           <Pin size={14} />
+        </button>
+        <button
+          title="Make it a task"
+          aria-label="Make it a task"
+          onClick={async () => {
+            const now = typed.current;
+            await flush();
+            props.onTask(now);
+          }}
+          className="w-6 h-6 grid place-items-center rounded-md text-faint hover:text-moon hover:bg-raise"
+        >
+          <ListTodo size={14} />
         </button>
         <button
           title="Delete (you can restore it)"

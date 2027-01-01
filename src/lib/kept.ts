@@ -22,6 +22,8 @@ export function offered(list: Kept[], now: number): Kept | undefined {
 }
 
 export const KEEP_CHOICES = [
+  { days: 1, name: "1 day" },
+  { days: 3, name: "3 days" },
   { days: 7, name: "7 days" },
   { days: 30, name: "30 days" },
   { days: -1, name: "Until I delete them" },
@@ -45,4 +47,10 @@ export function fate(k: Kept): string {
     case "unsent":
       return k.reason || "Not sent";
   }
+}
+
+/** "285 MB". */
+export function size(bytes: number): string {
+  const mb = bytes / 2 ** 20;
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : mb >= 10 ? `${Math.round(mb)} MB` : mb >= 0.1 ? `${mb.toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
 }

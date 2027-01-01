@@ -333,6 +333,11 @@ export const api = {
     mockVoice = { ...settings };
     return Promise.resolve({ settings: { ...mockVoice }, error: null, folder: mockVoice.keep_dir || "C:\\Hangar\\voice-messages" });
   },
+  /** Keeps spoken messages in another folder ("" = Hangar's own) and takes the others along. */
+  voiceKeepFolder: (folder: string): Promise<VoiceStatus> => {
+    if (inTauri) return invoke("voice_keep_folder", { folder });
+    return api.voiceSet({ ...mockVoice, keep_dir: folder });
+  },
   /** The Chats page says what is on screen: a spoken message goes there. */
   voiceOnScreen: (view: OnScreen): Promise<void> => (inTauri ? invoke("voice_on_screen", { view }) : Promise.resolve()),
   /** A voice call in a chat is on: the stop key ends it. */
@@ -350,6 +355,7 @@ export const api = {
   },
   /** Spoken messages kept on this PC, newest first (voice_keep.rs). */
   voiceKept: (): Promise<Kept[]> => (inTauri ? invoke("voice_kept") : Promise.resolve(mockKept.map((k) => ({ ...k })))),
+  voiceKeptBytes: (): Promise<number> => (inTauri ? invoke("voice_kept_bytes") : Promise.resolve(9_400_000)),
   voiceKeptSend: (id: string, view: OnScreen | null): Promise<string> =>
     inTauri ? invoke("voice_kept_send", { id, view }) : (mockKeep(id, { state: "sent", reason: "" }), Promise.resolve("sent")),
   voiceKeptSeen: (id: string, taken: boolean): Promise<void> =>

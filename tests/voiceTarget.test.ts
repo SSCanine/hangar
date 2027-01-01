@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { onScreen } from "../src/lib/voiceTarget.ts";
-import { offered, OFFER_MS, fate, length, type Kept } from "../src/lib/kept.ts";
+import { offered, OFFER_MS, fate, length, size, type Kept } from "../src/lib/kept.ts";
 
 const chat = (id: string, kind = "background") => ({ id, kind, session_id: `s-${id}`, cwd: "C:\\work\\shop", name: id }) as never;
 const isLocal = (c: { id: string }) => c.id.startsWith("local");
@@ -38,4 +38,8 @@ test("what became of it, in words", () => {
   assert.equal(fate(kept(1, { reason: "You stopped it" })), "You stopped it");
   assert.equal(length(6.4), "6s");
   assert.equal(length(125), "2m 05s");
+});
+
+test("the room they take, in plain sizes", () => {
+  assert.deepEqual([0, 900, 2.5 * 2 ** 20, 561 * 2 ** 20, 1.5 * 2 ** 30].map(size), ["0 KB", "1 KB", "2.5 MB", "561 MB", "1.5 GB"]);
 });

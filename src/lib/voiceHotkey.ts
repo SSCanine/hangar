@@ -22,6 +22,10 @@ export interface VoiceSettings {
   keep_days: number;
   /** Where they are kept; "" = Hangar's own data folder. */
   keep_dir: string;
+  /** Old messages are deleted for good instead of going to the Recycle Bin. */
+  keep_skip_bin: boolean;
+  /** voice.rs keeps this one: the folder before, while messages still come over from it. */
+  keep_from: string;
 }
 
 export interface VoiceStatus {
@@ -53,8 +57,10 @@ export const VOICE_DEFAULTS: VoiceSettings = {
   sounds: true,
   vocabulary: [],
   stop_hotkey: "F9",
-  keep_days: 7,
+  keep_days: 3,
   keep_dir: "",
+  keep_skip_bin: false,
+  keep_from: "",
 };
 
 export const VOICE_KEYS = ["Ctrl+Alt+Space", "Ctrl+Shift+Space", "MediaPlayPause", "F13"];

@@ -76,9 +76,11 @@ export interface Appearance {
   simple: boolean;
   /** Calm motion: no animations or transitions. */
   calm: boolean;
+  /** Notes as a button of its own in the side panel. It is a tab of Tasks either way. */
+  railNotes: boolean;
 }
 
-export const DEFAULT_APPEARANCE: Appearance = { palette: "midnight", font: "brand", size: "m", simple: false, calm: false };
+export const DEFAULT_APPEARANCE: Appearance = { palette: "midnight", font: "brand", size: "m", simple: false, calm: false, railNotes: false };
 
 const KEY = "hangar.appearance";
 
@@ -97,6 +99,7 @@ export function parseAppearance(raw: string | null): Appearance {
     size: SIZES.some((s) => s.id === v.size) ? v.size! : d.size,
     simple: typeof v.simple === "boolean" ? v.simple : d.simple,
     calm: typeof v.calm === "boolean" ? v.calm : d.calm,
+    railNotes: typeof v.railNotes === "boolean" ? v.railNotes : d.railNotes,
   };
 }
 

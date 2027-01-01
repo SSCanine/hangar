@@ -1,10 +1,12 @@
 import clsx from "clsx";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
-import { Bot, Check, ChevronDown, ChevronRight, Flag, FolderOpen, ListTodo, MessageSquarePlus, Pencil, Play, Plus, RotateCcw, User, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Bot, Check, ChevronDown, ChevronRight, Flag, FolderOpen, ListTodo, MessageSquarePlus, Pencil, Play, Plus, RotateCcw, StickyNote, User, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errText, inTauri, type ChatMode } from "../lib/api";
 import { refreshTasks } from "../lib/actions";
+import { takeOver, type TaskStart } from "../lib/noteTask";
 import { useStore } from "../lib/store";
+import { NotesView } from "./NotesView";
 import { TASK_TABS, isFolder, projectLabel, runChatName, tabCounts, tabTasks, taskChatPrompt, workThroughPrompt, type Task, type TaskFields, type TaskPriority, type TaskTab, type TaskWho } from "../lib/tasks";
 
 const PRIS: [TaskPriority, string][] = [["high", "High"], ["normal", "Normal"], ["low", "Low"]];
@@ -81,10 +83,20 @@ async function startChat(cwd: string, name: string, prompt: string) {
 }
 
 /** The Tasks page: what is waiting on you, what Claude can pick up, and a way to let Claude work through its queue. */
-export function TasksView() {
+export function TasksView({ start }: { start?: "notes" }) {
   const toast = useStore((s) => s.toast);
   const tasks = useStore((s) => s.tasks);
-  const [tab, setTab] = useState<TaskTab>("mine");
+  const [tab, setTab] = useState<TaskTab | "notes">(start ?? "mine");
+  // A note that becomes a task, to check before it is added.
+  const [from, setFrom] = useState<TaskStart | null>(null);
+  const [notes, setNotes] = useState<number | null>(null);
+  const writing = useRef(false);
+  const makeTask = useCallback((t: TaskStart) => {
+    if (writing.current) return toast("Finish or close the task you are writing first.");
+    setFrom(t);
+    setAdding(true);
+    document.getElementById("tasks-page")?.scrollTo({ top: 0 });
+  }, [toast]);
   const [q, setQ] = useState("");
   const [adding, setAdding] = useState(false);
   const [running, setRunning] = useState(false);
@@ -93,12 +105,15 @@ export function TasksView() {
   useEffect(() => {
     void refreshTasks();
     void api.tasksCli().then(setCli).catch(() => {});
-  }, []);
+    void api.notesList().then((l) => setNotes(l.filter((n) => !n.deleted).length)).catch(() => {});
+    const t = takeOver();
+    if (t) makeTask(t);
+  }, [makeTask]);
 
   const all = tasks ?? [];
   const counts = tabCounts(all);
   const needle = q.trim().toLowerCase();
-  const rows = tabTasks(all, tab).filter((t) => !needle || `${t.title} ${t.project} ${t.next} ${t.notes}`.toLowerCase().includes(needle));
+  const rows = tab === "notes" ? [] : tabTasks(all, tab).filter((t) => !needle || `${t.title} ${t.project} ${t.next} ${t.notes}`.toLowerCase().includes(needle));
   const projects = [...new Set(all.map((t) => t.project).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const claudeOpen = tabTasks(all, "claude");
 
@@ -116,8 +131,8 @@ export function TasksView() {
   };
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="max-w-[980px] mx-auto px-10 pt-10 pb-16">
+    <div id="tasks-page" className="h-full overflow-y-auto">
+      <div className={clsx("mx-auto px-10 pt-10 pb-16", tab === "notes" ? "max-w-[1100px]" : "max-w-[980px]")}>
         <header className="flex items-end gap-3 mb-6">
           <div className="flex-1">
             <h1 className="text-[34px] leading-none font-semibold tracking-[-0.02em]" style={{ fontVariationSettings: '"wdth" 90' }}>
@@ -133,12 +148,21 @@ export function TasksView() {
           >
             <Play size={14} /> Work through tasks
           </button>
-          <button onClick={() => setAdding(!adding)} className="h-9 px-3.5 rounded-lg bg-gold text-night font-medium text-[13.5px] flex items-center gap-1.5">
+          <button onClick={() => (setFrom(null), setAdding(!adding))} className="h-9 px-3.5 rounded-lg bg-gold text-night font-medium text-[13.5px] flex items-center gap-1.5">
             <Plus size={15} /> New task
           </button>
         </header>
 
-        {adding && <AddForm projects={projects} onClose={() => setAdding(false)} onAdded={(t) => (keep(t), setTab(t.who === "me" ? "mine" : "claude"))} />}
+        {adding && (
+          <AddForm
+            key={from ? `${from.title}\n${from.notes}` : ""}
+            from={from}
+            writing={writing}
+            projects={projects}
+            onClose={() => (setAdding(false), setFrom(null))}
+            onAdded={(t) => (keep(t), from ? (setAdding(false), setFrom(null)) : setTab(t.who === "me" ? "mine" : "claude"))}
+          />
+        )}
 
         <div className="flex flex-wrap items-center gap-1.5 mb-5">
           {TASK_TABS.map((t) => (
@@ -147,16 +171,22 @@ export function TasksView() {
               <span className="num ml-1.5 text-faint">{counts[t.id]}</span>
             </button>
           ))}
+          <button onClick={() => setTab("notes")} className={clsx(chip(tab === "notes"), "flex items-center gap-1.5")}>
+            <StickyNote size={12} /> Notes
+            {notes !== null && <span className="num text-faint">{notes}</span>}
+          </button>
           <span className="flex-1" />
           {tab === "claude" && claudeOpen.length > 0 && (
             <button onClick={() => setRunning(true)} className="h-7 px-3 rounded-full bg-gold/15 border border-gold/40 text-gold text-[12.5px] flex items-center gap-1.5 hover:bg-gold/25">
               <Play size={12} /> Work through these
             </button>
           )}
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search tasks" className="h-8 w-52 px-3 rounded-lg bg-panel border border-line placeholder:text-faint focus:outline-none focus:border-gold text-[13px]" />
+          {tab !== "notes" && <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search tasks" className="h-8 w-52 px-3 rounded-lg bg-panel border border-line placeholder:text-faint focus:outline-none focus:border-gold text-[13px]" />}
         </div>
 
-        {tasks === null ? (
+        {tab === "notes" ? (
+          <NotesView inTasks={makeTask} onCount={setNotes} />
+        ) : tasks === null ? (
           <p className="text-dim">Loading…</p>
         ) : rows.length === 0 ? (
           <div className="text-center text-dim py-16">
@@ -193,23 +223,29 @@ export function TasksView() {
   );
 }
 
-function AddForm({ projects, onClose, onAdded }: { projects: string[]; onClose: () => void; onAdded: (t: Task) => void }) {
+function AddForm({ from, writing, projects, onClose, onAdded }: { from: TaskStart | null; writing: { current: boolean }; projects: string[]; onClose: () => void; onAdded: (t: Task) => void }) {
   const toast = useStore((s) => s.toast);
-  const [title, setTitle] = useState("");
-  const [project, setProject] = useState("");
+  const [title, setTitle] = useState(from?.title ?? "");
+  const [project, setProject] = useState(from?.project ?? "");
+  const [notes, setNotes] = useState(from?.notes ?? "");
   const [who, setWho] = useState<TaskWho>("me");
   const [priority, setPriority] = useState<TaskPriority>("normal");
   const [next, setNext] = useState("");
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    writing.current = title !== (from?.title ?? "") || notes !== (from?.notes ?? "") || !!next.trim();
+    return () => void (writing.current = false);
+  }, [writing, from, title, notes, next]);
   async function add() {
     if (!title.trim() || busy) return;
     setBusy(true);
     try {
-      const r = await api.tasksAdd({ title, project, who, priority, next });
+      const r = await api.tasksAdd({ title, project, who, priority, next, ...(notes.trim() ? { notes } : {}) });
       toast(r.existing ? `That task is already open as #${r.task.id}. Added a note to it.` : `Added #${r.task.id}`, "ok");
       onAdded(r.task);
       setTitle("");
       setNext("");
+      setNotes("");
     } catch (e) {
       toast(errText(e), "bad");
     } finally {
@@ -225,6 +261,19 @@ function AddForm({ projects, onClose, onAdded }: { projects: string[]; onClose: 
         <Segmented label="Priority" value={priority} options={PRIS} onChange={setPriority} />
       </div>
       <input value={next} onChange={(e) => setNext(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void add()} placeholder="Next step: one concrete thing to do (optional)" className={clsx(input, "w-full")} />
+      {from && (
+        <>
+          <textarea
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Notes"
+            aria-label="Notes"
+            rows={3}
+            className="w-full px-3 py-2 rounded-lg bg-night border border-line placeholder:text-faint focus:outline-none focus:border-gold text-[13.5px] resize-y"
+          />
+          <p className="text-[12.5px] text-faint">Check it and press Add task. The note stays until you delete it.</p>
+        </>
+      )}
       <div className="flex justify-end gap-2">
         <button onClick={onClose} className="h-9 px-4 rounded-lg text-dim hover:text-moon hover:bg-raise">
           Close

@@ -3,7 +3,7 @@
 import { Mic, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errText } from "../lib/api";
-import { fate, length, offered, type Kept } from "../lib/kept";
+import { fate, length, offered, size, type Kept } from "../lib/kept";
 import { useStore } from "../lib/store";
 import type { OnScreen } from "../lib/voiceTarget";
 
@@ -126,9 +126,12 @@ export function KeptList() {
   const [list, reload] = useKept();
   const [open, setOpen] = useState("");
   const [all, setAll] = useState(false);
+  const [room, setRoom] = useState(0);
+  useEffect(() => void api.voiceKeptBytes().then(setRoom).catch(() => undefined), [list]);
   if (!list.length) return <p className="text-[12.5px] text-faint mt-2">Nothing kept yet.</p>;
   return (
     <div className="mt-3 max-w-xl">
+      <p className="text-[12.5px] text-dim mb-1.5">{list.length === 1 ? "1 message" : `${list.length} messages`}, {size(room)}</p>
       <ul className="space-y-1.5" aria-label="Kept voice messages">
         {(all ? list : list.slice(0, 5)).map((k) => (
           <li key={k.id} className="text-[13px]">

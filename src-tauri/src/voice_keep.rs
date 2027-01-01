@@ -4,7 +4,9 @@
 //! `hangar-voice-<ms>.json` (the words, the chat it was for, what became of it) and, when the
 //! speech server can hand it over, `hangar-voice-<ms>.wav`. Only files with that exact name
 //! pattern are ever read, moved or cleaned up, so the folder can hold other things too.
-//! They go to the Recycle Bin when you delete one, or after the number of days you chose.
+//! They go to the Recycle Bin when you delete one. The sound is nearly all of the space, so once a
+//! message was sent it goes after an hour; the rest goes after the number of days you chose. Both to
+//! the Recycle Bin, or for good when you turned that on.
 
 use crate::recent::Candidate;
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,8 @@ use std::sync::Mutex;
 
 const PREFIX: &str = "hangar-voice-";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// The sound of a message that was sent stays this long, in case the words came out wrong.
+const SENT_SOUND_MS: i64 = 60 * 60 * 1000;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
@@ -31,6 +35,8 @@ pub struct Kept {
     pub to: Option<Candidate>,
     /// Its card was closed. It stays in Settings.
     pub seen: bool,
+    /// When it was sent (epoch ms); 0 = it wasn't, or nobody noted it.
+    pub sent_at: i64,
     /// The sound is there too. Worked out when read.
     pub sound: bool,
 }
@@ -179,6 +185,9 @@ pub fn claim(k: &mut Kept, to: &Candidate) -> Result<String, String> {
 }
 
 pub fn ended(k: &mut Kept, result: &Result<String, String>) {
+    if result.is_ok() {
+        k.sent_at = now_ms();
+    }
     (k.state, k.reason) = match result {
         Ok(_) => ("sent".into(), String::new()),
         Err(e) => ("unsent".into(), e.clone()),
@@ -202,12 +211,16 @@ fn files_of(dir: &Path, id: &str) -> Vec<PathBuf> {
 
 /// To the Recycle Bin, never past it: Windows deletes for good where a drive has none (a network
 /// folder), so that is refused.
-fn to_bin(p: &Path) -> Result<(), String> {
+fn to_bin(p: &Path, room: &mut Result<Option<u64>, String>) -> Result<(), String> {
     let size = std::fs::metadata(p).map_err(|e| e.to_string())?.len();
     let held = |e: String| format!("Couldn't move it to the Recycle Bin, so it stays where it is: {e}");
-    let room = crate::bin::room(p).map_err(held)?;
-    crate::bin::fits(crate::bin::Measured { bytes: size, longest: crate::bin::path_len(p) }, room).map_err(held)?;
-    trash::delete(p).map_err(|e| held(e.to_string()))
+    let free = room.clone().map_err(held)?;
+    crate::bin::fits(crate::bin::Measured { bytes: size, longest: crate::bin::path_len(p) }, free).map_err(held)?;
+    trash::delete(p).map_err(|e| held(e.to_string()))?;
+    if let Ok(Some(r)) = room {
+        *r = r.saturating_sub(size);
+    }
+    Ok(())
 }
 
 /// Both files of one message go to the Recycle Bin.
@@ -216,8 +229,9 @@ pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
     if matches!(read_one(dir, id)?.state.as_str(), "recording" | "sending") {
         return Err("It is still in use".into());
     }
+    let mut room = crate::bin::room(dir);
     for p in files_of(dir, id) {
-        to_bin(&p)?;
+        to_bin(&p, &mut room)?;
     }
     Ok(())
 }
@@ -235,20 +249,82 @@ pub fn drop_empty(dir: &Path, id: &str) -> Result<bool, String> {
     Ok(!empty)
 }
 
-/// The ids that are older than `days` (never, when that is negative).
-fn expired(dir: &Path, days: i64, now: i64) -> Vec<String> {
-    if days < 0 {
-        return Vec::new();
-    }
-    ids(dir).into_iter().filter(|id| id.parse::<i64>().is_ok_and(|at| at < now - days * DAY_MS)).collect()
+/// What may go of a message: nothing, its sound, or all of it.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Go {
+    Stays,
+    Sound,
+    All,
 }
 
-pub fn clean_up(dir: &Path, days: i64) {
-    for id in expired(dir, days, now_ms()) {
-        if let Err(e) = delete(dir, &id) {
+/// Everything older than `days` goes (never, when that is negative), and the sound of a message an hour
+/// after it was sent. Nothing that is still being recorded or sent, and no sound whose accurate words
+/// aren't there.
+fn may_go(k: &Kept, days: i64, now: i64) -> Go {
+    let Ok(at) = k.id.parse::<i64>() else { return Go::Stays };
+    if matches!(k.state.as_str(), "recording" | "sending") {
+        return Go::Stays;
+    }
+    // Sent late: it counts from then.
+    let last = at.max(k.sent_at);
+    if days >= 0 && last < now - days * DAY_MS {
+        Go::All
+    } else if k.state == "sent" && k.sound && !k.rough && !k.text.trim().is_empty() && last < now - SENT_SOUND_MS {
+        Go::Sound
+    } else {
+        Go::Stays
+    }
+}
+
+const OUTGOING: &str = "hangar-voice-old-";
+
+/// Takes what may go out of the list, by another name, and answers those files. Looked at again and
+/// renamed in one step under the lock, so a message you send again this very moment is either still
+/// whole or already gone from the list. Deleting can take its time after that.
+fn set_out(dir: &Path, days: i64, now: i64) -> Vec<PathBuf> {
+    for id in ids(dir) {
+        let _g = locked();
+        let Ok(k) = read_one(dir, &id) else { continue };
+        let exts: &[&str] = match may_go(&k, days, now) {
+            Go::Stays => continue,
+            Go::Sound => &["wav"],
+            Go::All => &["wav", "json"],
+        };
+        for x in exts {
+            if let Ok(p) = file(dir, &id, x) {
+                let _ = std::fs::rename(&p, dir.join(format!("{OUTGOING}{id}.{x}")));
+            }
+        }
+    }
+    // Also those an earlier pass couldn't delete.
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let ours = |n: &str| n.strip_prefix(OUTGOING).and_then(|r| r.strip_suffix(".wav").or(r.strip_suffix(".json"))).is_some_and(valid);
+            p.file_name().and_then(|n| n.to_str()).is_some_and(ours) && p.is_file()
+        })
+        .collect()
+}
+
+/// `skip_bin`: the user turned on that old messages free their space at once.
+pub fn clean_up(dir: &Path, days: i64, skip_bin: bool) {
+    let out = set_out(dir, days, now_ms());
+    // The bin's room is read once: that can take a while when a lot is in it.
+    let mut room = if skip_bin || out.is_empty() { Ok(None) } else { crate::bin::room(dir) };
+    for p in out {
+        let gone = if skip_bin { std::fs::remove_file(&p).map_err(|e| e.to_string()) } else { to_bin(&p, &mut room) };
+        if let Err(e) = gone {
             eprintln!("voice: an old message stays for now: {e}");
         }
     }
+}
+
+/// How much room they take.
+pub fn bytes(dir: &Path) -> u64 {
+    ids(dir).iter().flat_map(|id| files_of(dir, id)).filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum()
 }
 
 /// A folder the user typed or picked: absolute, there (or made), writable, and on a drive with a
@@ -267,10 +343,68 @@ pub fn check_dir(text: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
+/// Are both files the same, byte for byte?
+fn same(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(a), Ok(b)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
+    let (mut a, mut b) = (std::io::BufReader::new(a), std::io::BufReader::new(b));
+    let (mut x, mut y) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    loop {
+        let Ok(n) = a.read(&mut x) else { return false };
+        if n == 0 {
+            return matches!(b.read(&mut y), Ok(0));
+        }
+        if b.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] {
+            return false;
+        }
+    }
+}
+
+/// Moves one file, never over another. To another drive that is a copy under a name of its own, which
+/// gets the real name once it is complete and on the disk; only then the old file goes. Cut short at
+/// any point, the next try finishes it.
+fn move_file(from: &Path, to: &Path) -> bool {
+    if to.exists() {
+        // Everything but the last step was done before.
+        return same(from, to) && std::fs::remove_file(from).is_ok();
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return true;
+    }
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let flushed = || std::fs::OpenOptions::new().write(true).open(&part).and_then(|f| f.sync_all()).is_ok();
+    if !(std::fs::copy(from, &part).is_ok() && flushed() && same(from, &part) && std::fs::rename(&part, to).is_ok()) {
+        let _ = std::fs::remove_file(&part);
+        return false;
+    }
+    if std::fs::remove_file(from).is_ok() {
+        return true;
+    }
+    // Something still has the old file, and may be writing to it: the new one isn't the last word.
+    let _ = std::fs::remove_file(to);
+    false
+}
+
+/// Can what is in this folder be seen? A folder that was deleted on a drive that is there has nothing
+/// in it; on a drive that isn't there, nobody knows.
+fn reachable(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok() || (!dir.exists() && dir.ancestors().last().is_some_and(Path::exists))
+}
+
+/// The same folder, however it is written.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
 /// Takes the kept messages along to another folder. One that can't be moved stays where it was.
 pub fn move_all(from: &Path, to: &Path) -> Result<(), String> {
-    if from == to {
+    if same_folder(from, to) {
         return Ok(());
+    }
+    if !reachable(from) {
+        return Err(format!("The messages in {} can't be reached right now. They come over when that drive is there again.", from.display()));
     }
     let _g = locked();
     let mut stuck = 0;
@@ -278,12 +412,7 @@ pub fn move_all(from: &Path, to: &Path) -> Result<(), String> {
         for p in files_of(from, &id) {
             let Some(name) = p.file_name() else { continue };
             let new = to.join(name);
-            // Never over a file that is there already. Another drive can't be renamed to: copy, and
-            // only a complete copy lets go of the old file.
-            let moved = !new.exists()
-                && (std::fs::rename(&p, &new).is_ok()
-                    || (std::fs::copy(&p, &new).is_ok_and(|n| std::fs::metadata(&p).is_ok_and(|m| m.len() == n)) && to_bin(&p).is_ok()));
-            stuck += usize::from(!moved);
+            stuck += usize::from(!move_file(&p, &new));
         }
     }
     if stuck == 0 {
@@ -365,13 +494,65 @@ mod tests {
     }
 
     #[test]
-    fn old_ones_expire_unless_they_are_kept_for_good() {
-        let d = tmp("old");
-        put(&d, &rec(A)).unwrap();
-        let at: i64 = A.parse().unwrap();
-        assert!(expired(&d, 7, at + 6 * DAY_MS).is_empty());
-        assert_eq!(expired(&d, 7, at + 8 * DAY_MS), [A]);
-        assert!(expired(&d, -1, at + 900 * DAY_MS).is_empty());
+    fn what_may_go_and_when() {
+        let now = 1_700_000_000_000i64;
+        let hour = 60 * 60 * 1000;
+        let k = |ago: i64, state: &str| Kept { id: (now - ago).to_string(), state: state.into(), text: "x".into(), sound: true, ..Default::default() };
+        assert_eq!(may_go(&k(4 * DAY_MS, "unsent"), 3, now), Go::All);
+        assert_eq!(may_go(&k(4 * DAY_MS, "unsent"), -1, now), Go::Stays);
+        assert_eq!(may_go(&k(2 * hour, "unsent"), 3, now), Go::Stays, "what didn't arrive keeps its sound");
+        assert_eq!(may_go(&k(2 * hour, "sent"), 3, now), Go::Sound);
+        assert_eq!(may_go(&k(2 * hour, "sent"), -1, now), Go::Sound);
+        assert_eq!(may_go(&k(hour / 2, "sent"), 3, now), Go::Stays);
+        for busy in ["recording", "sending"] {
+            assert_eq!(may_go(&k(40 * DAY_MS, busy), 3, now), Go::Stays);
+        }
+        // An old one you sent just now counts from now.
+        assert_eq!(may_go(&Kept { sent_at: now - hour / 2, ..k(4 * DAY_MS, "sent") }, 3, now), Go::Stays);
+        // Only the quick words, or none: the sound is all there is.
+        assert_eq!(may_go(&Kept { rough: true, ..k(2 * hour, "sent") }, 3, now), Go::Stays);
+        assert_eq!(may_go(&Kept { text: " ".into(), ..k(2 * hour, "sent") }, 3, now), Go::Stays);
+    }
+
+    #[test]
+    fn cleaning_takes_only_what_may_go() {
+        let d = tmp("clean");
+        let now = now_ms();
+        let (old, sent, stopped) = ((now - 4 * DAY_MS).to_string(), (now - 2 * SENT_SOUND_MS).to_string(), (now - 3 * SENT_SOUND_MS).to_string());
+        for (id, state) in [(&old, "unsent"), (&sent, "sent"), (&stopped, "unsent")] {
+            put(&d, &Kept { id: id.clone(), state: state.into(), text: "x".into(), ..Default::default() }).unwrap();
+            put_sound(&d, id, b"RIFF").unwrap();
+        }
+        // Left by a pass that couldn't delete it, and two files that only look alike.
+        std::fs::write(d.join("hangar-voice-old-1600000000000.wav"), "x").unwrap();
+        for mine in ["hangar-voice-old-notes.wav", "song.wav"] {
+            std::fs::write(d.join(mine), "x").unwrap();
+        }
+        clean_up(&d, 3, true);
+        let left: Vec<_> = all(&d).iter().map(|k| (k.id.clone(), k.sound, k.text.clone())).collect();
+        assert_eq!(left, [(sent, false, "x".to_string()), (stopped, true, "x".to_string())]);
+        assert!(d.join("song.wav").exists() && d.join("hangar-voice-old-notes.wav").exists());
+        assert!(!d.join("hangar-voice-old-1600000000000.wav").exists());
+        assert!(bytes(&d) > 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_copy_counts_only_when_it_is_the_same() {
+        let d = tmp("same");
+        let (x, y) = (d.join("x"), d.join("y"));
+        let long = vec![7u8; 200_000];
+        std::fs::write(&x, &long).unwrap();
+        std::fs::write(&y, &long).unwrap();
+        assert!(same(&x, &y));
+        std::fs::write(&y, &long[..199_999]).unwrap();
+        assert!(!same(&x, &y) && !same(&y, &x) && !same(&x, &d.join("none")));
+        // A move that stopped before its last step is finished; a different file stays.
+        std::fs::write(&y, &long).unwrap();
+        assert!(move_file(&x, &y) && !x.exists() && y.exists());
+        std::fs::write(&x, "newer").unwrap();
+        assert!(!move_file(&x, &y) && x.exists());
+        assert!(reachable(&d) && reachable(&d.join("none")));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -385,9 +566,9 @@ mod tests {
         assert_eq!(all(&b).len(), 1);
         assert!(all(&b)[0].sound && all(&a).is_empty() && a.join("mine.txt").exists());
         // A file of the same name there is never written over.
-        put(&a, &rec(A)).unwrap();
+        put(&a, &Kept { text: "other words".into(), ..rec(A) }).unwrap();
         assert!(move_all(&a, &b).is_err());
-        assert_eq!(all(&a).len(), 1);
+        assert_eq!((all(&a)[0].text.as_str(), all(&b)[0].text.as_str()), ("other words", "add a cou"));
         assert!(check_dir("relative").is_err());
         assert_eq!(check_dir(&b.join("new").display().to_string()).unwrap(), b.join("new"));
         let _ = (std::fs::remove_dir_all(&a), std::fs::remove_dir_all(&b));

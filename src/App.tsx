@@ -20,6 +20,7 @@ import { SettingsView } from "./views/SettingsView";
 import { SystemView } from "./views/SystemView";
 import { ChatsView } from "./views/ChatsView";
 import { CrewView } from "./views/CrewView";
+import { useAppearance } from "./lib/appearance";
 import { NotesView } from "./views/NotesView";
 import { CalendarView, CalendarAlerts } from "./views/CalendarView";
 import { TasksView } from "./views/TasksView";
@@ -308,6 +309,7 @@ export default function App() {
   const registryError = useStore((s) => s.registryError);
   const registryPath = useStore((s) => s.registryPath);
 
+  const railNotes = useAppearance().railNotes;
   return (
     <div className="h-full flex flex-col">
       <TitleBar />
@@ -328,7 +330,7 @@ export default function App() {
           {view.type === "system" && <SystemView />}
           {view.type === "chats" && <ChatsView />}
           {view.type === "crew" && <CrewView />}
-          {view.type === "notes" && <NotesView />}
+          {view.type === "notes" && (railNotes ? <NotesView /> : <TasksView key="notes" start="notes" />)}
           {view.type === "calendar" && <CalendarView />}
           {view.type === "tasks" && <TasksView />}
           <ToolHost />

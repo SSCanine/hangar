@@ -1,5 +1,5 @@
 //! Notes: a notepad of sticky notes for ideas that aren't tasks. One JSON file in Hangar's data
-//! folder, used by the Notes page and the phone page. A note's first line is its title.
+//! folder, used by the Notes tab of Tasks, the phone page and `hangar.exe task jot`. A note's first line is its title.
 //! Deleting a note only marks it deleted; it stays restorable from Deleted notes.
 
 use serde::{Deserialize, Serialize};
@@ -158,6 +158,8 @@ impl Notes {
 
     fn edit<T>(&self, f: impl FnOnce(&mut File) -> Result<T, String>) -> Result<T, String> {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        // `hangar.exe task jot` writes this file too, from another process.
+        let _l = crate::tasks::FileLock::take(&self.file);
         let mut file = self.load()?;
         let out = f(&mut file)?;
         self.save(&file)?;
