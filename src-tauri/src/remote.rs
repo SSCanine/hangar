@@ -611,9 +611,13 @@ fn on_phone(t: &registry::Tool) -> bool {
 }
 
 /// Tools the phone can open as pages: `phone_open` and not hidden, in registry order.
+/// They are the tiles of the phone's Apps tab; `phone_icon` and `phone_color` in the tool list are optional.
 fn open_tools(reg: &registry::Registry) -> Vec<Value> {
     let list: Vec<&registry::Tool> = reg.tools.iter().filter(|t| t.phone_open && on_phone(t)).collect();
-    list.iter().map(|t| json!({ "id": t.id, "name": t.name, "description": t.description })).collect()
+    let word = |t: &registry::Tool, k: &str| t.extra.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    list.iter()
+        .map(|t| json!({ "id": t.id, "name": t.name, "description": t.description, "icon": word(t, "phone_icon"), "color": word(t, "phone_color") }))
+        .collect()
 }
 
 async fn tools_list(State(ctx): State<Arc<Ctx>>) -> ApiResult {
@@ -2346,13 +2350,15 @@ mod tests {
             themes: vec![],
             tools: vec![
                 tool("other", r#","phone_open":true"#),
-                tool("notes", r#","phone_open":true"#),
+                tool("notes", r##","phone_open":true,"phone_icon":"book","phone_color":"#aabbcc""##),
                 tool("plain", ""),
                 tool("hidden", r#","phone_open":true,"phone":false"#),
             ],
         };
         let ids: Vec<_> = open_tools(&reg).iter().map(|v| v["id"].as_str().unwrap().to_string()).collect();
         assert_eq!(ids, vec!["other", "notes"]);
+        let looks: Vec<_> = open_tools(&reg).iter().map(|v| (v["icon"].clone(), v["color"].clone())).collect();
+        assert_eq!(looks, vec![(json!(""), json!("")), (json!("book"), json!("#aabbcc"))]);
     }
 
     async fn upload_post(base: &str, token: Option<&str>, query: &str, body: Vec<u8>) -> reqwest::Response {

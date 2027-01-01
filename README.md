@@ -102,7 +102,8 @@ For development, `npm run tauri dev` runs it with hot reload (the UI dev server 
 | `stoppable` | Show Stop. Stop ends whatever listens on the tool's port |
 | `gpu` | A GPU tool. Hangar asks before starting it, and can free Ollama's VRAM first (`unload_on_gpu_start` in the model jobs file) |
 | `restart_stuck` | Turn on restarts the app when its program runs but its port stays dead |
-| `phone_open` | The phone remote may open this tool's page. `"phone": false` hides a tool from the phone entirely |
+| `phone_open` | The phone remote may open this tool's page: it gets a tile on the phone's Apps tab. `"phone": false` hides a tool from the phone entirely |
+| `phone_icon`, `phone_color` | The tile's picture (`home`, `music`, `list`, `book`, `game`, `camera`, `light`, `money`, `receipt`, `heart`, `dog`, `paw`, `bone`) and its color (`#rrggbb`). Without them the tile shows the tool's first letter |
 | `also_themes` | Extra themes the tool also shows up in |
 | `part_of` | Merge a helper into another tool's row (a tool id) |
 | `hosted_in` | `{ "tool": "<id>", "tab": "<name>" }` when the tool is a tab inside another app |
