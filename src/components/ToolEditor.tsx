@@ -20,6 +20,9 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(
 const field = "w-full h-9 px-3 rounded-lg bg-night border border-line placeholder:text-faint focus:outline-none focus:border-gold";
 const label = "block text-[12.5px] text-dim mb-1.5";
 
+/** The same rule as `autostarts` in registry.rs: something to start, and a way to see it running. */
+const canAutostart = (t: Pick<Tool, "start" | "exe" | "port">) => (!!t.start || !!t.exe) && (!!t.port || !!t.exe);
+
 export function ToolEditor() {
   const editing = useStore((s) => s.editing);
   const registry = useStore((s) => s.registry);
@@ -42,6 +45,7 @@ export function ToolEditor() {
   if (!editing.open) return null;
   const close = () => set({ editing: { tool: null, open: false } });
   const up = (p: Partial<Tool>) => setT((x) => ({ ...x, ...p }));
+  const autostartOk = canAutostart({ ...t, start: cmdText.trim() ? { cmd: [cmdText], window: "hidden" } : undefined });
 
   async function save() {
     const cmd = cmdText.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -50,6 +54,7 @@ export function ToolEditor() {
     else delete out.start;
     for (const k of ["url", "health", "exe", "folder", "notes"] as const) if (!out[k]) delete out[k];
     if (!out.port) delete out.port;
+    if (!out.autostart || !canAutostart(out)) delete out.autostart;
     setBusy(true);
     try {
       await api.upsertTool(out, editing.tool?.id);
@@ -207,6 +212,26 @@ export function ToolEditor() {
             <label className="flex items-center gap-2.5">
               <input type="checkbox" checked={t.gpu} onChange={(e) => up({ gpu: e.target.checked })} className="accent-[var(--color-gold)] w-4 h-4" />
               Loads the GPU (Hangar asks before starting it)
+            </label>
+            <label className={"flex items-start gap-2.5" + (autostartOk ? "" : " text-faint")}>
+              <input
+                type="checkbox"
+                checked={!!t.autostart && autostartOk}
+                disabled={!autostartOk}
+                aria-describedby="autostart-hint"
+                onChange={(e) => up({ autostart: e.target.checked })}
+                className="accent-[var(--color-gold)] w-4 h-4 mt-0.5 shrink-0"
+              />
+              <span>
+                Start with Hangar
+                <span id="autostart-hint" className="block text-[12.5px] text-dim">
+                  {!autostartOk
+                    ? "Needs a start command or program, and a port or program so Hangar can tell when it is already running."
+                    : t.gpu
+                      ? "Turns this on each time Hangar opens, unless it is already running. It will load the GPU without asking."
+                      : "Turns this on each time Hangar opens, unless it is already running."}
+                </span>
+              </span>
             </label>
           </div>
           <div>

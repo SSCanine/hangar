@@ -53,6 +53,7 @@ mod tools;
 mod update;
 mod usage;
 mod bin;
+mod child_tree;
 mod close_review;
 mod codex_ask;
 mod wipe;
@@ -172,6 +173,7 @@ pub fn run() {
             app.manage(remote::RemoteState::new(dir));
             remote::autostart(app.handle());
             crew_app::autostart(app.handle());
+            tools::autostart(app.handle());
             chat_requests::start(app.handle().clone());
             codex_ask::start(app.handle().clone());
             wipe::start_sweeper();
@@ -460,6 +462,7 @@ pub fn run() {
                     phone::shutdown(app);
                     remote::shutdown(app);
                     crew_app::shutdown(app);
+                    chats::codex_chat::shutdown();
                 }
                 // Closing the main window quits Hangar. Hidden helper windows would otherwise keep
                 // the old process alive, and the next launch would just hand over to it.

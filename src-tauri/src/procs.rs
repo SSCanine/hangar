@@ -27,6 +27,14 @@ mod imp {
     }
 
     pub fn list() -> Vec<Proc> {
+        each(|e| Proc { pid: e.th32ProcessID, name: wide_to_string(&e.szExeFile) })
+    }
+
+    pub fn parents() -> Vec<(u32, u32)> {
+        each(|e| (e.th32ProcessID, e.th32ParentProcessID))
+    }
+
+    fn each<T>(row: impl Fn(&PROCESSENTRY32W) -> T) -> Vec<T> {
         let mut out = Vec::new();
         unsafe {
             let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -37,7 +45,7 @@ mod imp {
             entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
             if Process32FirstW(snap, &mut entry) != 0 {
                 loop {
-                    out.push(Proc { pid: entry.th32ProcessID, name: wide_to_string(&entry.szExeFile) });
+                    out.push(row(&entry));
                     if Process32NextW(snap, &mut entry) == 0 {
                         break;
                     }
@@ -142,6 +150,9 @@ mod imp {
     pub fn list() -> Vec<Proc> {
         Vec::new()
     }
+    pub fn parents() -> Vec<(u32, u32)> {
+        Vec::new()
+    }
     pub fn parent(_pid: u32) -> Option<u32> {
         None
     }
@@ -174,6 +185,11 @@ pub fn pids_for_exe_in(procs: &[Proc], exe: &str) -> Vec<u32> {
 
 pub fn list() -> Vec<Proc> {
     imp::list()
+}
+
+/// Every running process with the number of the one that started it (see `parent`).
+pub fn parents() -> Vec<(u32, u32)> {
+    imp::parents()
 }
 
 /// The number of the process that started this one; that number may belong to another one by now.

@@ -379,6 +379,55 @@ pub async fn start_by_id(logs: &Path, id: &str) -> Result<(), String> {
     }
 }
 
+/// How long the next tool waits for the one before it to answer.
+const AUTOSTART_TURN: Duration = Duration::from_secs(20);
+
+/// Starts the tools with "Start with Hangar" on, in the background and one after another. One that
+/// runs already is left alone, also when its page doesn't answer yet.
+pub fn autostart(app: &tauri::AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // A tool list that can't be read is shown in the window.
+        let Ok(Ok(reg)) = tokio::task::spawn_blocking(registry::load).await else { return };
+        let tools = registry::autostarts(&reg);
+        if !tools.is_empty() {
+            autostart_in(&log_dir(&app), tools, AUTOSTART_TURN).await;
+        }
+    });
+}
+
+async fn is_up(tool: &Tool, with_program: bool) -> bool {
+    let procs = tokio::task::spawn_blocking(procs::list).await.unwrap_or_default();
+    check(status_client(), tool, &procs).await.running
+        || (with_program && tool.exe.as_ref().is_some_and(|exe| !procs::pids_for_exe_in(&procs, exe).is_empty()))
+}
+
+async fn autostart_in(logs: &Path, tools: Vec<Tool>, turn: Duration) {
+    for mut tool in tools {
+        // Restarting an app that looks stuck is for a click: at sign-in it may just be slow.
+        if tool.restart_stuck && tool.exe.is_none() {
+            tool.exe = start_exe(&tool);
+        }
+        if is_up(&tool, true).await {
+            continue;
+        }
+        if let Err(e) = start_tool_in(logs, &tool) {
+            // Shown by the tool's "Show log".
+            if let Some(path) = log_file(logs, &tool.id) {
+                let _ = std::fs::write(path, format!("Hangar could not start this tool when it opened.\n{e}\n"));
+            }
+            continue;
+        }
+        if tool.port.is_none() {
+            STARTS.lock().unwrap_or_else(|e| e.into_inner()).insert(tool.id.clone(), Instant::now());
+        }
+        let until = Instant::now() + turn;
+        while !is_up(&tool, false).await && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+}
+
 fn listening_pids(port: u16) -> Vec<u32> {
     let mut c = Command::new("netstat");
     c.args(["-ano"]);
@@ -653,6 +702,39 @@ mod tests {
         assert_eq!(log_file(logs, "my_tool2"), Some(logs.join("my_tool2.log")));
         for bad in ["", "..", "../x", r"..\..\Windows\x", "a/b", "C:x", "a.b", "a b", &"a".repeat(65)] {
             assert_eq!(log_file(logs, bad), None, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tools_start_with_hangar_one_by_one_and_never_twice() {
+        let dir = std::env::temp_dir().join(format!("hangar-autostart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let running = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up = running.local_addr().unwrap().port();
+        let down = 1; // nothing listens there
+        let tool = |id: &str, port: u16, cwd: &Path| -> Tool {
+            serde_json::from_value(serde_json::json!({"id":id,"name":id,"theme":"ai","kind":"service","port":port,"autostart":true,
+                "start":{"cmd":["cmd.exe", "/c", format!("echo {id}>{id}.txt")],"cwd":cwd}}))
+            .unwrap()
+        };
+        let tools = vec![tool("running", up, &dir), tool("first", down, &dir), tool("broken", down, &dir.join("gone")), tool("second", down, &dir)];
+        let (began, turn) = (Instant::now(), Duration::from_millis(300));
+        autostart_in(&dir, tools, turn).await;
+        assert!(began.elapsed() >= turn * 2, "each start gets its turn");
+        assert!(std::fs::read_to_string(dir.join("broken.log")).unwrap().contains("Start folder not found"));
+        let ran = |id: &str| dir.join(format!("{id}.txt")).exists();
+        let end = Instant::now() + Duration::from_secs(30);
+        while !(ran("first") && ran("second")) {
+            assert!(Instant::now() < end, "a tool did not start");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!ran("running"), "it ran already");
+        // The commands may still be closing their files.
+        for _ in 0..40 {
+            if std::fs::remove_dir_all(&dir).is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 

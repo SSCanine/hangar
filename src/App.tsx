@@ -7,6 +7,7 @@ import { ProcessPanel } from "./components/ProcessPanel";
 import { AssistantDock } from "./components/AssistantDock";
 import { ToolEditor } from "./components/ToolEditor";
 import { ConfirmDialog, Toasts } from "./components/Overlays";
+import { WhatsNew } from "./components/WhatsNew";
 import { ChatRequests } from "./components/ChatRequests";
 import { RoomAlerts } from "./components/RoomAlerts";
 import { PartnerAlerts } from "./components/CrewPartner";
@@ -346,6 +347,7 @@ export default function App() {
       <ConversationModal />
       <ToolEditor />
       <CloseSession />
+      <WhatsNew />
       <ConfirmDialog />
       <ContextMenu />
       <DotMailSync />

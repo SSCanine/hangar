@@ -2,15 +2,18 @@
 // background) and restart into it.
 
 import clsx from "clsx";
-import { CheckCircle2, Download, Loader2, RefreshCw, RotateCw, XCircle } from "lucide-react";
+import { CheckCircle2, Download, Loader2, RefreshCw, RotateCw, Sparkles, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errText, type UpdateState } from "../lib/api";
 import { useStore } from "../lib/store";
+import { hasNews } from "../lib/whatsNew";
+import { NewsDot } from "./WhatsNew";
 
 const btn = "h-9 px-4 rounded-lg flex items-center gap-2 text-[13.5px] font-medium disabled:opacity-40";
 
 export function UpdatesCard() {
   const toast = useStore((s) => s.toast);
+  const news = useStore((s) => hasNews(s.newsSeen));
   const [st, setSt] = useState<UpdateState | null>(null);
 
   // Pick up an update already running (the card was closed and opened again), and follow it.
@@ -52,6 +55,9 @@ export function UpdatesCard() {
             <RotateCw size={14} /> Restart Hangar
           </button>
         )}
+        <button className={clsx(btn, "text-dim hover:text-moon hover:bg-raise")} onClick={() => useStore.getState().set({ newsOpen: true })}>
+          <Sparkles size={14} /> What's new {news && <NewsDot />}
+        </button>
       </div>
 
       {st?.message && (

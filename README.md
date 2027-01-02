@@ -102,6 +102,7 @@ For development, `npm run tauri dev` runs it with hot reload (the UI dev server 
 | `folder` | The tool's folder, for "Open folder" and for grouping its processes |
 | `stoppable` | Show Stop. Stop ends whatever listens on the tool's port |
 | `gpu` | A GPU tool. Hangar asks before starting it, and can free Ollama's VRAM first (`unload_on_gpu_start` in the model jobs file) |
+| `autostart` | Start with Hangar (the switch in the tool editor). Off by default. Tools start one after another and one that runs already is left alone, so it needs a `port` or an `exe` to look for. GPU tools start without asking |
 | `restart_stuck` | Turn on restarts the app when its program runs but its port stays dead |
 | `phone_open` | The phone remote may open this tool's page: it gets a tile on the phone's Apps tab. `"phone": false` hides a tool from the phone entirely |
 | `phone_icon`, `phone_color` | The tile's picture (`home`, `music`, `list`, `book`, `game`, `camera`, `light`, `money`, `receipt`, `heart`, `dog`, `paw`, `bone`) and its color (`#rrggbb`). Without them the tile shows the tool's first letter |
@@ -128,6 +129,8 @@ The Projects page reads the optional `registry/projects.json` (see `projects.exa
 ## Updates
 
 **Settings > Updates > Check for updates** looks for new changes on GitHub and lists them. **Install update** brings them into your Hangar folder (`git pull`, only a fast-forward of `main`), runs `npm install` when the packages changed, and builds a new hangar.exe in the background while you keep working. **Restart Hangar** then switches to it.
+
+**What's new** (beside it, or Ctrl K) lists the latest changes in plain words. A small dot on Settings shows after an update until you have looked.
 
 You can also ask in a chat: "update Hangar and restart it". The chat runs `hangar.exe update`, Hangar shows you what is new, and **Update and restart** does the rest. The restart waits until no Codex chat is working and nothing is left to send, counts down 10 seconds (**Not now** stops it), and opens the same chat again.
 

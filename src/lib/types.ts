@@ -29,6 +29,8 @@ export interface Tool {
   also_themes?: string[];
   hosted_in?: { tool: string; tab: string };
   parts?: string[];
+  /** Hangar starts it when Hangar itself starts. Off unless switched on. */
+  autostart?: boolean;
   /** The hub app this tool was merged into (a tool id): theme lists show it on the hub's row. */
   part_of?: string;
   [extra: string]: unknown;

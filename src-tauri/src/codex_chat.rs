@@ -2,6 +2,7 @@
 //! persistence. Hangar stores only explicit chat text and harmless tool labels,
 //! never the CLI event stream, credentials, command output, or hidden reasoning.
 use super::{now_ms, signature, workspace, ymd, ChatSession};
+use crate::child_tree;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -411,16 +412,32 @@ pub(super) fn send_when_idle(id: &str, text: &str) -> Result<(), String> {
 pub(super) fn stop(id: &str) -> Result<(), String> {
     let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(turn) = live.get_mut(id) {
-        turn.child
-            .kill()
-            .map_err(|_| "Could not stop this Codex turn.")?;
+        child_tree::kill(&mut turn.child).map_err(|_| "Could not stop this Codex turn.")?;
         turn.cancelled = true;
+        // A program Codex opened can hold its output open, so the pipe may never say it ended.
+        let _ = turn.events.send(Event::Closed);
         Ok(())
     } else {
         let mut r = Record::load(id)?;
         r.stopped = true;
         r.save()
     }
+}
+
+/// Hangar is quitting: ends every Codex at work, with its tools. The chats stay as they were saved,
+/// because the lock is kept and no worker gets to call its turn failed.
+pub(crate) fn shutdown() {
+    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    for turn in live.values_mut() {
+        let _ = child_tree::kill(&mut turn.child);
+    }
+    std::mem::forget(live);
+}
+
+/// Codex is gone, also when something it started still holds its output open.
+fn ended(id: &str) -> bool {
+    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    live.get_mut(id).is_some_and(|t| matches!(t.child.try_wait(), Ok(Some(_))))
 }
 
 enum Reply {
@@ -457,7 +474,13 @@ fn open_worker(
     live: &mut HashMap<String, Turn>, id: &str, profile: u8, r: &mut Record,
 ) -> Result<(Receiver<Event>, Sender<String>), String> {
     let cwd = workspace(&r.cwd)?;
+    #[cfg(not(test))]
     let mut cmd = crate::accounts::codex(profile)?;
+    #[cfg(test)]
+    let mut cmd = {
+        let _ = profile;
+        worker_tests::fake_codex()
+    };
     r.failed = false;
     r.stopped = false;
     r.updated = now_ms();
@@ -923,10 +946,11 @@ impl Session {
                 }
                 continue;
             }
-            match self.rx.recv() {
+            match self.rx.recv_timeout(Duration::from_secs(2)) {
                 Ok(Event::Message(m)) => self.pending.push_back(m),
                 Ok(Event::Answer(a)) => self.write(a)?,
                 Ok(Event::Frame(v)) => self.frame(r, &v)?,
+                Err(mpsc::RecvTimeoutError::Timeout) if !ended(&r.id) => (),
                 _ => return Err(PROTOCOL.into()),
             }
         }
@@ -990,7 +1014,7 @@ impl Session {
                 Ok(Event::Frame(v)) => self.frame(r, &v)?,
                 Ok(Event::Answer(a)) => self.write(a)?,
                 Ok(Event::Message(m)) => self.pending.push_back(m),
-                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(mpsc::RecvTimeoutError::Timeout) if !ended(&r.id) => (),
                 _ => return Err(PROTOCOL.into()),
             }
         }
@@ -1050,11 +1074,15 @@ fn finish_worker(mut r: Record, mut session: Session, result: Result<bool, Strin
             Reply::Ended
         });
     }
+    let tools = child_tree::Tree::of(&turn.child);
     drop(session.write);
-    if session.finished.is_none() || result.is_err() {
-        let _ = turn.child.kill();
+    if result.is_ok() && !turn.cancelled {
+        child_tree::finish(&mut turn.child, tools);
+    } else {
+        let _ = child_tree::kill(&mut turn.child);
+        tools.end(Duration::ZERO);
+        let _ = turn.child.wait();
     }
-    let _ = turn.child.wait();
 }
 
 
@@ -1143,6 +1171,10 @@ fn finish(id: &str, a: Approval) -> Result<String, String> {
     }
     Ok(receipt)
 }
+
+#[cfg(test)]
+#[path = "codex_worker_tests.rs"]
+mod worker_tests;
 
 #[cfg(test)]
 mod tests {

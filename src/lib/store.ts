@@ -6,6 +6,7 @@ import { safeStorage } from "./safeStorage";
 import type { ChatSession, ClaudeChatRef, Conversation, GpuStats, OutItem, Registry, RolesConfig, SysStats, Tool, ToolStatus, View } from "./types";
 import type { InboxItem } from "./api";
 import type { Brief } from "./brief";
+import { firstSeen } from "./whatsNew";
 import type { Task } from "./tasks";
 import type { OpenChat } from "./chatPlace";
 
@@ -84,9 +85,12 @@ interface Persisted {
   chatNames: Record<string, string>;
   /** The chat open on the Chats page, opened again when you come back to it. */
   openChat: OpenChat | null;
+  /** The newest "What's new" entry already looked at (lib/whatsNew.ts). */
+  newsSeen: string;
 }
 
 interface Live {
+  newsOpen: boolean;
   registry: Registry | null;
   registryPath: string;
   registryError: string | null;
@@ -186,6 +190,8 @@ export const useStore = create<State>()(
       chatNames: {},
       openChat: null,
       activeConv: null,
+      newsSeen: firstSeen(localStorage.getItem("hangar") !== null),
+      newsOpen: false,
 
       registry: null,
       registryPath: "",
@@ -314,6 +320,7 @@ export const useStore = create<State>()(
         chatColors: s.chatColors,
         chatNames: s.chatNames,
         openChat: s.openChat,
+        newsSeen: s.newsSeen,
       }),
     },
   ),

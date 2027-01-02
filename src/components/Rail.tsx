@@ -10,6 +10,8 @@ import { ThemeMark, ToolMark } from "./Picture";
 import { RailChats } from "./RailChats";
 import { listedTools } from "../lib/partof";
 import { waitingOnYou } from "../lib/tasks";
+import { hasNews } from "../lib/whatsNew";
+import { NewsDot } from "./WhatsNew";
 import type { View } from "../lib/types";
 
 function same(a: View, b: View) {
@@ -32,7 +34,7 @@ function RailButton({ active, onClick, children }: { active: boolean; onClick: (
 
 export function Rail() {
   // Only what the side menu shows: the whole store changes every few seconds (CPU, GPU, status polls).
-  const s = useStore(useShallow((st) => ({ registry: st.registry, status: st.status, starting: st.starting, view: st.view, openTools: st.openTools, go: st.go, closeTab: st.closeTab, tasks: st.tasks, chatsWaiting: st.chatsWaiting, crewWaiting: st.crewWaiting, pinned: st.pinned, togglePin: st.togglePin, set: st.set })));
+  const s = useStore(useShallow((st) => ({ registry: st.registry, status: st.status, starting: st.starting, view: st.view, openTools: st.openTools, go: st.go, closeTab: st.closeTab, tasks: st.tasks, chatsWaiting: st.chatsWaiting, crewWaiting: st.crewWaiting, pinned: st.pinned, togglePin: st.togglePin, set: st.set, news: hasNews(st.newsSeen) })));
   const { registry, status, starting, view, openTools, go, closeTab } = s;
   const themes = registry?.themes ?? [];
   // Tools merged into a hub (part_of) count once, as the hub.
@@ -175,7 +177,8 @@ export function Rail() {
           <Plus size={16} /> Add a tool
         </RailButton>
         <RailButton active={view.type === "settings"} onClick={() => go({ type: "settings" })}>
-          <Settings size={16} /> Settings
+          <Settings size={16} /> <span className="flex-1">Settings</span>
+          {s.news && <NewsDot />}
         </RailButton>
       </div>
     </nav>

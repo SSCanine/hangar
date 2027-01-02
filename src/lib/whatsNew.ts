@@ -1,0 +1,90 @@
+// "What's new": Hangar's own changes in plain words, newest first. Written by hand with each change a
+// person can notice. An id is never changed or used again: it marks how far someone has read.
+
+export interface NewsItem {
+  id: string;
+  /** The day it went out, YYYY-MM-DD. */
+  date: string;
+  title: string;
+  text: string;
+}
+
+export const NEWS: NewsItem[] = [
+  {
+    id: "start-with-hangar",
+    date: "2027-01-02",
+    title: "Tools can start with Hangar",
+    text: "Edit a tool and turn on Start with Hangar. It is off for every tool until you do. Stopping a Codex chat now also ends the background helpers it started.",
+  },
+  {
+    id: "own-pictures",
+    date: "2027-01-02",
+    title: "Your own pictures for tools and themes",
+    text: "Put small PNG files in registry/pictures and they show in the sidebar, on Home, on theme pages and in search. They stay on your PC.",
+  },
+  {
+    id: "codex-close-paths",
+    date: "2027-01-02",
+    title: "Closing a Codex chat works more often",
+    text: "Close and wipe used to refuse some Codex chats because Windows can write the same file path in two ways. Both are understood now.",
+  },
+  {
+    id: "notes-in-tasks",
+    date: "2027-01-01",
+    title: "Notes moved into Tasks",
+    text: "Notes is a tab of Tasks, and a note can become a task. To keep its own sidebar button, turn it on in Settings > Appearance. Voice messages are kept for 3 days and take far less room.",
+  },
+  {
+    id: "voice-open-chat",
+    date: "2027-01-01",
+    title: "Voice goes to the chat you have open",
+    text: "The voice hotkey sends to the chat on screen, Codex chats too. You can teach Hangar your keys, stop with F9, and send, edit or delete a recording that was cut off.",
+  },
+  {
+    id: "phone-apps",
+    date: "2027-01-01",
+    title: "An Apps tab on your phone",
+    text: "The phone page shows square tiles for the tools you allow it to open.",
+  },
+  {
+    id: "codex-emails",
+    date: "2026-12-31",
+    title: "See which email each Codex account uses",
+    text: "The account picker and the Codex usage panel show it, and tell you when both accounts are the same one.",
+  },
+  {
+    id: "spoken-turns",
+    date: "2026-12-31",
+    title: "Spoken words appear in the chat",
+    text: "In a voice call, both sides show up as messages while you talk. They are left out of shared chats.",
+  },
+  {
+    id: "sound-picker-settings",
+    date: "2026-12-31",
+    title: "The sound picker is in Settings",
+    text: "Find it there, or press Ctrl K and type Sound picker.",
+  },
+  {
+    id: "calendar-handoffs",
+    date: "2026-12-31",
+    title: "A calendar, and chats that work together",
+    text: "Add events and reminders on the new Calendar page. Continue a chat with another assistant, ask one chat a question from another, and set how much effort a chat puts in.",
+  },
+  {
+    id: "read-aloud-answer",
+    date: "2026-12-30",
+    title: "Read aloud waits for the right answer",
+    text: "After you speak to a busy chat, Hangar reads the answer to what you just said, not the reply before it.",
+  },
+];
+
+/** What counts as read before anything was saved: all of it on a new install, nothing after an update. */
+export const firstSeen = (usedBefore: boolean, news = NEWS) => (usedBefore ? "" : (news[0]?.id ?? ""));
+
+export const hasNews = (seen: string, news = NEWS) => !!news.length && news[0].id !== seen;
+
+/** The ids that came after `seen`. All of them when it isn't in the list (any more). */
+export function unread(seen: string, news = NEWS): Set<string> {
+  const at = news.findIndex((n) => n.id === seen);
+  return new Set((at < 0 ? news : news.slice(0, at)).map((n) => n.id));
+}

@@ -72,6 +72,9 @@ pub struct Tool {
     pub token_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// Hangar starts it when Hangar itself starts (`autostarts`). Off unless the person turns it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub autostart: bool,
     /// Extra themes this tool also shows up in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also_themes: Vec<String>,
@@ -394,6 +397,16 @@ fn check_part_of(reg: &Registry) -> Result<(), String> {
     }
 }
 
+/// The tools to start with Hangar, in list order. Without a port or a program to look for, Hangar
+/// can't tell whether one is running and would start another copy each time, so those are left out.
+pub fn autostarts(reg: &Registry) -> Vec<Tool> {
+    reg.tools
+        .iter()
+        .filter(|t| t.autostart && (t.start.is_some() || t.exe.is_some()) && (t.port.is_some() || t.exe.is_some()))
+        .cloned()
+        .collect()
+}
+
 pub fn find(id: &str) -> Result<Tool, String> {
     load()?
         .tools
@@ -675,6 +688,26 @@ mod tests {
         let t: Tool = serde_json::from_str(&base.replace("}", r#","phone_open":true}"#)).unwrap();
         assert!(t.phone_open && !t.extra.contains_key("phone_open"));
         assert!(serde_json::to_string(&t).unwrap().contains(r#""phone_open":true"#));
+    }
+
+    #[test]
+    fn only_tools_switched_on_start_with_hangar() {
+        let reg = |tools: &str| -> Registry { serde_json::from_str(&format!(r#"{{"themes":[],"tools":[{tools}]}}"#)).unwrap() };
+        let tool = |id: &str, more: &str| format!(r#"{{"id":"{id}","name":"A","theme":"ai","kind":"service"{more}}}"#);
+        let r = reg(&[
+            tool("off", r#","port":1,"start":{"cmd":["a"]}"#),
+            tool("gpu-off", r#","port":1,"gpu":true,"start":{"cmd":["a"]}"#),
+            tool("gpu-on", r#","port":1,"gpu":true,"autostart":true,"start":{"cmd":["a"]}"#),
+            tool("app", r#","exe":"C:\\a.exe","autostart":true"#),
+            tool("nothing-to-start", r#","port":1,"autostart":true"#),
+            tool("cannot-tell", r#","autostart":true,"start":{"cmd":["a"]}"#),
+        ]
+        .join(","));
+        assert_eq!(autostarts(&r).iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["gpu-on", "app"]);
+        let json = serde_json::to_string(&r.tools).unwrap();
+        assert_eq!(json.matches(r#""autostart":true"#).count(), 4, "saved only where it is on: {json}");
+        // The built-in list, which updates add to, never switches it on.
+        assert!(!TOOLS_EXAMPLE.contains("autostart"));
     }
 
     #[test]
