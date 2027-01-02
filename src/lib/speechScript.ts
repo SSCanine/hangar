@@ -33,7 +33,7 @@ const UNITS: Record<string, [string, string]> = {
 const UNIT_RE = new RegExp(`(\\d(?:[\\d,]*\\d)?(?:\\.\\d+)?)\\s?(${Object.keys(UNITS).sort((a, b) => b.length - a.length).join("|")})(?![A-Za-z0-9])`, "g");
 
 // Shorthand that ends in a full stop but does not end a sentence.
-const ABBREV = /(?:^|[\s(])(?:Mr|Mrs|Ms|Dr|St|No|Fig|approx|est|incl|max|min|ver|vol)$/i;
+export const ABBREV = /(?:^|[\s(])(?:Mr|Mrs|Ms|Dr|St|No|Fig|approx|est|incl|max|min|ver|vol)$/i;
 
 /** Says one inline code span the way a person would, or stands in for it when it can't be said. */
 function sayCode(code: string): string {

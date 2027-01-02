@@ -31,8 +31,48 @@ export interface Reading {
   queue: Waiting[];
 }
 
-/** The text to read, or a way to get it once its turn comes near (a brief that is still being made). */
-export type Text = string | (() => Promise<string>);
+/** One line and the pause after it in ms. */
+type Said = { text: string; pause: number };
+
+/** A reply that is still being written. Reading starts with its first line and goes on as more come. */
+export interface Live {
+  readonly lines: readonly Said[];
+  readonly ended: boolean;
+  add(more: Said[]): void;
+  end(): void;
+  /** Hear every change. */
+  on(l: () => void): () => void;
+}
+
+export function liveText(): Live {
+  const lines: Said[] = [];
+  let ended = false;
+  const listeners = new Set<() => void>();
+  const tell = () => [...listeners].forEach((l) => l());
+  return {
+    lines,
+    get ended() {
+      return ended;
+    },
+    add(more) {
+      if (ended || !more.length) return;
+      lines.push(...more);
+      tell();
+    },
+    end() {
+      ended = true;
+      tell();
+    },
+    on(l) {
+      listeners.add(l);
+      return () => void listeners.delete(l);
+    },
+  };
+}
+
+/** The text to read, a way to get it once its turn comes near (a brief that is still being made), or
+ *  one that is still being written. */
+export type Text = string | (() => Promise<string>) | Live;
 
 /** "next" waits its turn behind everything else; "now" is a button you pressed. */
 export type When = "next" | "now";
@@ -49,7 +89,7 @@ export interface Clip {
 /** What the queue needs to make sound. */
 export interface Voice<S> {
   /** The text as lines, each with the pause after it in ms. */
-  script(text: string): { text: string; pause: number }[];
+  script(text: string): Said[];
   synth(line: string): Promise<S>;
   play(sound: S, key: string): Clip;
   wait(ms: number): Promise<void>;
@@ -116,11 +156,17 @@ export function speechQueue<S>(voice: Voice<S>) {
   }
 
   async function read(job: Job, my: number) {
+    let unhear = () => {};
     try {
-      const text = typeof job.text === "string" ? job.text : await job.text();
-      if (my !== run) return;
-      job.text = text;
-      const lines = voice.script(text);
+      const live = typeof job.text === "object" ? job.text : null;
+      let lines: readonly Said[];
+      if (live) lines = live.lines;
+      else {
+        const text = typeof job.text === "function" ? await job.text() : (job.text as string);
+        if (my !== run) return;
+        job.text = text;
+        lines = voice.script(text);
+      }
       // Lines are prepared in order, one request at a time, up to `ahead` beyond the one playing.
       const ready: Promise<S>[] = [];
       const first = job.at;
@@ -136,7 +182,16 @@ export function speechQueue<S>(voice: Voice<S>) {
           ready.push(next);
         }
       };
-      for (; job.at < lines.length; job.at++) {
+      // A line that comes in while another plays is prepared right away.
+      if (live) unhear = live.on(() => void (my === run && prepare(job.at + voice.ahead)));
+      for (; ; job.at++) {
+        while (live && !live.ended && job.at >= lines.length) {
+          await new Promise<void>((go) => {
+            const off = live.on(() => (off(), go()));
+          });
+          if (my !== run) return;
+        }
+        if (job.at >= lines.length) break;
         prepare(job.at + voice.ahead);
         const sound = await ready[job.at - first];
         if (paused && my === run) await new Promise<void>((go) => held.push(go));
@@ -154,6 +209,8 @@ export function speechQueue<S>(voice: Voice<S>) {
       }
     } catch (e) {
       if (my === run) voice.failed(e);
+    } finally {
+      unhear();
     }
     if (my !== run) return;
     cut();

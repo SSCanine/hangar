@@ -44,6 +44,13 @@ fn installed(row: &Value) -> bool {
         )
 }
 
+/// How a reply that is read aloud should sound.
+const SPOKEN: &str = "You are in a voice conversation. Your answer is read aloud, so talk like a person: \
+one to three short sentences in plain words, and the answer first. No lists, headings, tables, code, \
+links, symbols or emoji. When there is more to say, give the main point and offer the rest. Go longer \
+only when asked to. The user's words come from speech recognition and may contain small mistakes: go \
+by what they most likely meant. You can't see their screen, files or the internet.";
+
 fn client() -> Result<Client, String> {
     Client::builder()
         .no_proxy()
@@ -138,6 +145,10 @@ impl Server {
             return Ok(false);
         }
         self.verify(model).await?;
+        self.can(model, "vision").await
+    }
+
+    async fn can(&self, model: &str, what: &str) -> Result<bool, String> {
         let meta: Value = self
             .request("show", Some(json!({"model": model})))
             .await?
@@ -146,7 +157,7 @@ impl Server {
             .map_err(|_| "Couldn't read the model capabilities")?;
         Ok(meta["capabilities"]
             .as_array()
-            .is_some_and(|a| a.iter().any(|c| c == "vision")))
+            .is_some_and(|a| a.iter().any(|c| c == what)))
     }
 
     pub async fn reply(
@@ -154,6 +165,18 @@ impl Server {
         model: &str,
         messages: Vec<Message>,
         picture: Option<String>,
+        emit: impl FnMut(String),
+    ) -> Result<(), String> {
+        self.answer(model, messages, picture, false, emit).await
+    }
+
+    /// `reply`, or with `spoken` a short answer meant to be heard.
+    pub async fn answer(
+        &self,
+        model: &str,
+        messages: Vec<Message>,
+        picture: Option<String>,
+        spoken: bool,
         mut emit: impl FnMut(String),
     ) -> Result<(), String> {
         if messages.last().is_none_or(|m| m.role != "user")
@@ -175,7 +198,14 @@ impl Server {
         } else {
             self.verify(model).await?;
         }
-        let body = json!({"model": model, "messages": turns, "stream": true, "keep_alive":"5m", "options":{"num_ctx":8192}});
+        if spoken {
+            turns.insert(0, json!({"role": "system", "content": SPOKEN}));
+        }
+        let mut body = json!({"model": model, "messages": turns, "stream": true, "keep_alive":"5m", "options":{"num_ctx":8192}});
+        // Nobody waits in silence for a model to think. Only said to models that know the switch.
+        if spoken && self.can(model, "thinking").await.unwrap_or(false) {
+            body["think"] = json!(false);
+        }
         let mut chunks = self.request("chat", Some(body)).await?.bytes_stream();
         let mut buf = Vec::new();
         while let Some(chunk) = chunks.next().await {
@@ -234,6 +264,72 @@ mod tests {
         m["name"] = json!("alias:latest");
         m["remote_host"] = json!("remote");
         assert!(!installed(&m));
+    }
+
+    /// A made-up Ollama on a free port. Hands back what /api/chat was sent.
+    fn fake(capabilities: Value) -> (String, std::thread::JoinHandle<Value>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let root = format!("http://{}", server.local_addr().unwrap());
+        let seen = std::thread::spawn(move || loop {
+            let (mut c, _) = server.accept().unwrap();
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let (mut head, mut len) = (String::new(), 0);
+            r.read_line(&mut head).unwrap();
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = n.trim().parse().unwrap();
+                }
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            let chat = head.contains("/api/chat");
+            let answer = if chat {
+                "{\"message\":{\"content\":\"Hi.\"}}\n{\"done\":true}\n".to_string()
+            } else if head.contains("/api/show") {
+                json!({"capabilities": capabilities}).to_string()
+            } else {
+                json!({"models": [{"name": "sample:small", "size": 1200}]}).to_string()
+            };
+            write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
+            if chat {
+                return serde_json::from_slice(&body).unwrap();
+            }
+        });
+        (root, seen)
+    }
+
+    fn ask(capabilities: Value, spoken: bool) -> Value {
+        let (root, seen) = fake(capabilities);
+        let hello = vec![Message { role: "user".into(), content: "Hello".into() }];
+        let mut said = String::new();
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let server = Server { root, ..Server::pc() };
+            server.answer("sample:small", hello, None, spoken, |t| said.push_str(&t)).await.unwrap();
+        });
+        assert_eq!(said, "Hi.");
+        seen.join().unwrap()
+    }
+
+    #[test]
+    fn a_spoken_answer_is_asked_to_be_short_and_not_to_think() {
+        let typed = ask(json!(["completion", "thinking"]), false);
+        assert_eq!(typed["messages"].as_array().unwrap().len(), 1);
+        assert!(typed["think"].is_null());
+
+        let spoken = ask(json!(["completion", "thinking"]), true);
+        assert_eq!(spoken["messages"][0]["role"], "system");
+        assert_eq!(spoken["messages"][1]["content"], "Hello");
+        assert_eq!(spoken["think"], false);
+        // The same size of memory as when typing, or the model would load again.
+        assert_eq!(spoken["options"], typed["options"]);
+        // A model without the switch may refuse the whole request over it.
+        assert!(ask(json!(["completion"]), true)["think"].is_null());
     }
 
     #[test]

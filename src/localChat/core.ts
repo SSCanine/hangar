@@ -33,7 +33,12 @@ export function matchModels(entries: Entry[], task: string, query: string) {
   if (task) matches.sort((a, b) => Number(primary(b.info).includes(task)) - Number(primary(a.info).includes(task)));
   return matches;
 }
-export type Turn = { role: "user" | "assistant"; content: string; picture?: boolean; incomplete?: boolean };
+export type Turn = { role: "user" | "assistant"; content: string; picture?: boolean; incomplete?: boolean;
+  /** Who wrote it, once the chat has changed models. */
+  model?: string;
+  /** You spoke over it: it stops there, and the next answer still knows what it said. */
+  cut?: boolean;
+};
 export type Thread = {
   id: string; name: string; device: Device; model: string; updated: number;
   done: boolean; pending: boolean; turns: Turn[]; error?: string;
@@ -60,6 +65,25 @@ export function guide(name: string): Guide {
   if (/reason|deepseek-r1|qwq/.test(n)) return { task: "Reasoning", also: ["Planning", "Debugging"], note: "Work through a problem or compare plans. Allow extra time for a reply." };
   if (/gemma|llama|qwen|mistral|phi/.test(n)) return { task: "Everyday chat", also: ["Summaries", "Rewriting", "Planning"], note: "Try summaries, rewrites and short questions. Smaller variants usually answer sooner." };
   return { task: "General chat", note: "No specific guidance for this model yet. Try a short prompt first." };
+}
+
+// In a call the wait matters most. A model under this size answers quickly on most graphics cards, and
+// the largest of those still talks the most sense.
+const QUICK_BYTES = 4 * 2 ** 30;
+const TALKS = ["Everyday chat", "General chat"];
+
+/** The installed model to offer for quicker answers in a call; undefined when the chat has one already. */
+export function quickModel(models: Model[], current: string): Model | undefined {
+  const now = models.find(m => m.name === current);
+  if (now && now.bytes <= QUICK_BYTES) return undefined;
+  return models.filter(m => m.bytes <= QUICK_BYTES && TALKS.includes(guide(m.name).task))
+    .sort((a, b) => b.bytes - a.bytes)[0];
+}
+
+/** The chat goes on with another model. What was said before keeps the name of who said it. */
+export function withModel(t: Thread, model: string): Thread {
+  if (model === t.model) return t;
+  return { ...t, model, turns: t.turns.map(m => m.role === "assistant" && !m.model ? { ...m, model: t.model } : m) };
 }
 
 export function context(turns: Turn[]) {

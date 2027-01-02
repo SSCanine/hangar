@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Archive, Check, Cpu, ImagePlus, RefreshCw, Send, Square, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ComponentType } from "react";
 import { countTasks, deviceName, gib, guide, matchModels, memory, primary, shortName, type Device, type Guide, type Model } from "./core.ts";
 import { changeLocal, sendLocal, stopLocal, storageError, useLocalThread, useReply } from "./store.ts";
 
@@ -48,10 +48,20 @@ function useVision(device: Device, model: string) {
   return device === "pc" && !!model && verified === model;
 }
 
+/** The app's own voice controls for a chat. */
+export type VoiceControls = ComponentType<{
+  id: string;
+  /** Puts words that weren't sent in the message box. */
+  keep: (text: string) => void;
+  /** Your words while you talk; "" = none. */
+  caption: (text: string) => void;
+}>;
+
 // Keep unsent text across navigation in this window, isolated by thread and device.
 const drafts = new Map<string, string>();
 
-function Composer({ id, device, model, name = "", onStart, blocked }: {
+function Composer({ id, device, model, name = "", onStart, blocked, voice: Voice, caption }: {
+  voice?: VoiceControls; caption?: (text: string) => void;
   id?: string; device: Device; model: string; name?: string; onStart?: (id: string) => void; blocked?: boolean;
 }) {
   const key = id ?? "new-" + device;
@@ -93,6 +103,8 @@ function Composer({ id, device, model, name = "", onStart, blocked }: {
     finally { setBusy(false); box.current?.focus(); }
   }
   return <div className="space-y-2">
+    {Voice && id && caption && <Voice id={id} caption={caption}
+      keep={text => setDraft([drafts.get(key)?.trim(), text].filter(Boolean).join("\n\n"))}/>}
     {vision && image && <button className="flex gap-2 items-center text-dim text-xs" onClick={() => setImage(undefined)}>
       Picture for this message only · Remove <X size={13}/>
     </button>}
@@ -242,7 +254,8 @@ export function NewLocal({ close, onDone, mac = false, describe = guide, groups 
   </div>;
 }
 
-export function LocalPane({id}: {id:string}) {
+export function LocalPane({id, voice}: {id:string; voice?: VoiceControls}) {
+  const [saying, setSaying] = useState("");
   const t = useLocalThread(id);
   const text = useReply(id);
   const scroller = useRef<HTMLDivElement>(null);
@@ -251,7 +264,7 @@ export function LocalPane({id}: {id:string}) {
   useEffect(() => {
     const el = scroller.current;
     if (follow.current && el) el.scrollTop = el.scrollHeight;
-  }, [text, t]);
+  }, [text, t, saying]);
   if (!t) return null;
   const lastUser = t.turns.filter(m => m.role === "user").at(-1);
   return <div className="absolute inset-0 flex flex-col text-[14px]">
@@ -261,16 +274,20 @@ export function LocalPane({id}: {id:string}) {
     }} className="flex-1 overflow-y-auto">
       <div className="mx-auto max-w-3xl p-4 space-y-5">
         {t.turns.map((m, i) => <div key={i} className={m.role === "user" ? "bg-raise rounded-xl p-3 ml-auto w-fit max-w-[90%]" : ""}>
-          <div className="text-xs text-dim mb-1 break-all">{m.role === "user" ? "You" : shortName(t.model)}{m.picture && " · Picture sent on PC, not saved"}{m.incomplete && " · Incomplete"}</div>
+          <div className="text-xs text-dim mb-1 break-all">{m.role === "user" ? "You" : shortName(m.model ?? t.model)}{m.picture && " · Picture sent on PC, not saved"}{m.incomplete && " · Incomplete"}{m.cut && " · You spoke over it"}</div>
           <p className="whitespace-pre-wrap break-words leading-relaxed">{m.content}</p>
         </div>)}
         {t.pending && <p className="whitespace-pre-wrap break-words">{text || "Waiting for " + shortName(t.model) + " on " + deviceName(t.device) + "…"}</p>}
+        {saying && <div className="bg-raise/60 rounded-xl p-3 ml-auto w-fit max-w-[90%]">
+          <div className="text-xs text-dim mb-1">You, speaking</div>
+          <p className="whitespace-pre-wrap break-words leading-relaxed">{saying}</p>
+        </div>}
         {(t.error || error) && <div role="alert" className="text-dim">{error || t.error} {lastUser?.picture ? "Attach the picture again to retry." :
           <button className="text-gold" onClick={() => { setError(""); void sendLocal(id, "", undefined, true).catch(e => setError(String(e))); }}>Retry</button>}</div>}
       </div>
     </div>
     <div className="mx-auto max-w-3xl w-full p-4 border-t border-line">
-      <Composer device={t.device} model={t.model} id={id} blocked={t.pending}/>
+      <Composer device={t.device} model={t.model} id={id} blocked={t.pending} voice={voice} caption={setSaying}/>
     </div>
   </div>;
 }

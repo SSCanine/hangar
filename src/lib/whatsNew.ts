@@ -11,6 +11,12 @@ export interface NewsItem {
 
 export const NEWS: NewsItem[] = [
   {
+    id: "local-voice",
+    date: "2027-01-02",
+    title: "Talk with a local model",
+    text: "Chats with a local model have the Voice button too. Talk, hear a short answer while it is being written, and talk over it to stop it. You can switch to a smaller model for quicker answers. Nothing leaves your PC.",
+  },
+  {
     id: "start-with-hangar",
     date: "2027-01-02",
     title: "Tools can start with Hangar",

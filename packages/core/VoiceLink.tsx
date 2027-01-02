@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { VoiceDevices } from "./VoiceDevicePicker.tsx";
 import { conversation, openSkydive } from "./skydive";
 import { AudioLines, Mic, MicOff, Orbit, PhoneOff, X } from "lucide-react";
@@ -8,6 +8,9 @@ import { newReplies, stamp, type Message } from "./voiceAudio.ts";
 type Props = {
   id: string; session: string; codex: boolean; enabled: boolean; canTalk: boolean;
   messages: Message[] | null; host: Host;
+  /** A chat with a local model: its name, where it runs, and the app's own choices. The app then passes
+   *  no `messages` and reads the answers aloud itself, while they are being written. */
+  model?: { name: string; where: string; setup?: ReactNode };
 };
 const button = "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-dim hover:bg-raise hover:text-gold focus-visible:text-gold disabled:opacity-50";
 
@@ -37,7 +40,7 @@ function InputMeter({ name, level, muted, testing }: {
   </div>;
 }
 
-export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host }: Props) {
+export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host, model }: Props) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -175,14 +178,18 @@ export function VoiceLink({ id, session, codex, enabled, canTalk, messages, host
       <button type="button" className={button + " bg-raise text-moon mb-1"} onClick={() => start("test")}>
         <Mic size={14}/> Test mic
       </button> <span>15 seconds, level only. Nothing is sent.</span>
-      <p>Use headphones. Speech sends automatically to this chat. Talk over a reply to interrupt the audio. Sent work can continue.</p>
+      {model ? <>
+        <p>Use headphones. What you say goes to this chat when you pause. Talk over an answer to stop it.</p>
+        <p>You talk with <b className="text-moon break-all">{model.name}</b>. Answers are short and read aloud while they are written. {model.where}</p>
+        {model.setup}
+      </> : <p>Use headphones. Speech sends automatically to this chat. Talk over a reply to interrupt the audio. Sent work can continue.</p>}
       {codex && <p>ChatGPT Live sends mic audio through this chat’s Codex account and uses its voice allowance. Availability varies.</p>}
-      {!codex && <p>In this Claude Code chat, local speech waits for a pause. Claude’s own voice opens in a separate conversation.</p>}
-      <p>Local speech sends transcribed text to {codex ? "Codex" : "Claude"} after each pause and reads replies aloud.</p>
+      {!codex && !model && <p>In this Claude Code chat, local speech waits for a pause. Claude’s own voice opens in a separate conversation.</p>}
+      {!model && <p>Local speech sends transcribed text to {codex ? "Codex" : "Claude"} after each pause and reads replies aloud.</p>}
       <div className="flex gap-1 flex-wrap mt-1">
         {codex && <button type="button" className={button + " bg-gold/10 text-gold"} disabled={!canTalk} onClick={() => start("native")}>Start ChatGPT Live</button>}
-        <button type="button" className={button + " text-moon bg-raise"} disabled={!canTalk} onClick={() => start("local")}>Start local speech</button>
-        {!codex && <button type="button" className={button}
+        <button type="button" className={button + " text-moon bg-raise"} disabled={!canTalk} onClick={() => start("local")}>{model ? "Start talking" : "Start local speech"}</button>
+        {!codex && !model && <button type="button" className={button}
           title="Open a separate Claude conversation and select Talk to Claude. This chat stays here."
           onClick={() => void host.openClaude().catch(() => setError("Could not open Claude."))}>
           Open Claude separately ↗
