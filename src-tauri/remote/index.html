@@ -241,6 +241,10 @@ h2.sec:first-child { margin-top: 4px; }
 .md code { background: var(--night); padding: .1em .35em; border-radius: 5px; font-size: .9em; }
 .md pre { background: var(--night); padding: 8px 10px; border-radius: 8px; overflow-x: auto; font-size: 12.5px; margin: .4em 0; }
 .md pre code { background: none; padding: 0; }
+.duet { background: var(--night); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: .5em 0; }
+.duet details { margin-top: 6px; font-size: 13px; color: var(--dim); }
+.duet summary { padding: 4px 0; }
+.duet .ptext { white-space: pre-wrap; background: var(--panel); border-radius: 8px; padding: 8px 10px; max-height: 40vh; overflow-y: auto; }
 .md ul, .md ol { margin: .3em 0 .5em; padding-left: 1.3em; }
 .md h3 { font-size: 15px; margin: .6em 0 .3em; }
 .md a { color: var(--gold); }
@@ -377,6 +381,8 @@ html.viewonly #msgs { padding-bottom: calc(var(--bottom) + 12px); }
 "use strict";
 /* composer core */
 const composer = composerCore();
+/* duet core */
+const duet = duetCore();
 const stopPlan = async run_id => (await api("/api/chat/plan/stop", { run_id })).stopped;
 const askPlan = async body => (await api("/api/chat/plan", body)).reply;
 const mayPlan = () => true;
@@ -589,6 +595,7 @@ const S = {
   tab: ["chats", "apps", "tools", "notes", "pc"].includes(store.get("hangarRemoteTab")) ? store.get("hangarRemoteTab") : "chats",
   chats: null, tools: null, themes: [], ov: null, home: "", notes: null, notesDeleted: false,
   lock: null, powerOpen: false, lockBusy: false, lockGen: 0, // the PC tab's Power section: Hangar's answer about the lock
+  duet: null,       // Duet's accounts, for the cards' Copy prompt
   alerts: null, alertsBusy: false, // { key, on, names }: how this phone's alerts stand
   sound: null, soundOpen: false, progOpen: false, soundBusy: false, soundGen: 0, // the PC tab's Sound card: Hangar's last answer, outputs and programs open, a tap in flight
   toolQuery: "", runningOnly: false,
@@ -706,10 +713,36 @@ async function doPair(code) {
 $("#pairBtn").onclick = () => doPair($("#pairCode").value);
 $("#pairCode").addEventListener("input", e => { if (e.target.value.replace(/\D/g, "").length === 6) doPair(e.target.value); });
 
+// ---------- Duet cards: to read, and to copy the prompt into Duet on the phone ----------
+const duetTasks = new Map(); // id -> the card, for its button
+function duetCard(body) {
+  const t = duet.parseDuet(body);
+  if (!t) return "";
+  duetTasks.set(t.id, t);
+  if (!S.duet) loadDuet();
+  return `<div class="duet"><div class="faint">For Claude Duet · ${esc(duet.tag(t))}</div><b>${esc(t.title)}</b>${t.why ? `<div class="sub">${esc(t.why)}</div>` : ""}
+    <details><summary>Show the task</summary><div class="ptext">${esc(t.prompt)}</div></details><button class="btn small" type="button" data-duet="${t.id}">Copy prompt</button></div>`;
+}
+// Which account a card is for: picked on the PC (on the card or in Settings).
+let duetAsked = 0;
+async function loadDuet() {
+  if (Date.now() - duetAsked < 5000) return;
+  duetAsked = Date.now();
+  try { S.duet = await api("/api/duet"); } catch { /* asked again with the next tap */ }
+}
+function copyDuet(id) {
+  const t = duetTasks.get(id);
+  if (!S.duet) { loadDuet(); return toast("One moment, then tap again."); }
+  const { accounts = [], default: main = "" } = S.duet.settings || {};
+  const account = duet.findAccount(accounts, S.duet.picked?.[id] || "") || duet.accountFor(t, { accounts, default: main });
+  if (!account && accounts.length > 1) { duetAsked = 0; loadDuet(); return toast("Pick the account for this card on the PC first.", true); }
+  copyText(duet.duetMessage(t, account)).then(ok => toast(ok ? "Prompt copied. Paste it in Duet." : "Couldn't copy.", !ok));
+}
+
 // ---------- Markdown (small, safe: everything escaped first) ----------
 function md(src) {
   const blocks = [];
-  let s = String(src || "").replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code) => { blocks.push(code); return `\u0000${blocks.length - 1}\u0000`; });
+  let s = String(src || "").replace(/```([^\n]*)\n([\s\S]*?)```/g, (_, lang, code) => { blocks.push((lang.trim() === "duet" && duetCard(code)) || `<pre><code>${esc(code)}</code></pre>`); return `\u0000${blocks.length - 1}\u0000`; });
   s = esc(s);
   const inline = t => t
     .replace(/`([^`\n]+)`/g, "<code>$1</code>")
@@ -727,7 +760,7 @@ function md(src) {
       const m = line.match(/^\s*([-*]|\d+\.)\s+(.*)$/);
       const h = line.match(/^#{1,4}\s+(.*)$/);
       const code = line.match(/^\u0000(\d+)\u0000$/);
-      if (code) { pushBuf(); flush(); out.push(`<pre><code>${esc(blocks[+code[1]])}</code></pre>`); continue; }
+      if (code) { pushBuf(); flush(); out.push(blocks[+code[1]]); continue; }
       if (h) { pushBuf(); flush(); out.push(`<h3>${inline(h[1])}</h3>`); continue; }
       if (m) {
         pushBuf();
@@ -743,7 +776,7 @@ function md(src) {
     pushBuf();
     flush();
   }
-  return out.join("").replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre><code>${esc(blocks[+i])}</code></pre>`);
+  return out.join("").replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[+i]);
 }
 
 // ---------- Tabs ----------
@@ -917,9 +950,11 @@ function chatSheet() {
   $("#msgJump").onclick = () => pin.toBottom(true);
   // Tapping the conversation puts the keyboard away, like Messages (not when selecting text or tapping a link).
   $("#msgs").addEventListener("click", e => {
+    const dc = e.target.closest("[data-duet]");
+    if (dc) return copyDuet(dc.dataset.duet);
     const pic = e.target.closest("[data-pic]");
     if (pic) { ta.blur(); openViewer(pic); return; }
-    if (document.activeElement === ta && !e.target.closest("a") && !String(getSelection() || "")) ta.blur();
+    if (document.activeElement === ta && !e.target.closest("a, summary") && !String(getSelection() || "")) ta.blur();
   });
   pin.attach($("#msgs"));
   wireAttach(el, "reply");
@@ -1009,6 +1044,7 @@ function canSendReply() {
 }
 function openChat(c) {
   if (!c) return;
+  S.duet = null; // the account may have been changed on the PC
   S.chat = { id: c.id, session_id: c.session_id, cwd: c.cwd, name: c.name, color: c.color || null, stamp: "", messages: null, total: 0, pending: [] };
   showChatSheet();
   loadChat(true);

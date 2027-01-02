@@ -5,16 +5,16 @@
 // not be scripted, so sending is always copy + open + your own paste.
 // Pure: no React, no storage.
 import type { SearchChat, SearchHit } from "./chatSearchCore";
+import { duetCore, type Account, type Task } from "../../packages/core/duet.mjs";
 
 export const DUET_URL = "https://claude.ai/duet";
-/** The Google Drive folder Duet is asked to save results in. */
-export const INBOX_FOLDER = "Duet Inbox";
-
 /** A Google account connected to Claude, as you named it in Settings. */
-export interface DuetAccount {
-  label: string;
-  email: string;
-}
+export type DuetAccount = Account;
+export type DuetTask = Task;
+
+/** Shared with the phone page. */
+export const { INBOX_FOLDER, duetId, parseDuet, tag, findAccount, accountFor, duetMessage } = duetCore();
+const { same } = duetCore();
 
 /** Settings > Claude Duet (kept in chat-settings.json). */
 export interface DuetSettings {
@@ -26,82 +26,8 @@ export interface DuetSettings {
 
 export const NO_DUET: DuetSettings = { enabled: false, accounts: [], default: "" };
 
-export interface DuetTask {
-  /** Short stable id from the prompt text, so the same card keeps its id across re-renders. */
-  id: string;
-  title: string;
-  /** One line on why Duet suits it (optional). */
-  why: string;
-  /** The account the task names (label or email), as written; "" when it names none. */
-  account: string;
-  prompt: string;
-}
-
-/** FNV-1a 32-bit, as 6 base-36 characters. */
-export function duetId(text: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h.toString(36).padStart(7, "0").slice(-6);
-}
-
-/** Reads a ```duet block body: optional `title:`, `why:` and `account:` header lines, then the prompt. */
-export function parseDuet(body: string): DuetTask | null {
-  const lines = body.replace(/\r\n/g, "\n").split("\n");
-  const head: Record<string, string> = { title: "", why: "", account: "" };
-  let i = 0;
-  for (; i < lines.length; i++) {
-    const m = /^\s*(title|why|account)\s*:\s*(.*)$/i.exec(lines[i]);
-    if (!m) break;
-    head[m[1].toLowerCase()] = m[2].trim();
-  }
-  const prompt = lines.slice(i).join("\n").trim();
-  if (!prompt) return null;
-  const title = head.title || prompt.split("\n")[0].replace(/[#*_`>]/g, "").trim().slice(0, 60);
-  return { id: duetId(prompt), title, why: head.why, account: head.account, prompt };
-}
-
-export const tag = (t: DuetTask) => `[Duet ${t.id}]`;
-
-const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-
-/** The account named by `want` (label or email), if it is one of yours. */
-export function findAccount(accounts: DuetAccount[], want: string): DuetAccount | null {
-  if (!want.trim()) return null;
-  return accounts.find((a) => same(a.email, want) || same(a.label, want)) ?? null;
-}
-
-/** Which account a card starts on: the one it names, else your default, else your only one. */
-export function accountFor(t: DuetTask, s: DuetSettings): DuetAccount | null {
-  return findAccount(s.accounts, t.account) ?? findAccount(s.accounts, s.default) ?? (s.accounts.length === 1 ? s.accounts[0] : null);
-}
-
 /** True when you have more than one account and haven't picked which one Duet uses. */
 export const needsDefault = (s: DuetSettings) => s.accounts.length > 1 && !findAccount(s.accounts, s.default);
-
-const who = (a: DuetAccount) => (a.label && !same(a.label, a.email) ? `${a.email} (${a.label})` : a.email);
-
-/** Standing rule on every hand-off: Duet writes emails and messages, you send them yourself. */
-export const NO_SEND =
-  "Never send email, texts or messages on my behalf, from Gmail or anywhere else, and don't reply to anyone for me. When the task calls for an email or message, write it out in full (To, Subject, body) in your reply and in the result, ready for me to copy and send myself. Reading my mail, for example to watch for a reply, is fine.";
-
-/** What goes on the clipboard: the prompt, which account to work in, and where to leave the result. */
-export function duetMessage(t: DuetTask, account: DuetAccount | null): string {
-  const lines = [t.prompt, "", "---", NO_SEND];
-  if (account) {
-    lines.push(
-      `Use only my Google account ${who(account)} for this task: read, draft and save in that account, and don't use any other account I have connected. Any email you write is for me to send from ${account.email}.`,
-    );
-  }
-  lines.push(
-    `When you finish, save your complete result as a Google Doc titled "${tag(t)} ${t.title}" in a Google Drive folder named "${INBOX_FOLDER}"${account ? ` in ${account.email}` : ""} (create the folder if it is missing). Put everything in it: findings, the full text of any emails or messages you wrote, links and sources, written so another Claude can pick the work up without asking you anything.`,
-    `If you can't write to Google Drive, save the result as an unsent Gmail draft${account ? ` in ${account.email}` : ""} addressed to me with the subject "${tag(t)} ${t.title}" instead. Never send it.`,
-    "Then tell me in one line that it is ready.",
-  );
-  return lines.join("\n");
-}
 
 /** What Pull result types into the chat the card came from. */
 export function pullMessage(t: DuetTask, account: DuetAccount | null): string {

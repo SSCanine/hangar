@@ -46,7 +46,8 @@ fn page_build() -> &'static (String, String) {
     static BUILD: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
     BUILD.get_or_init(|| {
         let core = include_str!("../../packages/core/composer.mjs").replacen("export function", "function", 1);
-        let html = PAGE.replace("/* composer core */", &core);
+        let duet = include_str!("../../packages/core/duet.mjs").replacen("export function", "function", 1);
+        let html = PAGE.replace("/* composer core */", &core).replace("/* duet core */", &duet);
         let version = hash(&html)[..12].to_string();
         (html.replace("__HANGAR_PAGE_VERSION__", &version), version)
     })
@@ -357,7 +358,7 @@ struct DeviceId(String);
 /// What a view-only phone may ask for. Everything else under /api/ and every tool page is refused, so
 /// a new route is closed to it until someone puts it here. Reading only: nothing on this list may change
 /// anything on the PC. (Watching the Terminal isn't on it: that attaches a console and sets its size.)
-const VIEW_ONLY_READS: [&str; 10] = [
+const VIEW_ONLY_READS: [&str; 11] = [
     "/api/me",
     "/api/overview",
     "/api/tools",
@@ -368,6 +369,7 @@ const VIEW_ONLY_READS: [&str; 10] = [
     "/api/sound",
     "/api/pc/lock",
     "/api/notes",
+    "/api/duet",
 ];
 
 /// Its own alerts are the one thing a view-only phone may set: they reach no further than that phone.
@@ -513,6 +515,7 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/sound/level", post(sound_level))
         .route("/api/sound/program", post(sound_program))
         .route("/api/pc/lock", get(pc_lock_get).post(pc_lock))
+        .route("/api/duet", get(duet_get))
         .route("/api/push", post(push_set))
         .route("/api/push/off", post(push_off))
         .route("/api/push/test", post(push_test))
@@ -1378,6 +1381,15 @@ async fn pc_lock(Json(b): Json<LockBody>) -> ApiResult {
     Ok(Json(answer.await.map_err(|e| e.to_string())??))
 }
 
+// ---------- Duet cards (read and copied on the phone) ----------
+
+/// Settings > Claude Duet, and the account picked on single cards, for the text a card copies.
+async fn duet_get(State(ctx): State<Arc<Ctx>>) -> ApiResult {
+    let log = crate::duet_log::read(&ctx.dir)?;
+    let picked: serde_json::Map<String, Value> = log.iter().filter_map(|(id, c)| Some((id.clone(), c.get("account")?.clone()))).collect();
+    Ok(Json(json!({ "settings": chats::chat_duet_get(), "picked": picked })))
+}
+
 // ---------- Alerts (push.rs: a chat finished or needs you) ----------
 
 #[derive(Deserialize)]
@@ -1931,7 +1943,8 @@ mod tests {
         let (page, version) = page_build();
         assert_eq!(version.len(), 12);
         assert!(page.contains("function composerCore()"));
-        assert!(!page.contains("export function composerCore"));
+        assert!(page.contains("function duetCore()"));
+        assert!(!page.contains("export function"));
         assert!(!page.contains("__HANGAR_PAGE_VERSION__"));
         assert!(page.contains(&format!("const PAGE_VERSION = \"{version}\";")));
     }
@@ -2222,7 +2235,7 @@ mod tests {
             }
         }
         // Written out again on purpose: opening one more to view-only phones takes a decision in two places.
-        let reads = ["/api/me", "/api/overview", "/api/tools", "/api/chats", "/api/chat", "/api/chat/file", "/api/chat/thumb", "/api/sound", "/api/pc/lock", "/api/notes"];
+        let reads = ["/api/me", "/api/overview", "/api/tools", "/api/chats", "/api/chat", "/api/chat/file", "/api/chat/thumb", "/api/sound", "/api/pc/lock", "/api/notes", "/api/duet"];
         open.sort();
         let mut want: Vec<String> = reads.iter().flat_map(|p| [format!("GET {p}"), format!("HEAD {p}")]).collect();
         // Its own alerts.
