@@ -725,6 +725,14 @@ fn with_cards(index: &Index, srcs: &[Source]) -> Vec<ChatHits> {
         .collect()
 }
 
+/// The chats someone had in Codex itself, newest first. `total` is how many messages each holds.
+fn codex_own(index: &Index, srcs: &[Source]) -> Vec<ChatHits> {
+    let docs = srcs.iter().filter(|s| s.kind == Kind::Codex).filter_map(|s| Some((s, index.docs.get(&s.path.display().to_string())?)));
+    let mut out: Vec<ChatHits> = docs.filter(|(_, d)| !d.said.is_empty()).map(|(s, d)| ChatHits { total: d.said.len(), ..listed(s, d) }).collect();
+    out.sort_by(|a, b| b.last_at.cmp(&a.last_at));
+    out
+}
+
 /// `who`: "you", "claude" or "codex" for what only they said, anything else for everyone.
 fn search(index: &Index, srcs: &[Source], past: &[wipe::PastChat], query: &str, who: &str) -> Found {
     let words = terms(query);
@@ -847,6 +855,19 @@ pub async fn chat_search_duet() -> Result<Vec<ChatHits>, String> {
         let st = guard.get_or_insert_with(State::default);
         st.look()?;
         Ok(with_cards(&st.index, &st.srcs))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The chats from the Codex app and its terminal, to read only.
+#[tauri::command]
+pub async fn codex_app_chats() -> Result<Vec<ChatHits>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let st = guard.get_or_insert_with(State::default);
+        st.look()?;
+        Ok(codex_own(&st.index, &st.srcs))
     })
     .await
     .map_err(|e| e.to_string())?

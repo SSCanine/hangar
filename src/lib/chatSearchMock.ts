@@ -48,3 +48,7 @@ export function mockDuetChats(): SearchChat[] {
     return hits.length ? [{ ...chat, hits, total: hits.length, last_at: hits[0].at }] : [];
   });
 }
+
+export function mockCodexApp(): SearchChat[] {
+  return chats().flatMap(({ chat, said }) => (chat.place === "other" ? [{ ...chat, hits: [], total: said.length, last_at: said[said.length - 1].at }] : []));
+}

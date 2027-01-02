@@ -254,6 +254,11 @@ fn codex_chats_hangar_did_not_start_are_marked_and_listed_once() {
     assert_eq!((c.engine, c.place, c.title.as_str(), c.cwd.as_str(), c.total), ("codex", "other", "Map questions", "D:\\Work", 2));
     assert_eq!(search(&index, &srcs, &[], "lighthouse", "codex").chats[0].total, 1);
     assert!(search(&index, &srcs, &[], "lighthouse", "claude").chats.is_empty());
+
+    // The same one in the list of chats to read; its last message opens by its number.
+    let list = codex_own(&index, &srcs);
+    assert_eq!((list.len(), list[0].title.as_str(), list[0].place, list[0].last_at.as_str(), list[0].total), (1, "Map questions", "other", "2026-01-05T10:00:03Z", 2));
+    assert_eq!(around(&index, &list[0].key, list[0].total - 1, 0, 0)[0].text, "The lighthouse is on the coast.");
 }
 
 /// Two accounts that share one folder.

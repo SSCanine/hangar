@@ -258,6 +258,7 @@ pub fn run() {
             chat_search::chat_search,
             chat_search::chat_search_said,
             chat_search::chat_search_duet,
+            chat_search::codex_app_chats,
             duet_log::duet_log_get,
             duet_log::duet_log_put,
             chats::chats_default_model,

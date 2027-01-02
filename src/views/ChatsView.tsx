@@ -62,6 +62,7 @@ import { startFolder, started } from "../lib/newChatStart";
 import { NO_THUMBS, ownThumb, projectThumb, type ChatThumbs } from "../lib/chatThumbs";
 import { ChatReader, ChatSearch, ChatSearchButton } from "../components/ChatSearch";
 import { listedChat, type SearchChat, type SearchHit } from "../lib/chatSearchCore";
+import { CodexAppChats } from "../components/CodexAppChats";
 import { DuetBoard, DuetBoardButton } from "../components/DuetBoard";
 import { GAP, atEnd, jumpIndex, mineAbove, reopened, topmost, type Jump } from "../lib/chatPlace";
 import { calmMotion } from "../lib/appearance";
@@ -1987,6 +1988,7 @@ export function ChatsView() {
             ) : null,
           )}
           <PastChats q={q} reloadKey={pastKey} />
+          <CodexAppChats reading={over && typeof over === "object" ? over.chat.key : undefined} onRead={(chat) => setOver({ chat, n: chat.total - 1, back: null })} />
           {conversations.length > 0 && (
             <section className="mt-3">
               <div className="px-5 py-1.5 text-[12px] text-faint">Assistant chats</div>

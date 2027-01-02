@@ -11,7 +11,7 @@ import { answerMockAsk, mockAsks, mockRequests, mockChats, mockConversation, moc
 import { mockChatThumbs, mockFile, mockToolPictures } from "./pictureMocks";
 import type { ChatThumbs } from "./chatThumbs";
 import type { SaidAt, SearchChat, SearchFound, Who } from "./chatSearchCore";
-import { mockDuetChats, mockSaid, mockSearch } from "./chatSearchMock";
+import { mockCodexApp, mockDuetChats, mockSaid, mockSearch } from "./chatSearchMock";
 import type { DuetChange, DuetLog } from "./duetCore";
 import type { ChatProjects, ProjectRef } from "./chatProjects";
 import type { Task, TaskFields } from "./tasks";
@@ -294,6 +294,8 @@ export const api = {
   /** Where every Duet card stands (duet_log.rs). In a plain browser the page keeps it (lib/duet.ts). */
   duetLogGet: (): Promise<DuetLog> => invoke("duet_log_get"),
   duetLogPut: (changes: Record<string, DuetChange>, keep: boolean): Promise<DuetLog> => invoke("duet_log_put", { changes, keep }),
+  /** The chats from the Codex app and its terminal, newest first, without their messages. Read only. */
+  codexAppChats: (): Promise<SearchChat[]> => (inTauri ? invoke("codex_app_chats") : Promise.resolve(mockCodexApp())),
   /** Every chat with Duet cards in it; `snippet` is the whole message. */
   duetFind: (): Promise<SearchChat[]> => (inTauri ? invoke("chat_search_duet") : Promise.resolve(mockDuetChats())),
   remoteAway: (on: boolean): Promise<RemoteStatus> => invoke("remote_away", { on }),

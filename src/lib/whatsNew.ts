@@ -11,6 +11,12 @@ export interface NewsItem {
 
 export const NEWS: NewsItem[] = [
   {
+    id: "codex-app-chats",
+    date: "2027-01-02",
+    title: "Read your chats from the Codex app",
+    text: "At the bottom of the Chats list, Codex app and terminal lists the chats you had outside Hangar. Click one to read it. To write in it, open it in Codex.",
+  },
+  {
     id: "duet-board",
     date: "2027-01-02",
     title: "All your Duet cards in one list",
