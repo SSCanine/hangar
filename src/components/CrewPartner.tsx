@@ -13,6 +13,7 @@ import { CREW_EVENT } from "../lib/assist";
 import { crew, type PartnerLine, type PartnerLinks, type PartnerPage } from "../lib/crew";
 import { addPage, catchUp, endOf, nextAfter, nothing, type Read } from "../lib/crewLines";
 import { useCodexProfile } from "../lib/codexProfile";
+import { raiseNotice } from "../lib/notices";
 import { useStore } from "../lib/store";
 import { ProfilePicker } from "./AssistantAccounts";
 
@@ -429,7 +430,11 @@ export function PartnerAlerts() {
         else if (was !== j.state && j.state === "ended") say.push(`The link with ${j.owner_name}'s assistant ended`);
       }
       prev.current = next;
-      for (const t of say) toast(t, "ok");
+      for (const t of say) {
+        toast(t, "ok");
+        // Joining and ending are only news; a pause waits for you.
+        if (t.startsWith("Assistants paused")) raiseNotice({ kind: "crew-request", key: `crew-link:${t}:${Date.now()}`, title: "Linked assistants paused", text: t, open: { to: "crew" } });
+      }
     };
     void look();
     const t = setInterval(look, 10_000);

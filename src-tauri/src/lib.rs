@@ -28,6 +28,7 @@ mod sessions;
 mod inbox;
 mod monitor;
 mod notes;
+mod notices;
 mod overview;
 mod levels;
 mod local_files;
@@ -178,6 +179,7 @@ pub fn run() {
             tools::autostart(app.handle());
             chat_requests::start(app.handle().clone());
             codex_ask::start(app.handle().clone());
+            notices::start(app.handle().clone());
             wipe::start_sweeper();
             panel::init(app.handle());
             voice::init(app.handle());
@@ -235,6 +237,7 @@ pub fn run() {
             sessions::take_pending_url,
             inbox::inbox_clear,
             inbox::notify_settings_set,
+            notices::notice_popup,
             assistant::chat_cancel,
             assistant::tts,
             assistant::tts_voices,

@@ -35,7 +35,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { inTauri } from "./lib/api";
 import { getBrief, readInbox } from "./lib/brief";
-import { hookSettings } from "./lib/chatSounds";
+import { hookSettings } from "./lib/noticesCore";
+import { chatSoundOf, markRead, quietNow, raiseNotice, syncNotices, useNoticeSettings } from "./lib/notices";
+import { openNotice } from "./lib/noticeOpen";
+import { NotificationsView } from "./views/NotificationsView";
 import { ToolHost } from "./views/ToolHost";
 import { api, errText } from "./lib/api";
 import { speech } from "./lib/speech";
@@ -140,7 +143,7 @@ function useInbox() {
           checking = checking.then(async () => {
             const sid = m.session_id;
             const mine = await voiceWatch.take(sid, Date.now(), (said, at) => api.spokenAnswer(sid ?? "", m.cwd ?? "", said, at, m.text));
-            if (auto) readInbox(m, undefined, "next");
+            if (auto && !quietNow()) readInbox(m, undefined, "next");
             else if (mine) readInbox(m, "brief", "next");
           }).catch(() => {});
         }
@@ -152,15 +155,39 @@ function useInbox() {
     const t = setInterval(tick, 2000);
     return () => clearInterval(t);
   }, []);
-  // Keep the hook's chime settings file in step with the store, from the start.
-  const chime = useStore((s) => s.chime);
-  const chimeWaiting = useStore((s) => s.chimeWaiting);
+  // Keep the hook's settings file (notify.json) in step, from the start.
+  const kinds = useNoticeSettings((s) => s.kinds);
+  const quiet = useNoticeSettings((s) => s.quiet);
   const style = useStore((s) => s.chimeStyle);
-  const popups = useStore((s) => s.popups);
   const colorSounds = useStore((s) => s.colorSounds);
   useEffect(() => {
-    void api.notifySettings(hookSettings({ chime, chimeWaiting, chimeStyle: style, popups, colorSounds })).catch(() => {});
-  }, [chime, chimeWaiting, style, popups, colorSounds]);
+    // A dragged volume slider changes many times a second.
+    const t = setTimeout(() => void api.notifySettings(hookSettings({ kinds, quiet }, style, colorSounds)).catch(() => {}), 200);
+    return () => clearTimeout(t);
+  }, [kinds, quiet, style, colorSounds]);
+}
+
+/** What has no screen part of its own to notice it: Codex turns that end, and updates. */
+function useOtherNotices() {
+  useEffect(() => {
+    if (!inTauri) return;
+    const done = listen<{ id: string; name: string; cwd: string; failed: boolean; text: string }>("hangar://codex-done", ({ payload: c }) =>
+      raiseNotice({ kind: "codex-done", key: `codex-done:${c.id}:${Date.now()}`, title: c.name || "A Codex chat", text: c.failed ? "Codex didn't finish this turn." : c.text || "Done.", open: { to: "chat", id: c.id, name: c.name, cwd: c.cwd }, ...chatSoundOf(c.id) }));
+    let was: string | null = null;
+    const look = async () => {
+      const u = await api.updateStatus().catch(() => null);
+      if (!u) return;
+      if (was && was !== u.stage && (u.stage === "built" || u.stage === "failed"))
+        raiseNotice({ kind: "update", key: `update:${Date.now()}`, title: u.stage === "built" ? "Hangar's update is ready" : "Hangar's update didn't install", text: u.stage === "built" ? "Restart Hangar to use it." : u.message, open: { to: "update" } });
+      was = u.stage;
+    };
+    void look();
+    const t = setInterval(look, 5000);
+    return () => {
+      clearInterval(t);
+      void done.then((f) => f());
+    };
+  }, []);
 }
 
 /** Embedded tools ask Hangar to open a Claude chat, or to show the "Close & wipe" dialog for
@@ -208,14 +235,15 @@ function useLinks() {
       }
       const [kind, id] = u.pathname.split("/").filter(Boolean);
       const s = useStore.getState();
-      if (kind === "chat" && id) {
+      if (kind === "notice" && id) openNotice(id);
+      else if (kind === "chat" && id) {
         const q = u.searchParams;
         s.set({ chatFocus: { id: decodeURIComponent(id), session_id: q.get("session") ?? undefined, cwd: q.get("cwd") ?? undefined, name: q.get("name") ?? undefined }, view: { type: "chats" } });
       } else if (kind === "session" && id) {
         const itemId = u.searchParams.get("item");
         const item = s.inbox.find((m) => m.id === itemId);
         s.set({ inboxOpen: false, conversation: { sessionId: decodeURIComponent(id), cwd: u.searchParams.get("cwd") ?? item?.cwd, title: item?.title } });
-        if (item && item.at > s.inboxSeenAt) s.set({ inboxSeenAt: item.at });
+        if (item) markRead(item.id);
       } else if (kind === "read" && id) {
         // The inbox may still be loading right after a cold start.
         for (let i = 0; i < 20; i++) {
@@ -241,8 +269,12 @@ function useCrewBadge() {
       const st = await crew.status().catch(() => null);
       let n = 0;
       if (st?.running) {
-        const [g, p] = await Promise.all([crew.suggestions().catch(() => []), crew.proposals().catch(() => [])]);
-        n = (g ?? []).filter((x) => x.state === "waiting").length + (p ?? []).filter((x) => x.can_vote).length;
+        const [g, p] = await Promise.all([crew.suggestions().catch(() => null), crew.proposals().catch(() => null)]);
+        const asks = (g ?? []).filter((x) => x.state === "waiting");
+        const votes = (p ?? []).filter((x) => x.can_vote);
+        n = asks.length + votes.length;
+        if (g) syncNotices("crew-ask:", asks.map((x) => ({ kind: "crew-request", key: `crew-ask:${x.id}`, title: `${x.peer_name} suggests a message for ${x.share_title}`, text: x.text, open: { to: "crew" } })));
+        if (p) syncNotices("crew-vote:", votes.map((x) => ({ kind: "crew-request", key: `crew-vote:${x.id}:${x.head}`, title: `${x.from_name} proposes a change to ${x.share_title}`, text: x.title, open: { to: "crew" } })));
       }
       if (useStore.getState().crewWaiting !== n) useStore.getState().set({ crewWaiting: n });
     };
@@ -303,6 +335,7 @@ export default function App() {
   useLinks();
   useToolMessages();
   useCrewBadge();
+  useOtherNotices();
   useTasks();
   const view = useStore((s) => s.view);
   const dockOpen = useStore((s) => s.dockOpen);
@@ -334,6 +367,7 @@ export default function App() {
           {view.type === "crew" && <CrewView />}
           {view.type === "notes" && (railNotes ? <NotesView /> : <TasksView key="notes" start="notes" />)}
           {view.type === "calendar" && <CalendarView />}
+          {view.type === "notifications" && <NotificationsView />}
           {view.type === "tasks" && <TasksView />}
           <ToolHost />
           {registry && view.type === "tool" && !registry.tools.some((t) => t.id === view.id) && (

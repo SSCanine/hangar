@@ -26,6 +26,25 @@ pub struct ToolStatus {
     /// How the check was done: http | tcp | process | none
     pub via: &'static str,
     pub ms: u64,
+    /// You stopped it a moment ago, so its going down is no news.
+    pub stopped_by_you: bool,
+}
+
+/// When you last stopped each tool, here or on the phone. "" = a program ended in Processes, which
+/// can be any tool's.
+static STOPPED: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
+/// A tool only counts as down after 12 s without an answer, and some take a while to end.
+const JUST_STOPPED: Duration = Duration::from_secs(60);
+
+pub(crate) fn note_stop(id: &str) {
+    let mut all = STOPPED.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(other, at)| other != id && at.elapsed() < JUST_STOPPED);
+    all.push((id.to_string(), Instant::now()));
+}
+
+fn just_stopped(id: &str) -> bool {
+    let all = STOPPED.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter().any(|(other, at)| (other == id || other.is_empty()) && at.elapsed() < JUST_STOPPED)
 }
 
 fn host_of(tool: &Tool) -> String {
@@ -70,7 +89,7 @@ async fn check(client: &reqwest::Client, tool: &Tool, procs_snapshot: &[procs::P
     } else {
         (false, "none")
     };
-    ToolStatus { id: tool.id.clone(), running, via, ms: t0.elapsed().as_millis() as u64 }
+    ToolStatus { id: tool.id.clone(), running, via, ms: t0.elapsed().as_millis() as u64, stopped_by_you: just_stopped(&tool.id) }
 }
 
 /// One HTTP client for every status poll. The Tools page polls about 70 tools every 5 s;
@@ -505,6 +524,8 @@ pub async fn tool_stop(id: String, confirmed: Option<bool>) -> Result<u32, Strin
         // Its port number on this PC belongs to something else.
         return Err(format!("{} runs on another machine; Hangar only stops tools on this PC", tool.name));
     }
+    // Every tool on that port goes down with it.
+    reg.tools.iter().filter(|t| t.port == Some(port)).for_each(|t| note_stop(&t.id));
     tokio::task::spawn_blocking(move || {
         let pids = stop_targets(&listening_pids(port), &procs::list())?;
         kill_trees(&pids);
@@ -624,6 +645,14 @@ mod tests {
         // A port of its own: nothing to ask.
         let solo = on_port("solo", 8110, true, Some("python.exe"));
         assert_eq!(stop_needs_yes(&solo, &[solo.clone(), page, engine]), None);
+    }
+
+    #[test]
+    fn a_stop_of_yours_is_remembered_for_that_tool() {
+        assert!(!just_stopped("stop-test-a"));
+        note_stop("stop-test-a");
+        assert!(just_stopped("stop-test-a"));
+        assert!(!just_stopped("stop-test-b"));
     }
 
     #[test]

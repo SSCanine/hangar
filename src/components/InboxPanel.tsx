@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Copy, FileText, FolderOpen, Loader2, MessagesSquare, Play, Power, Settings, Square, Trash2 } from "lucide-react";
+import { BellRing, Check, Copy, FileText, FolderOpen, Loader2, MessagesSquare, Play, Power, Settings, Square, Trash2 } from "lucide-react";
 import { openMenu } from "./ContextMenu";
 import { copyText } from "../lib/clipboard";
 import { useEffect, useRef, useState } from "react";
@@ -8,6 +8,7 @@ import { md } from "../lib/markdown";
 import { api, errText, type InboxItem } from "../lib/api";
 import { getBrief, readInbox } from "../lib/brief";
 import { speak, type SpeechSource } from "../lib/speech";
+import { markAllRead, markRead, useInboxNew, useUnread } from "../lib/notices";
 import { useReading } from "./Reading";
 import { useStore } from "../lib/store";
 
@@ -98,7 +99,8 @@ function BriefText({ item }: { item: InboxItem }) {
 export function InboxPanel() {
   const open = useStore((s) => s.inboxOpen);
   const items = useStore((s) => s.inbox);
-  const seenAt = useStore((s) => s.inboxSeenAt);
+  const isNew = useInboxNew();
+  const { others } = useUnread();
   const view = useStore((s) => s.inboxView);
   const { set, toast } = useStore.getState();
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -114,12 +116,8 @@ export function InboxPanel() {
 
   if (!open) return null;
   const list = [...items].reverse();
-  const unread = list.filter((i) => i.at > seenAt).length;
-
-  function markRead() {
-    const newest = items.length ? items[items.length - 1].at : Date.now() / 1000;
-    set({ inboxSeenAt: newest });
-  }
+  const unread = list.filter(isNew).length;
+  const toPage = (tab?: "settings") => set({ inboxOpen: false, view: { type: "notifications", tab } });
 
   function clearAll() {
     set({
@@ -160,20 +158,26 @@ export function InboxPanel() {
               setFlipped({});
             }}
           />
-          <button onClick={markRead} className="h-7 px-2.5 rounded-md text-[12.5px] text-dim hover:text-moon hover:bg-raise">
+          <button onClick={markAllRead} className="h-7 px-2.5 rounded-md text-[12.5px] text-dim hover:text-moon hover:bg-raise">
             Mark all read
           </button>
           <button title="Clear all" onClick={clearAll} className="w-7 h-7 grid place-items-center rounded-md text-faint hover:text-bad hover:bg-bad/10">
             <Trash2 size={14} />
           </button>
           <button
-            title="Chime and voice settings"
-            onClick={() => set({ inboxOpen: false, view: { type: "settings" } })}
+            title="Sounds, Windows notifications and quiet hours"
+            aria-label="Sounds, Windows notifications and quiet hours"
+            onClick={() => toPage("settings")}
             className="w-7 h-7 grid place-items-center rounded-md text-faint hover:text-moon hover:bg-raise"
           >
             <Settings size={14} />
           </button>
         </div>
+        <button onClick={() => toPage()} className="flex items-center gap-2 px-4 h-9 shrink-0 border-b border-line text-left text-[12.5px] text-dim hover:text-moon hover:bg-raise/40">
+          <BellRing size={13} className={clsx(others > 0 && "text-gold")} />
+          <span className="flex-1">{others > 0 ? `${others} more unread: Codex, calendar, Crew, tools` : "Codex, calendar, Crew and tools"}</span>
+          <span className="text-gold">All notifications</span>
+        </button>
         <div className="overflow-y-auto">
           {list.length === 0 && (
             <p className="px-5 py-8 text-dim text-[13.5px] text-center">
@@ -181,11 +185,15 @@ export function InboxPanel() {
             </p>
           )}
           {list.map((m: InboxItem) => {
-            const isNew = m.at > seenAt;
+            const fresh = isNew(m);
+            const openIt = () => {
+              markRead(m.id);
+              set({ inboxOpen: false, conversation: { sessionId: m.session_id, cwd: m.cwd, title: m.title } });
+            };
             const isOpen = expanded === m.id;
             const cardView = flipped[m.id] ?? view;
             return (
-              <div key={m.id} className={clsx("border-b border-line/60 last:border-b-0", isNew && "bg-gold/[0.04]")}>
+              <div key={m.id} className={clsx("border-b border-line/60 last:border-b-0", fresh && "bg-gold/[0.04]")}>
                 <div
                   onClick={() => {
                     // A brief opens into the whole reply; a full card folds open and shut.
@@ -197,7 +205,8 @@ export function InboxPanel() {
                   onContextMenu={(e) =>
                     openMenu(e, [
                       { label: "Read aloud", icon: Play, onClick: () => void readInbox(m) },
-                      m.session_id && { label: "Open the conversation", icon: MessagesSquare, onClick: () => set({ inboxOpen: false, conversation: { sessionId: m.session_id, cwd: m.cwd, title: m.title } }) },
+                      m.session_id && { label: "Open the conversation", icon: MessagesSquare, onClick: openIt },
+                      fresh && { label: "Mark read", icon: Check, onClick: () => markRead(m.id) },
                       m.session_id && { label: "Open in Chats", icon: MessagesSquare, onClick: () => set({ inboxOpen: false, view: { type: "chats" }, chatFocus: { id: m.session_id.slice(0, 8), session_id: m.session_id, name: m.title, cwd: m.cwd } }) },
                       "-",
                       { label: "Copy reply", icon: Copy, onClick: () => copyText(m.text, "Copied") },
@@ -217,7 +226,7 @@ export function InboxPanel() {
                     ])
                   }
                   className="flex items-start gap-3 px-4 py-3 cursor-default hover:bg-raise/40">
-                  <span className={clsx("mt-1.5 w-2 h-2 rounded-full shrink-0", isNew ? "bg-gold" : "bg-transparent")} />
+                  <span className={clsx("mt-1.5 w-2 h-2 rounded-full shrink-0", fresh ? "bg-gold" : "bg-transparent")} />
                   <div className="flex-1 min-w-0">
                     <div className="flex items-baseline gap-2 text-[12.5px]">
                       <span className="font-medium text-moon truncate max-w-[260px]" title={m.cwd}>{m.title || m.project || "Claude"}</span>
@@ -242,7 +251,7 @@ export function InboxPanel() {
                         title="Open the conversation"
                         onClick={(e) => {
                           e.stopPropagation();
-                          set({ inboxOpen: false, conversation: { sessionId: m.session_id, cwd: m.cwd, title: m.title } });
+                          openIt();
                         }}
                         className="w-7 h-7 grid place-items-center rounded-md text-faint hover:text-moon hover:bg-line"
                       >

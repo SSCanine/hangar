@@ -109,19 +109,19 @@ export const speech = {
   },
 };
 
-/** Plays one of the chime files (public/sounds/<style>-<kind>.wav). */
-export function playChime(kind: "done" | "waiting", style?: string) {
+/** Plays one of the chime files (public/sounds/<style>-<kind>.wav). `volume` is 0 to 100. */
+export function playChime(kind: "done" | "waiting", style?: string, volume = 100) {
   const s = style ?? useStore.getState().chimeStyle;
   const a = new Audio(`/sounds/${s}-${kind}.wav`);
-  a.volume = 0.9;
+  a.volume = (0.9 * volume) / 100;
   void a.play().catch(() => {});
 }
 
 /** Plays one of the chat sounds by its id; "none" and unknown ids play nothing. */
-export function playSound(id: string) {
+export function playSound(id: string, volume = 100) {
   const file = SOUNDS.find((s) => s.id === id)?.file;
   if (!file) return;
   const a = new Audio(`/sounds/${file}`);
-  a.volume = 0.9;
+  a.volume = (0.9 * volume) / 100;
   void a.play().catch(() => {});
 }

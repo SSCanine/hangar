@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { api, errText, inTauri } from "../lib/api";
 import { askWords, changeWord, type CodexAsk } from "../lib/codexAsk";
+import { chatSoundOf, syncNotices } from "../lib/notices";
 import { useReadAll } from "../lib/readAll";
 import { useStore } from "../lib/store";
 import { useOtherCard } from "./CrewHeld";
@@ -19,7 +20,11 @@ export function CodexAsks() {
   const [busy, setBusy] = useState(false);
   // A card that slides in under the pointer must not take a click meant for something else.
   const [armed, setArmed] = useState(false);
-  const look = () => void api.codexAsks().then(setAsks, () => {});
+  const look = () =>
+    void api.codexAsks().then((l) => {
+      setAsks(l);
+      syncNotices("codex-ask:", l.map((a) => ({ kind: "codex-waiting", key: `codex-ask:${a.id}`, title: a.name || "A Codex chat", text: askWords(a).title, open: { to: "chat", id: a.chat, name: a.name, cwd: a.cwd }, ...chatSoundOf(a.chat) })));
+    }, () => {});
   useEffect(() => {
     look();
     if (!inTauri) return;

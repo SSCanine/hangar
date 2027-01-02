@@ -2,7 +2,7 @@ import { useAppearance } from "../lib/appearance";
 import { openSkydive } from "../../packages/core/skydive";
 import { Orbit, ArrowUpRight as LaunchArrow } from "lucide-react";
 import clsx from "clsx";
-import { CalendarDays, FolderKanban, House, ListTodo, MessagesSquare, Plus, Settings, Star, StickyNote, Users, X } from "lucide-react";
+import { Bell, CalendarDays, FolderKanban, House, ListTodo, MessagesSquare, Plus, Settings, Star, StickyNote, Users, X } from "lucide-react";
 import { openMenu } from "./ContextMenu";
 import { useStore, toolById } from "../lib/store";
 import { useShallow } from "zustand/react/shallow";
@@ -13,6 +13,7 @@ import { listedTools } from "../lib/partof";
 import { waitingOnYou } from "../lib/tasks";
 import { hasNews } from "../lib/whatsNew";
 import { NewsDot } from "./WhatsNew";
+import { useUnread } from "../lib/notices";
 import type { View } from "../lib/types";
 
 function same(a: View, b: View) {
@@ -42,12 +43,21 @@ export function Rail() {
   const listed = listedTools(registry?.tools ?? []);
   const myTasks = waitingOnYou(s.tasks ?? []);
   const { railNotes, railChats } = useAppearance();
+  const unread = useUnread().all;
 
   return (
     <nav className="w-[248px] shrink-0 border-r border-line bg-panel/40 flex flex-col min-h-0">
       <div className="p-2.5 space-y-0.5">
         <RailButton active={view.type === "home"} onClick={() => go({ type: "home" })}>
           <House size={16} /> Home
+        </RailButton>
+        <RailButton active={view.type === "notifications"} onClick={() => go({ type: "notifications" })}>
+          <Bell size={16} /> <span className="flex-1">Notifications</span>
+          {!!unread && (
+            <span title="Unread notifications" className="min-w-5 h-5 px-1.5 rounded-full bg-gold text-night text-[11.5px] font-semibold grid place-items-center num">
+              {unread > 99 ? "99+" : unread}
+            </span>
+          )}
         </RailButton>
         <RailButton active={false} onClick={() => void openSkydive().catch(e => useStore.getState().toast(String(e), "bad"))}>
           <Orbit size={16} />

@@ -9,7 +9,8 @@ import { OLLAMA_HOST, freeGpu, refreshRoles, resolveRole, roleExtra, saveRoles }
 import { useDraft } from "../lib/drafts";
 import { ENDPOINTS, useStore, toolById } from "../lib/store";
 import { STT_URL, STT_TOOL, KOKORO_VOICES } from "../lib/voice";
-import { playChime, speak as speakAloud, speech } from "../lib/speech";
+import { raiseNotice } from "../lib/notices";
+import { speak as speakAloud, speech } from "../lib/speech";
 import { useReading } from "./Reading";
 import { SpeakButton } from "./InboxPanel";
 import type { ChatMessage, Conversation, LoadedModel, ModelRole } from "../lib/types";
@@ -185,7 +186,7 @@ export function AssistantDock() {
           putStream(null);
           if (cur.conv.endpoint === "ollama") checkLoaded();
           const st = useStore.getState();
-          if (e.kind === "done" && cur.text && st.chime && (document.hidden || !document.hasFocus())) playChime("done");
+          if (e.kind === "done" && cur.text && (document.hidden || !document.hasFocus())) raiseNotice({ kind: "assistant", key: `assistant:${cur.conv.id}:${msg.at}`, title: cur.conv.title || "Hangar's assistant", text: cur.text, open: { to: "assistant" } });
           if (e.kind === "done" && cur.text && st.autoSpeak) void speak(cur.text);
         }
       })

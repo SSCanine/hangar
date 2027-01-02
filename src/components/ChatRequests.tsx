@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import { api, errText, inTauri, type UpdateState } from "../lib/api";
 import { askedBy, mayDo, RETURN_KEY, restartWaits, returnTo, type ChatRequest } from "../lib/chatRequests";
+import { syncNotices } from "../lib/notices";
 import { useReadAll } from "../lib/readAll";
 import { useStore } from "../lib/store";
 import { Destination, usePersonalChats } from "./ChatLinks";
@@ -13,6 +14,10 @@ import { useOtherCard } from "./CrewHeld";
 
 const btn = "h-9 px-4 rounded-lg text-[13.5px] font-medium disabled:opacity-40";
 const COUNTDOWN = 10;
+
+const ASKS: Record<ChatRequest["kind"], string> = { new: "Start a new chat?", update: "Update and restart Hangar?", preview: "Take pictures of a page?", ask: "Ask another chat?", send: "Message another chat?" };
+const list = (cards: ChatRequest[]) =>
+  syncNotices("request:", cards.map((c) => ({ kind: "chat-request", key: `request:${c.id}`, title: ASKS[c.kind], text: `From ${askedBy(c)}`, open: { to: "chat", id: c.chat || undefined } })));
 
 export function ChatRequests() {
   const toast = useStore((s) => s.toast);
@@ -25,7 +30,7 @@ export function ChatRequests() {
   const [follow, setFollow] = useState(0);
 
   useEffect(() => {
-    const look = () => void api.chatRequests().then(setCards).catch(() => {});
+    const look = () => void api.chatRequests().then((l) => (setCards(l), list(l))).catch(() => {});
     look();
     if (!inTauri) return;
     const un = listen("hangar://chat-requests", look);
@@ -65,6 +70,7 @@ export function ChatRequests() {
       const id = await api.chatRequestAnswer(card.id, allow, route);
       if (allow && link) toast("Message delivered.", "ok");
       setCards((l) => l.filter((c) => c.id !== card.id));
+      list(cards.filter((c) => c.id !== card.id));
       if (allow && card.kind === "update") setFollow((n) => n + 1);
       if (id) {
         toast(`Started: ${card.name || card.text.trim().split("\n")[0].slice(0, 48)}`, "ok");

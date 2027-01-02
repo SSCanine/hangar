@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { CHAT_COLORS } from "../src/lib/chatColors.ts";
-import { DEFAULT_COLOR_SOUNDS, hookSettings, SOUNDS, withSound } from "../src/lib/chatSounds.ts";
+import { DEFAULT_COLOR_SOUNDS, SOUNDS, withSound } from "../src/lib/chatSounds.ts";
 
 const folder = new URL("../public/sounds/", import.meta.url);
 
@@ -23,9 +23,4 @@ test("a choice is set and taken off without touching the others", () => {
   assert.deepEqual(withSound(before, "red", "coin"), { red: "coin", blue: "harp" });
   assert.deepEqual(withSound(before, "red", null), { blue: "harp" });
   assert.deepEqual(before, { red: "owl", blue: "harp" });
-});
-
-test("the hook gets every switch and the color sounds", () => {
-  const s = { chime: true, chimeWaiting: false, chimeStyle: "bell", popups: false, colorSounds: { red: "owl" } };
-  assert.deepEqual(hookSettings(s), { chime: true, chime_waiting: false, style: "bell", toast: false, colors: { red: "owl" } });
 });

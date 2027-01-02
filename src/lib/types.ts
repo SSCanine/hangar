@@ -54,6 +54,8 @@ export interface ToolStatus {
   running: boolean;
   via: "http" | "tcp" | "process" | "none";
   ms: number;
+  /** You stopped it a moment ago (here, on the phone, or by ending a program in Processes). */
+  stopped_by_you?: boolean;
 }
 
 export interface GpuStats {
@@ -149,6 +151,7 @@ export type View =
   | { type: "crew" }
   | { type: "notes" }
   | { type: "calendar" }
+  | { type: "notifications"; tab?: "settings" }
   | { type: "tasks" }
   | { type: "soundpicker" }
   | { type: "settings"; section?: "soundpicker" };

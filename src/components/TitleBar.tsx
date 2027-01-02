@@ -10,6 +10,7 @@ import "./meterBar.css";
 import { ClaudeMeter } from "./ClaudeMeter";
 import { ReadingNow, useReading } from "./Reading";
 import { RoomBell } from "./RoomAlerts";
+import { useUnread } from "../lib/notices";
 
 const gb = (mb: number, digits = 1) => (mb / 1024).toFixed(digits);
 
@@ -115,14 +116,13 @@ function SystemButton() {
 }
 
 function InboxBell() {
-  const unread = useStore((s) => s.inbox.filter((m) => m.at > s.inboxSeenAt).length);
-  const waiting = useStore((s) => s.inbox.some((m) => m.at > s.inboxSeenAt && m.kind === "waiting"));
+  const { all: unread, waiting } = useUnread();
   const open = useStore((s) => s.inboxOpen);
   const set = useStore((s) => s.set);
   return (
     <button
       onClick={() => set({ inboxOpen: !open })}
-      title={unread ? `${unread} new message${unread === 1 ? "" : "s"} from Claude` : "Messages from Claude"}
+      title={unread ? `${unread} unread notification${unread === 1 ? "" : "s"}` : "Messages and notifications"}
       className={clsx("relative w-8 h-7 grid place-items-center rounded-lg transition-colors", open ? "bg-raise text-moon" : "text-dim hover:text-moon hover:bg-raise/60")}
     >
       <Bell size={16} className={clsx(unread > 0 && "text-gold")} />

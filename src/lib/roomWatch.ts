@@ -7,7 +7,7 @@
 import { useSyncExternalStore } from "react";
 import { crew } from "./crew";
 import { sharedWithMe } from "../components/ChatSplit";
-import { playChime, playSound } from "./speech";
+import { raiseNotice, settleNotices } from "./notices";
 import { useStore } from "./store";
 
 export interface Room {
@@ -88,6 +88,7 @@ export function roomShown(key: string): () => void {
 
 /** Clears a room's alert (opened, or waved away). */
 export function dismiss(key: string) {
+  settleNotices(`room:${key}:`);
   const alerts = state.alerts.filter((a) => a.room.key !== key);
   const toast = state.toast?.room.key === key ? null : state.toast;
   if (alerts.length !== state.alerts.length || toast !== state.toast) setState({ alerts, toast });
@@ -98,20 +99,24 @@ export function hideToast() {
 }
 
 export function openRoom(key: string | null) {
+  if (key) settleNotices(`room:${key}:`);
   setState({ open: key, toast: key && state.toast?.room.key === key ? null : state.toast });
 }
 
-/** Adds (or freshens) a room's alert and shows it as the toast. Exported for tests. */
+/** Adds (or freshens) a room's alert, shows it as the toast and lists it in Notifications. */
 export function notify(room: Room, name: string, text: string, newCount: number) {
   const old = state.alerts.find((a) => a.room.key === room.key);
   const alert: RoomAlert = { room, name, text, at: Date.now(), count: (old?.count ?? 0) + newCount };
   setState({ alerts: [alert, ...state.alerts.filter((a) => a.room.key !== room.key)], toast: alert });
-  const s = useStore.getState();
-  if (!s.chime) return;
-  // Their own sound (Settings > Chat sounds), else the chime.
-  const own = s.personSounds[name];
-  if (own) playSound(own);
-  else playChime("waiting");
+  raiseNotice({
+    kind: "crew-message",
+    key: `room:${room.key}:${alert.at}`,
+    replaces: `room:${room.key}:`,
+    title: `${name} in ${room.title}`,
+    text: alert.count > 1 ? `${alert.count} new: ${text}` : text,
+    open: { to: "room", id: room.key },
+    own: useStore.getState().personSounds[name],
+  });
 }
 
 // ---- polling ----

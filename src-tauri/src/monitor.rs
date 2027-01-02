@@ -296,6 +296,7 @@ pub async fn proc_kill(pids: Vec<u32>) -> Result<u32, String> {
                 }
             }
         }
+        crate::tools::note_stop("");
         let mut killed = 0;
         for pid in pids {
             if !names.contains_key(&pid) {

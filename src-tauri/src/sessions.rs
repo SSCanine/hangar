@@ -394,11 +394,13 @@ pub fn take_pending_url(state: tauri::State<'_, PendingUrl>) -> Option<String> {
     state.0.lock().unwrap().take()
 }
 
-/// Points hangar:// at this exe (HKCU, no admin), so notification clicks always reach this build.
+/// Points hangar:// at this exe (HKCU, no admin), so notification clicks always reach this build, and
+/// gives Windows the name it shows on them (hooks/register.ps1 adds the icon).
 pub fn register_protocol() {
     let Ok(exe) = std::env::current_exe() else { return };
     let cmd = format!("\"{}\" \"%1\"", exe.display());
-    let runs: [Vec<String>; 3] = [
+    let runs: [Vec<String>; 4] = [
+        vec!["add".into(), r"HKCU\Software\Classes\AppUserModelId\Hangar.App".into(), "/v".into(), "DisplayName".into(), "/d".into(), "Hangar".into(), "/f".into()],
         vec!["add".into(), r"HKCU\Software\Classes\hangar".into(), "/ve".into(), "/d".into(), "URL:Hangar".into(), "/f".into()],
         vec!["add".into(), r"HKCU\Software\Classes\hangar".into(), "/v".into(), "URL Protocol".into(), "/d".into(), "".into(), "/f".into()],
         vec!["add".into(), r"HKCU\Software\Classes\hangar\shell\open\command".into(), "/ve".into(), "/d".into(), cmd, "/f".into()],

@@ -1,8 +1,9 @@
 """Claude Code hook: chime + Hangar inbox.
 
 Runs on Stop (a reply or task finished) and Notification (Claude is waiting for you).
-1. Plays the sound of the chat's color (Settings > Chat sounds), or a soft chime
-   (public/sounds/<style>-done.wav or -waiting.wav), unless muted in Hangar.
+1. Plays one sound: that of the chat's color (Settings > Chat sounds), else the one picked on the
+   Notifications page, else a soft chime (public/sounds/<style>-done.wav or -waiting.wav). Hangar
+   never plays one for these, and follows the same rules for everything else (src/lib/noticesCore.ts).
 2. Appends the event with the full reply to Hangar's inbox
    (%APPDATA%/app.hangar.desktop/inbox.jsonl), where the bell shows it with a play button.
 
@@ -20,6 +21,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "app.hangar.desktop")
 INBOX = os.path.join(DATA, "inbox.jsonl")
 SETTINGS = os.path.join(DATA, "notify.json")
+SOUNDS = os.path.join(HERE, "public", "sounds")
 LOG = os.path.join(DATA, "logs", "notify-hook.log")
 MAX_INBOX_BYTES = 2_000_000
 KEEP_LINES = 400
@@ -32,14 +34,6 @@ def log(msg: str) -> None:
             fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
     except OSError:
         pass
-
-
-def settings() -> dict:
-    try:
-        with open(SETTINGS, encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return {}
 
 
 def tail_lines(path: str, max_bytes: int = 3_000_000) -> list:
@@ -152,30 +146,95 @@ def load(path: str) -> dict:
         return {}
 
 
-def chat_sound(session_id: str, prefs: dict) -> str | None:
-    """The sound file of this chat's color (Settings > Chat sounds), "" when that is no sound, None
-    when the chat has none of its own and the usual chime plays."""
-    folder = os.path.join(HERE, "public", "sounds")
-    catalog = load(os.path.join(folder, "catalog.json"))
-    chosen = prefs.get("colors", catalog.get("colors", {}))
+def part(d: dict, key: str) -> dict:
+    """A group of settings, or nothing when it is damaged."""
+    v = d.get(key)
+    return v if isinstance(v, dict) else {}
+
+
+def switch(d: dict, key: str, usual: bool) -> bool:
+    v = d.get(key)
+    return v if isinstance(v, bool) else usual
+
+
+def minutes(t):
+    try:
+        h, m = str(t).split(":")
+        h, m = int(h), int(m)
+    except ValueError:
+        return None
+    return h * 60 + m if 0 <= h < 24 and 0 <= m < 60 else None
+
+
+def is_quiet(quiet: dict, now: float) -> bool:
+    """Quiet hours by this PC's clock, or "Quiet for 1 hour" (`until`, in ms)."""
+    until = quiet.get("until")
+    if isinstance(until, (int, float)) and 0 < until - now * 1000 <= 3_600_000:
+        return True
+    start, end = minutes(quiet.get("from")), minutes(quiet.get("to"))
+    if quiet.get("on") is not True or start is None or end is None:
+        return False
+    t = time.localtime(now)
+    at = t.tm_hour * 60 + t.tm_min
+    return start <= at < end if start <= end else at >= start or at < end
+
+
+def decide(kind: str, session_id: str, prefs: dict, now: float) -> tuple:
+    """What one event gives: (sound, volume, notification). The sound is "" for none, "usual" for the
+    chime of the style, or an id from catalog.json. The same rules as decide() in noticesCore.ts.
+    Settings from before the Notifications page have no "kinds"; then their switches count."""
+    if is_quiet(part(prefs, "quiet"), now):
+        return "", 0, False
+    mine = part(part(prefs, "kinds"), kind)
+    heard = switch(prefs, "chime", True) and (kind == "done" or switch(prefs, "chime_waiting", True))
+    popup = switch(mine, "popup", switch(prefs, "toast", True))
+    volume = mine.get("volume")
+    volume = min(100, max(0, volume)) if isinstance(volume, (int, float)) and not isinstance(volume, bool) else 100
+    catalog = load(os.path.join(SOUNDS, "catalog.json"))
+    known = {s["id"] for s in catalog.get("sounds", [])} | {"none"}
+    colors = prefs.get("colors")
+    colors = colors if isinstance(colors, dict) else catalog.get("colors", {})
     chats = load(os.path.join(DATA, "chat-colors.json"))
-    sound = chosen.get(chats.get(session_id) or chats.get(session_id[:8]) or "plain")
-    if sound == "none":
-        return ""
-    file = next((s["file"] for s in catalog.get("sounds", []) if s["id"] == sound), None)
-    return os.path.join(folder, file) if file else None
+    color = chats.get(session_id) or chats.get(session_id[:8])
+    color = color if isinstance(color, str) else None
+    picks = [colors.get(color) if color else None, mine.get("sound"), None if color else colors.get("plain")]
+    sound = next((s for s in picks if isinstance(s, str) and s in known), "usual")
+    if switch(mine, "muted", not heard) or volume == 0 or sound == "none":
+        sound = ""
+    return sound, volume, popup
 
 
-def chime(kind: str, style: str, own: str | None = None) -> None:
-    if own == "":
-        return
-    if style not in ("bell", "marimba", "glass"):
-        style = "bell"
-    wav = own or os.path.join(HERE, "public", "sounds", f"{style}-{kind}.wav")
+def sound_file(sound: str, kind: str, style) -> str:
+    for s in load(os.path.join(SOUNDS, "catalog.json")).get("sounds", []):
+        if s["id"] == sound:
+            return os.path.join(SOUNDS, s["file"])
+    return os.path.join(SOUNDS, f"{style if style in ('bell', 'marimba', 'glass') else 'bell'}-{kind}.wav")
+
+
+def quieter(path: str, volume: float) -> bytes:
+    """The sound at part of its volume (the files are 16-bit)."""
+    import array
+    import io
+    import wave
+
+    with wave.open(path, "rb") as src:
+        params, frames = src.getparams(), src.readframes(src.getnframes())
+    samples = array.array("h", frames)
+    out = io.BytesIO()
+    with wave.open(out, "wb") as dst:
+        dst.setparams(params)
+        dst.writeframes(array.array("h", (int(s * volume / 100) for s in samples)).tobytes())
+    return out.getvalue()
+
+
+def chime(path: str, volume: float) -> None:
     try:
         import winsound
 
-        winsound.PlaySound(wav, winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+        if volume >= 100:
+            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+        else:
+            winsound.PlaySound(quieter(path, volume), winsound.SND_MEMORY | winsound.SND_NODEFAULT)
     except Exception as e:  # no sound device, file missing: stay silent
         log(f"chime failed: {e}")
 
@@ -271,11 +330,12 @@ def main() -> None:
         trim_inbox()
     except OSError as e:
         log(f"inbox write failed: {e}")
-    prefs = settings()
-    if prefs.get("toast", True):
+    prefs = load(SETTINGS)
+    sound, volume, popup = decide(kind, session_id, prefs, item["at"])
+    if popup:
         toast(item)
-    if prefs.get("chime", True) and (kind == "done" or prefs.get("chime_waiting", True)):
-        chime(kind, str(prefs.get("style", "bell")), chat_sound(session_id, prefs))
+    if sound:
+        chime(sound_file(sound, kind, prefs.get("style")), volume)
 
 
 if __name__ == "__main__":

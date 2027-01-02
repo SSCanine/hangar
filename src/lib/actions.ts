@@ -2,6 +2,7 @@
 // command palette and the assistant's action chips.
 import { api, errText } from "./api";
 import { useStore, toolById } from "./store";
+import { raiseNotice } from "./notices";
 import { freeGpu } from "./roles";
 import { unsafePortMate } from "./stopGuard";
 import { keepSameRecord, keepSameStatus } from "./statusMerge";
@@ -49,8 +50,14 @@ export async function refreshStatus() {
     for (const id of Object.keys(starting)) {
       if (status[id]?.running || Date.now() - starting[id] > 120_000) delete starting[id];
     }
+    const wentDown = list.filter((s) => prev[s.id]?.running && !status[s.id].running && !s.stopped_by_you);
     // Unchanged entries keep their objects, so a quiet poll redraws nothing.
     st().set({ status: keepSameStatus(prev, status), starting: keepSameRecord(st().starting, starting) });
+    for (const { id } of wentDown) {
+      const t = toolById(st(), id);
+      // Closing a desktop app is something you do yourself.
+      if (t && t.kind !== "app") raiseNotice({ kind: "tool-stopped", key: `tool:${id}:${now}`, title: `${t.name} stopped`, text: "It doesn't answer anymore, and it wasn't stopped from Hangar.", open: { to: "tool", id } });
+    }
   } catch {
     /* registry error is shown elsewhere */
   }

@@ -1,0 +1,26 @@
+{
+  "note": "One Claude Code event each: what Hangar's rules and the hook must both decide. sound: \"\" = none, \"usual\" = the chime of the style.",
+  "cases": [
+    { "name": "untouched", "kind": "waiting", "sound": "usual", "volume": 100, "popup": true },
+    { "name": "the kind's own sound", "kind": "done", "set": { "sound": "harp", "volume": 40 }, "sound": "harp", "volume": 40, "popup": true },
+    { "name": "the chat's color wins", "kind": "done", "set": { "sound": "harp" }, "color": "blue", "colors": { "blue": "owl" }, "sound": "owl", "volume": 100, "popup": true },
+    { "name": "a color set to no sound", "kind": "done", "color": "blue", "colors": { "blue": "none" }, "sound": "", "popup": true },
+    { "name": "a color without a sound", "kind": "done", "set": { "sound": "harp" }, "color": "blue", "colors": {}, "sound": "harp", "volume": 100, "popup": true },
+    { "name": "no color", "kind": "done", "colors": { "plain": "coin" }, "sound": "coin", "volume": 100, "popup": true },
+    { "name": "no color, but the kind has a sound", "kind": "done", "set": { "sound": "harp" }, "colors": { "plain": "coin" }, "sound": "harp", "volume": 100, "popup": true },
+    { "name": "the kind set to no sound", "kind": "done", "set": { "sound": "none" }, "sound": "", "popup": true },
+    { "name": "muted beats the color", "kind": "done", "set": { "muted": true }, "color": "blue", "colors": { "blue": "owl" }, "sound": "", "popup": true },
+    { "name": "volume zero", "kind": "done", "set": { "volume": 0 }, "sound": "", "popup": true },
+    { "name": "no Windows notification", "kind": "waiting", "set": { "popup": false }, "sound": "usual", "volume": 100, "popup": false },
+    { "name": "quiet overnight, late", "kind": "done", "quiet": { "on": true, "from": "22:00", "to": "07:00" }, "clock": "23:30", "sound": "", "popup": false },
+    { "name": "quiet overnight, early", "kind": "done", "quiet": { "on": true, "from": "22:00", "to": "07:00" }, "clock": "06:59", "sound": "", "popup": false },
+    { "name": "quiet is over at its end", "kind": "done", "quiet": { "on": true, "from": "22:00", "to": "07:00" }, "clock": "07:00", "sound": "usual", "volume": 100, "popup": true },
+    { "name": "quiet by day", "kind": "done", "quiet": { "on": true, "from": "09:00", "to": "12:00" }, "clock": "09:00", "sound": "", "popup": false },
+    { "name": "outside quiet by day", "kind": "done", "quiet": { "on": true, "from": "09:00", "to": "12:00" }, "clock": "13:00", "sound": "usual", "volume": 100, "popup": true },
+    { "name": "switched off", "kind": "done", "quiet": { "on": false, "from": "22:00", "to": "07:00" }, "clock": "23:30", "sound": "usual", "volume": 100, "popup": true },
+    { "name": "the same start and end", "kind": "done", "quiet": { "on": true, "from": "08:00", "to": "08:00" }, "clock": "08:00", "sound": "usual", "volume": 100, "popup": true },
+    { "name": "quiet for 1 hour", "kind": "done", "quiet": { "on": false, "from": "22:00", "to": "07:00" }, "rest": 3600000, "sound": "", "popup": false },
+    { "name": "the hour is over", "kind": "done", "quiet": { "on": false, "from": "22:00", "to": "07:00" }, "rest": -1000, "sound": "usual", "volume": 100, "popup": true },
+    { "name": "an end far away is damage", "kind": "done", "quiet": { "on": false, "from": "22:00", "to": "07:00" }, "rest": 90000000, "sound": "usual", "volume": 100, "popup": true }
+  ]
+}

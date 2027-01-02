@@ -61,6 +61,7 @@ interface Persisted {
   ttsVoice: Record<string, string>;
   autoSpeak: boolean;
   ttsSpeed: number;
+  /** These three are from before the Notifications page (lib/noticesCore.ts): where its settings start. */
   chime: boolean;
   chimeWaiting: boolean;
   popups: boolean;

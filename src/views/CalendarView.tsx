@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { Bell, CalendarDays, ChevronLeft, ChevronRight, Clock, Plus, X } from "lucide-react";
 import { due, loadCalendar, localDay, monthGrid, parseLocal, type Appointment } from "../lib/calendar";
 import { useStore } from "../lib/store";
+import { syncNotices } from "../lib/notices";
 
 const storageKey = "hangar.calendar.v1";
 let events: Appointment[] = [];
@@ -29,6 +30,13 @@ const primary = "inline-flex items-center justify-center gap-1.5 rounded-lg bg-g
 const field = "mt-1 block w-full bg-night rounded-lg h-9 px-2 border border-line text-moon";
 let selectedDay = "";
 
+/** Opens the calendar on a day ("YYYY-MM-DD"). */
+export function showCalendarDay(day: string) {
+  if (day) selectedDay = day;
+  useStore.getState().go({type:"calendar"});
+  window.dispatchEvent(new Event("hangar-calendar-day"));
+}
+
 export function CalendarAlerts() {
   const [now, setNow] = useState(Date.now);
   useEffect(()=>{
@@ -38,6 +46,11 @@ export function CalendarAlerts() {
     return ()=>{clearInterval(timer);window.removeEventListener("focus",tick);};
   },[]);
   const pending = due(useEvents(),now);
+  // Snoozed = a new moment, so it is announced again.
+  const waiting = pending.map(e=>({kind:"calendar" as const, key:`calendar:${e.id}:${e.snooze ?? e.start-(e.remind ?? 0)*60000}`,
+    title:e.title, text:new Date(e.start).toLocaleString(), open:{to:"calendar" as const, id:localDay(new Date(e.start))}}));
+  const keys = waiting.map(w=>w.key).join();
+  useEffect(()=>syncNotices("calendar:",waiting),[keys]); // eslint-disable-line react-hooks/exhaustive-deps
   const first = pending[0];
   if (!first) return null;
   return <aside role="status" className="fixed bottom-5 right-5 z-50 w-80 max-w-[90vw] p-4 rounded-2xl border border-gold/50 shadow-xl bg-panel">
@@ -47,9 +60,7 @@ export function CalendarAlerts() {
     <p className="text-dim text-xs">{new Date(first.start).toLocaleString()}</p>
     <div className="flex gap-2 mt-3">
       <button className={btn} onClick={()=>{
-        selectedDay = localDay(new Date(first.start));
-        useStore.getState().go({type:"calendar"});
-        window.dispatchEvent(new Event("hangar-calendar-day"));
+        showCalendarDay(localDay(new Date(first.start)));
         save({...first,dismissed:true});
       }}>Open</button>
       <button className={btn} onClick={()=>save({...first,snooze:Date.now()+600000})}>In 10 min</button>

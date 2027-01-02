@@ -13,7 +13,6 @@ import { SessionsPanelCard } from "../components/SessionsPanelCard";
 import { VoiceDevices } from "../../packages/core/VoiceDevicePicker";
 import { VoiceHotkeyCard } from "../components/VoiceHotkeyCard";
 import { UpdatesCard } from "../components/UpdatesCard";
-import { hookSettings } from "../lib/chatSounds";
 import { ChatSoundsCard } from "../components/ChatSoundsCard";
 import { playChime, speak } from "../lib/speech";
 import { useStore } from "../lib/store";
@@ -219,11 +218,6 @@ export function SettingsView() {
   }, []);
   useEffect(() => void findVoices(), [findVoices]);
 
-  // The hook reads these from notify.json.
-  useEffect(() => {
-    void api.notifySettings(hookSettings(s));
-  }, [s.chime, s.chimeWaiting, s.chimeStyle, s.popups, s.colorSounds]);
-
   const [mode, setMode] = useState<ChatMode | null>(null);
   useEffect(() => void api.chatModeGet().then(setMode).catch(() => setMode("default")), []);
   const pickMode = (m: ChatMode) => api.chatModeSet(m).then(setMode).catch((e) => s.toast(errText(e), "bad"));
@@ -372,14 +366,12 @@ export function SettingsView() {
         </Card>
 
         <Card icon={<Bell size={18} className="text-gold" />} title="Chimes">
-          <Toggle on={s.chime} onChange={(v) => set({ chime: v })} label="Chime when Claude finishes" hint="Every Claude Code session (VS Code and background jobs) and Hangar's assistant." />
-          <Toggle
-            on={s.popups}
-            onChange={(v) => set({ popups: v })}
-            label="Show a Windows notification"
-            hint="Says which conversation it came from. Click it, or Open conversation, to jump into that chat in Hangar."
-          />
-          <Toggle on={s.chimeWaiting} onChange={(v) => set({ chimeWaiting: v })} label="Chime when Claude is waiting for you" hint="A permission prompt or a question. A lower chime, or the chat's own sound." />
+          <p className="text-[13px] text-dim">
+            What makes a sound, how loud, what shows a Windows notification, and quiet hours are on the Notifications page.
+          </p>
+          <button onClick={() => s.go({ type: "notifications", tab: "settings" })} className="mt-2 h-8 px-3 rounded-lg bg-raise hover:bg-line text-[13px]">
+            Open notification settings
+          </button>
           <div className="mt-4">
             <div className="text-[13px] text-dim mb-2">Chime style</div>
             <div className="grid grid-cols-3 gap-2">

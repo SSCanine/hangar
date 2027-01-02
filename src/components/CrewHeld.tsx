@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { errText, inTauri } from "../lib/api";
 import { CREW_EVENT } from "../lib/assist";
 import { crew, type HeldMessage } from "../lib/crew";
+import { syncNotices } from "../lib/notices";
 import { useReadAll } from "../lib/readAll";
 import { useStore } from "../lib/store";
 
@@ -18,6 +19,9 @@ const btn = "h-9 px-4 rounded-lg text-[13.5px] font-medium disabled:opacity-40";
  *  second half of a double click can't land on its yes. */
 export const useOtherCard = create<{ codex: boolean; request: boolean }>(() => ({ codex: false, request: false }));
 
+const list = (held: HeldMessage[]) =>
+  syncNotices("crew-held:", held.map((h) => ({ kind: "crew-request", key: `crew-held:${h.id}`, title: h.out ? `Send this to ${h.who}'s assistant?` : `${h.who}'s assistant wrote to your Codex`, text: h.text, open: h.chat ? { to: "chat", id: h.chat, name: h.title } : { to: "crew" } })));
+
 export function CrewHeld() {
   const other = useOtherCard((s) => s.codex || s.request);
   const toast = useStore((s) => s.toast);
@@ -26,7 +30,7 @@ export function CrewHeld() {
   const [later, setLater] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [armed, setArmed] = useState(false);
-  const look = () => void crew.partnerHeld().then((l) => setHeld(l ?? []), () => {});
+  const look = () => void crew.partnerHeld().then((l) => (setHeld(l ?? []), list(l ?? [])), () => {});
   useEffect(() => {
     look();
     if (!inTauri) return;
@@ -58,6 +62,7 @@ export function CrewHeld() {
     try {
       const said = await crew.partnerDecide(m.id, yes);
       setHeld((l) => l.filter((h) => h.id !== m.id));
+      list(held.filter((h) => h.id !== m.id));
       toast(said, yes ? "ok" : "info");
     } catch (e) {
       toast(errText(e), "bad");

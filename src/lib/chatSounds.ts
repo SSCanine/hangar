@@ -62,8 +62,3 @@ export function withSound(sounds: Record<string, string>, key: string, sound: st
   else next[key] = sound;
   return next;
 }
-
-/** What the hook reads from notify.json. */
-export function hookSettings(s: { chime: boolean; chimeWaiting: boolean; chimeStyle: string; popups: boolean; colorSounds: Record<string, string> }) {
-  return { chime: s.chime, chime_waiting: s.chimeWaiting, style: s.chimeStyle, toast: s.popups, colors: s.colorSounds };
-}

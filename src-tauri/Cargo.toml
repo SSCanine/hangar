@@ -67,6 +67,9 @@ windows = { version = "0.62", features = [
   "Foundation",
   "Foundation_Collections",
   "Media_Control",
+  # Windows notifications (notices.rs).
+  "Data_Xml_Dom",
+  "UI_Notifications",
   "Win32_Devices_FunctionDiscovery",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",

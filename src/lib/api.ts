@@ -324,6 +324,8 @@ export const api = {
     inTauri ? invoke("hook_status") : Promise.resolve({ installed: true, events: ["Stop", "Notification"] }),
   inboxRead: (knownSig: string | null): Promise<{ sig: string; items: InboxItem[] | null }> =>
     inTauri ? invoke("inbox_read", { knownSig }) : Promise.resolve({ sig: "x", items: knownSig === "x" ? null : mockInbox() }),
+  /** A Windows notification for something Hangar noticed itself (the hook shows Claude Code's own). */
+  noticePopup: (id: string, title: string, text: string, source: string): Promise<void> => (inTauri ? invoke("notice_popup", { id, title, text, source }) : Promise.resolve()),
   inboxClear: (): Promise<void> => (inTauri ? invoke("inbox_clear") : Promise.resolve()),
   // Sessions panel (src-tauri/src/panel.rs). In a plain browser, ?panel shows it with made-up rows.
   panelGet: (): Promise<PanelStatus> => (inTauri ? invoke("panel_settings_get") : Promise.resolve({ settings: { ...mockPanel }, error: null })),

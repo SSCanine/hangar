@@ -1060,6 +1060,11 @@ fn finish_worker(mut r: Record, mut session: Session, result: Result<bool, Strin
     r.updated = now_ms();
     let _ = r.save();
     drop(live);
+    // For the Notifications page. Not one you stopped, and not a friend's assistant at work.
+    if session.turn.is_some() && !r.stopped && r.partner.is_none() {
+        let last = read(&r.id, 1, false).ok().and_then(|v| v["messages"][0]["text"].as_str().map(|t| t.chars().take(600).collect()));
+        crate::notices::codex_done(crate::notices::CodexDone { id: r.id.clone(), name: r.name.clone(), cwd: r.cwd.clone(), failed: r.failed, text: last.unwrap_or_default() });
+    }
     // Drain messages not taken by Codex, including ones received
     // between turn/completed and removal from LIVE. Never replay a timed-out RPC.
     for event in session.rx.try_iter() {

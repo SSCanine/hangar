@@ -1,7 +1,7 @@
 import { openSkydive } from "../../packages/core/skydive";
 import { Orbit } from "lucide-react";
 import { Command } from "cmdk";
-import { Activity, AudioLines, CalendarDays, StickyNote, Bot, FolderKanban, FolderOpen, House, MessageSquarePlus, MessagesSquare, Plus, RefreshCw, Sparkles, Images } from "lucide-react";
+import { Activity, AudioLines, CalendarDays, StickyNote, Bot, FolderKanban, FolderOpen, House, MessageSquarePlus, MessagesSquare, Plus, RefreshCw, Sparkles, Images, Bell } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errText } from "../lib/api";
 import { openTool, refreshRegistry } from "../lib/actions";
@@ -151,6 +151,7 @@ export function CommandPalette() {
               { label: "Picture library", Icon: Images, act: () => openPictures() },
               { label: "Sound picker", Icon: AudioLines, act: () => go({ type: "settings", section: "soundpicker" }) },
               { label: "Notes", Icon: StickyNote, act: () => go({ type: "notes" }) },
+              { label: "Notifications", Icon: Bell, act: () => go({ type: "notifications" }) },
               { label: "Calendar", Icon: CalendarDays, act: () => go({ type: "calendar" }) },
               { label: "What's new in Hangar", Icon: Sparkles, act: () => set({ newsOpen: true }) },
               { label: "All projects", Icon: FolderKanban, act: () => go({ type: "projects" }) },
