@@ -1,3 +1,4 @@
+import { withTask, withoutTask, type TaskCard } from "../../packages/core/taskContext";
 import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { composerCore, type Board, type Host, type Target } from "../../packages/core/composer.mjs";
@@ -6,12 +7,25 @@ import "./composer.css";
 
 export const composer = composerCore();
 
+/** The task attached to this message, or null. Ordinary prose can begin with the same label. */
+export function attachedTask(text: string): TaskCard | null {
+  if (withoutTask(text) === text) return null;
+  const header = text.split("\n", 1)[0];
+  try {
+    const card = JSON.parse(header.slice(header.indexOf("{")));
+    if (Number.isSafeInteger(card.id) && typeof card.title === "string" &&
+        typeof card.next === "string" && withTask("", card) === header) return card;
+  } catch { /* Not ours: keep the text as it is. */ }
+  return null;
+}
+export const editableMessage = (text: string) => attachedTask(text) ? withoutTask(text) : text;
+
 export function recallMessage(e: KeyboardEvent<HTMLTextAreaElement>, key: string,
   set: (value: string) => void, attached: boolean, messages?: ReturnType<Host["messages"]>) {
   const box = e.currentTarget;
   const draft = draftOf(key);
   const value = composer.recall(e.nativeEvent, box, key, draft?.text ?? "",
-    attached || !!draft?.files?.length, messages);
+    attached || !!draft?.files?.length, messages?.map(m => m.text ? { ...m, text: editableMessage(m.text) } : m));
   if (value === undefined) return false;
   set(value);
   requestAnimationFrame(() => {

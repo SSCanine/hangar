@@ -8,8 +8,10 @@ import { KeptCard } from "../components/KeptMessages";
 import { chatOnScreen, onScreen } from "../lib/voiceTarget";
 import { ensureRunning as ensureSpeech } from "../lib/actions";
 import { reading as voiceReading, speech as voicePlayback, speak as speakTurn } from "../lib/speech";
+import { isPrivateChat, useTaskAttachment } from "../../packages/core/TaskPicker";
+import { withTask, withoutTask } from "../../packages/core/taskContext";
 import { LocalBadge, LocalButton, LocalHeader, LocalPane, NewLocal, changeLocal, isLocal, useLocalRows } from "../localChat/Local.tsx";
-import { composer, recallMessage, usePlanner } from "../lib/composer";
+import { attachedTask, composer, editableMessage, recallMessage, usePlanner } from "../lib/composer";
 import { DotMailDialog, DotInbox, DotOrigin, DotBriefs } from "../components/DotMail";
 import { DotChoices, DotComposer } from "../components/DotControls";
 import { requestDotCard, type DotSlot } from "../lib/dotCore";
@@ -330,6 +332,9 @@ async function drain(c: ChatSession, onMoved: (r: SentResult) => void) {
       if (!next) return;
       patch(c.id, next.key, { state: "sending", error: undefined });
       try {
+        if (withoutTask(next.text) !== next.text && !await isPrivateChat(c)) {
+          throw new Error("Tasks can only be sent to a private chat.");
+        }
         // With the Terminal tab open this types into that terminal (send_through_terminal), once the
         // session is ready and no question is open, and checks that Claude took it.
         const r = await api.chatsSend(c.id, c.session_id, c.cwd, c.name, next.text, next.idleOnly);
@@ -401,7 +406,7 @@ function ChatEffort({ c }: { c: ChatSession }) {
   return <Effort value={value} disabled={saving} change={save} />;
 }
 
-function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSession; voiceAllowed?: boolean; onMoved: (r: SentResult) => void; onTerminal: () => void; inject?: { text: string; n: number } }) {
+function ChatPane({ shared = true, c, voiceAllowed, onMoved, onTerminal, inject }: { shared?: boolean; c: ChatSession; voiceAllowed?: boolean; onMoved: (r: SentResult) => void; onTerminal: () => void; inject?: { text: string; n: number } }) {
   const [msgs, setMsgs] = useState<ClaudeMessage[] | null>(null);
   const voice = useVoiceTimeline(c.id + "/" + c.session_id, msgs);
   const [err, setErr] = useState("");
@@ -510,11 +515,15 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
     },
   });
 
-  function send(idleOnly = false) {
-    const text = attachBlock(draft, att.files);
+  const attachment = useTaskAttachment(c, api.tasksList, draft, att.files, planner.enabled || changing, shared);
+  async function send(idleOnly = false) {
+    if (readOnly || att.busy || blocked) return;
+    if (attachment.task && !await attachment.confirmSend()) return;
+    const text = attachBlock(withTask(draft.trim(), attachment.task), att.files);
     if (!text || readOnly || att.busy) return;
     if (changing) return void continueWith(text);
-    if (planner.intercept(text)) return;
+    if (!attachment.task && planner.intercept(text)) return;
+    attachment.clear();
     composer.remember(c.id, draft);
     setDraft("");
     att.clear();
@@ -546,7 +555,10 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
     const item = pending.find((x) => x.key === key);
     if (!item) return;
     setOut(c.id, (xs) => xs.filter((x) => x.key !== key));
-    setDraft((d) => (d ? `${item.text}\n${d}` : item.text));
+    const body = editableMessage(item.text);
+    const card = attachedTask(item.text);
+    if (card) attachment.attach(card);
+    if (body) setDraft((d) => (d ? `${body}\n${d}` : body));
   }
 
   // Messages left waiting when Hangar or the view restarted pick up again here.
@@ -682,13 +694,14 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
                 {isCodex(c) && <CrewFile local onPick={(v) => setDraft(d => d ? d+"\n\n"+v : v)} />}
                 <button type="button" className="rounded-md px-1.5 py-1 text-xs text-dim hover:text-gold hover:bg-raise disabled:opacity-50"
                   title="Ask this assistant to prepare a Dot review card from your draft or the current proposal. Nothing goes to Dots yet."
-                  disabled={changing || planner.enabled || att.busy || !!att.files.length || working}
+                  disabled={!!attachment.task || changing || planner.enabled || att.busy || !!att.files.length || working}
                   onClick={() => { queue(requestDotCard(draft)); setDraft(""); }}>
                   Make Dot card
                 </button>
+                {attachment.picker}
               </div>
               {!changing && planner.card}
-              <DotBriefs origin={c.id} blocked={!!draft || !!att.files.length || att.busy}
+              <DotBriefs origin={c.id} blocked={!!attachment.task || !!draft || !!att.files.length || att.busy}
                 draft={(text) => setDraft((current) => current || text)} />
               <AttachBar files={att.files} busy={att.busy} onRemove={att.remove} />
               <div className="flex items-end gap-2">
@@ -698,7 +711,7 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
                   onChange={(e) => { composer.edited(e.currentTarget); setDraft(e.target.value); }}
                   onPaste={att.onPaste}
                   onKeyDown={(e) => {
-                    if (recallMessage(e, c.id, setDraft, att.busy || !!att.files.length, ordinary ?? []) || e.nativeEvent.isComposing) return;
+                    if (recallMessage(e, c.id, setDraft, !!attachment.task || att.busy || !!att.files.length, ordinary ?? []) || e.nativeEvent.isComposing) return;
                     if (att.onKey(e)) return;
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
@@ -711,13 +724,13 @@ function ChatPane({ c, voiceAllowed, onMoved, onTerminal, inject }: { c: ChatSes
                 />
                 {!changing && !planner.enabled && codexBusy && (
                   <button title="Send as a new turn after this one finishes. Keep Hangar open." onClick={() => send(true)}
-                    disabled={(!draft.trim() && !att.files.length) || att.busy}
+                    disabled={(!!attachment.task && (planner.enabled || changing)) || (!attachment.task && !draft.trim() && !att.files.length) || att.busy}
                     className="h-10 px-3 rounded-xl text-sm text-moon bg-raise disabled:opacity-40">Queue</button>
                 )}
                 <button
                   title={planner.enabled ? "Make plan (Enter)" : codexBusy ? "Steer Codex now (Enter)" : "Send (Enter)"}
                   onClick={() => void send()}
-                  disabled={moving || (changing && (!personal || working || !!pending.length || planner.enabled)) || (!draft.trim() && !att.files.length) || att.busy}
+                  disabled={moving || (!!attachment.task && (planner.enabled || changing)) || (changing && (!personal || working || !!pending.length || planner.enabled)) || (!attachment.task && !draft.trim() && !att.files.length) || att.busy}
                   className="min-w-10 px-3 h-10 grid place-items-center rounded-xl bg-gold text-night text-sm font-medium disabled:opacity-40"
                 >
                   {changing ? "Continue" : planner.enabled ? "Plan" : codexBusy ? "Steer" : <Send size={16} />}
@@ -1845,7 +1858,7 @@ export function ChatsView() {
             onPick={(s) => split.setPane(i, s)}
             onFocus={(c) => (select(c.id), showMode(c.id, "chat"))}
             renderChat={(c) => isLocal(c) ? <LocalPane key={c.id} id={c.id}/> : (
-              <ChatPane key={c.id} c={c} voiceAllowed={sel === c.id && !shareOf(c) && !joinedLinks.some(j => j.chat === c.id || (!!j.session && j.session === c.session_id))} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
+              <ChatPane shared={!!shareOf(c) || joinedLinks.some(j => j.chat === c.id || (!!c.session_id && j.session === c.session_id))} key={c.id} c={c} voiceAllowed={sel === c.id && !shareOf(c) && !joinedLinks.some(j => j.chat === c.id || (!!j.session && j.session === c.session_id))} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
             )}
             renderNotes={() => <NotesView embedded />}
             className="flex-1"
@@ -1973,7 +1986,7 @@ export function ChatsView() {
           })}
           {newOpen && <NewChat onDone={(id) => void refresh().then(() => select(id))} />}
           {!newOpen && cur && curMode === "chat" && (isLocal(cur) ? <LocalPane key={cur.id} id={cur.id}/> :
-            <ChatPane key={cur.id} c={cur} voiceAllowed={sel === cur.id && !shareOf(cur) && !joinedLinks.some(j => j.chat === cur.id || (!!j.session && j.session === cur.session_id))} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} />
+            <ChatPane shared={!!curShare || !!curJoined} key={cur.id} c={cur} voiceAllowed={sel === cur.id && !shareOf(cur) && !joinedLinks.some(j => j.chat === cur.id || (!!j.session && j.session === cur.session_id))} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} />
           )}
           {!newOpen && cur && curNote && <p className="p-6 text-dim text-[13.5px] max-w-lg">{curNote}</p>}
           {!newOpen && !cur && crewSel && (
