@@ -30,8 +30,9 @@ const INFO_FILE: &str = "info.json";
 /// The Past chats list. Not .jsonl, so the usage scan never opens it.
 const PAST_FILE: &str = "past-chats.ndjson";
 /// The usage panel reads transcripts changed in the last week, and its 10-minute history graph
-/// reaches back three weeks (usage.rs HISTORY_SECS). A day on top for clock and reset slack.
-const KEEP_USAGE_SECS: u64 = 22 * 86_400;
+/// reaches back three weeks (usage.rs HISTORY_SECS); the Tokens page shows 30 days (tokens.rs
+/// KEEP_DAYS). A few days on top for clock and reset slack.
+const KEEP_USAGE_SECS: u64 = 33 * 86_400;
 
 pub(crate) fn archive_root() -> PathBuf {
     PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(".claude").join("chat-archive")

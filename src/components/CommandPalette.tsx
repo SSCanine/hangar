@@ -1,7 +1,7 @@
 import { openSkydive } from "../../packages/core/skydive";
 import { Orbit } from "lucide-react";
 import { Command } from "cmdk";
-import { Activity, AudioLines, CalendarDays, StickyNote, Bot, FolderKanban, FolderOpen, House, MessageSquarePlus, Plus, RefreshCw } from "lucide-react";
+import { Activity, AudioLines, CalendarDays, Coins, StickyNote, Bot, FolderKanban, FolderOpen, House, MessageSquarePlus, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errText } from "../lib/api";
 import { openTool, refreshRegistry } from "../lib/actions";
@@ -151,6 +151,7 @@ export function CommandPalette() {
               { label: "Calendar", Icon: CalendarDays, act: () => go({ type: "calendar" }) },
               { label: "All projects", Icon: FolderKanban, act: () => go({ type: "projects" }) },
               { label: "System (CPU, GPU, RAM, drives, network)", Icon: Activity, act: () => go({ type: "system" }) },
+              { label: "Tokens (by project and chat)", Icon: Coins, act: () => go({ type: "tokens" }) },
             ]
               .filter((a) => show(a.label))
               .map(({ label, Icon, act }) => (

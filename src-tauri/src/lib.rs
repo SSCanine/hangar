@@ -46,6 +46,7 @@ mod roles;
 mod sound;
 mod system;
 mod tasks;
+mod tokens;
 mod toolproxy;
 mod uploads;
 mod tools;
@@ -326,6 +327,7 @@ pub fn run() {
             pty::pty_resize,
             pty::pty_close,
             usage::claude_usage,
+            tokens::token_use,
             remote::remote_status,
             remote::remote_set,
             remote::remote_pair,

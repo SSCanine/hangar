@@ -437,6 +437,11 @@ pub fn codex_chat_stop(id: String) -> Result<(), String> {
     codex_chat::stop(&id)
 }
 
+/// Every Codex thread Hangar has a chat for: thread -> (id, name, archived).
+pub(crate) fn codex_threads() -> std::collections::HashMap<String, (String, String, bool)> {
+    codex_chat::threads()
+}
+
 #[tauri::command]
 pub async fn codex_chats_list() -> Result<Vec<ChatSession>, String> {
     tauri::async_runtime::spawn_blocking(codex_chat::list).await.map_err(|e| e.to_string())?

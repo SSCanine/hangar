@@ -143,6 +143,7 @@ export type View =
   | { type: "tool"; id: string }
   | { type: "projects" }
   | { type: "system" }
+  | { type: "tokens" }
   | { type: "chats" }
   | { type: "crew" }
   | { type: "notes" }

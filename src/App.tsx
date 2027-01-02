@@ -18,6 +18,7 @@ import { ThemeView } from "./views/ThemeView";
 import { ProjectsView } from "./views/ProjectsView";
 import { SettingsView } from "./views/SettingsView";
 import { SystemView } from "./views/SystemView";
+import { TokensView } from "./views/TokensView";
 import { ChatsView } from "./views/ChatsView";
 import { CrewView } from "./views/CrewView";
 import { useAppearance } from "./lib/appearance";
@@ -328,6 +329,7 @@ export default function App() {
           {view.type === "projects" && <ProjectsView />}
           {(view.type === "settings" || view.type === "soundpicker") && <SettingsView />}
           {view.type === "system" && <SystemView />}
+          {view.type === "tokens" && <TokensView />}
           {view.type === "chats" && <ChatsView />}
           {view.type === "crew" && <CrewView />}
           {view.type === "notes" && (railNotes ? <NotesView /> : <TasksView key="notes" start="notes" />)}
