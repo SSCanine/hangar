@@ -4,7 +4,7 @@ import { LocalBadge, isLocal } from "../localChat/Local.tsx";
 // heading that divides the stages, and the board of picture cards.
 
 import clsx from "clsx";
-import { BellRing, ChevronDown, CircleCheck, Flame, FolderKanban, ImagePlus, Moon, type LucideIcon } from "lucide-react";
+import { BellRing, ChevronDown, CircleCheck, Flame, FolderKanban, ImagePlus, Moon, Star, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ChatColor } from "../lib/chatColors";
 import { ChatSpeaker } from "./Reading";
@@ -103,6 +103,15 @@ export function SectionHead({ stage, count, open, onToggle, sticky }: { stage: S
   return <GroupHead title={s.title} hint={s.hint} hex={s.hex} icon={s.icon} count={count} open={open} onToggle={onToggle} sticky={sticky} />;
 }
 
+/** The heading of the starred chats, above the stages. */
+export const StarredHead = (p: { count: number; open: boolean; onToggle: () => void; sticky?: boolean }) => (
+  <GroupHead title="Starred" hint="Chats you keep on top. Right-click a chat to star it" hex="var(--color-gold)" icon={Star} {...p} />
+);
+
+/** The heading of a group in the list or on the board. */
+export const StageHead = ({ stage, ...p }: { stage: StageId | "starred"; count: number; open: boolean; onToggle: () => void; sticky?: boolean }) =>
+  stage === "starred" ? <StarredHead {...p} /> : <SectionHead stage={stage} {...p} />;
+
 /** The chat's project as a small tag, in the color of its group. */
 export function ProjectChip({ project, className }: { project: ChatProject; className?: string }) {
   const hex = groupColor(project.group);
@@ -119,11 +128,12 @@ export function ProjectChip({ project, className }: { project: ChatProject; clas
 }
 
 export interface BoardGroup {
-  stage: StageId;
+  /** "starred" holds the starred chats of every stage. */
+  stage: StageId | "starred";
   items: ChatSession[];
 }
 
-function Card({ c, stage, thumb, color, project, onOpen, onMenu, onPicture }: { c: ChatSession; stage: StageId; thumb?: string; color?: ChatColor; project?: ChatProject; onOpen: () => void; onMenu: (e: React.MouseEvent) => void; onPicture: () => void }) {
+function Card({ c, stage, starred, thumb, color, project, onOpen, onMenu, onPicture }: { c: ChatSession; stage: StageId; starred: boolean; thumb?: string; color?: ChatColor; project?: ChatProject; onOpen: () => void; onMenu: (e: React.MouseEvent) => void; onPicture: () => void }) {
   const s = STAGES[stage];
   const Icon = s.icon;
   const url = usePictureUrl(thumb);
@@ -162,6 +172,7 @@ function Card({ c, stage, thumb, color, project, onOpen, onMenu, onPicture }: { 
         <div className="flex items-center gap-1.5 text-[11.5px]" style={{ color: s.hex }}>
           <Icon size={12} />
           <span className="font-medium">{s.title}</span>
+          {starred && <Star size={11} className="text-gold" fill="currentColor" role="img" aria-label="Starred" />}
           {isLocal(c) ? <LocalBadge id={c.id}/> : <ChatSpeaker c={c} className="ml-1" />}
           <span className="ml-auto text-faint num">{ago(c.updated)}</span>
         </div>
@@ -195,22 +206,23 @@ export function ChatBoard({ groups, projects, thumbOf, colorOf, onOpen, onMenu, 
       // Not remembered this time.
     }
   };
+  const starred = new Set(groups.find((g) => g.stage === "starred")?.items.map((c) => c.id));
   const total = groups.reduce((n, g) => n + g.items.length, 0);
   const card = (c: ChatSession) => (
-    <Card key={c.id} c={c} stage={stageOf(c)} thumb={thumbOf(c)} color={colorOf(c)} project={(c.session_id && projects[c.session_id]) || projects[c.id]} onOpen={() => onOpen(c)} onMenu={(e) => onMenu(e, c)} onPicture={() => onPicture(c)} />
+    <Card key={c.id} c={c} stage={stageOf(c)} starred={starred.has(c.id)} thumb={thumbOf(c)} color={colorOf(c)} project={(c.session_id && projects[c.session_id]) || projects[c.id]} onOpen={() => onOpen(c)} onMenu={(e) => onMenu(e, c)} onPicture={() => onPicture(c)} />
   );
   const grid = (items: ChatSession[]) => (
     <div className="mt-1 grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))" }}>{items.map(card)}</div>
   );
   const toggle = (key: string) => setFolded((f) => ({ ...f, [key]: !f[key] }));
-  // By project: chats that need you or are working come first inside each project.
+  // By project: starred chats, then chats that need you or are working come first inside each project.
   const rank: Record<StageId, number> = { needs: 0, working: 1, idle: 2, done: 3 };
   const sections =
     by === "stage"
-      ? groups.filter((g) => g.items.length).map((g) => ({ key: g.stage, head: <SectionHead stage={g.stage} count={g.items.length} open={!folded[g.stage]} onToggle={() => toggle(g.stage)} />, items: g.items }))
+      ? groups.filter((g) => g.items.length).map((g) => ({ key: g.stage, head: <StageHead stage={g.stage} count={g.items.length} open={!folded[g.stage]} onToggle={() => toggle(g.stage)} />, items: g.items }))
       : byProject(groups.flatMap((g) => g.items), projects).map((g) => {
           const key = "p:" + (g.project?.name ?? "");
-          const items = [...g.items].sort((a, b) => rank[stageOf(a)] - rank[stageOf(b)] || b.updated - a.updated);
+          const items = [...g.items].sort((a, b) => Number(starred.has(b.id)) - Number(starred.has(a.id)) || rank[stageOf(a)] - rank[stageOf(b)] || b.updated - a.updated);
           return {
             key,
             head: (

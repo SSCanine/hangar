@@ -22,7 +22,7 @@ import { ProfilePicker } from "../components/AssistantAccounts";
 import { profileForChat, useCodexProfile } from "../lib/codexProfile";
 import { wheelTypesArrows } from "../lib/termWheel";
 import clsx from "clsx";
-import { Archive, ArrowDown, ArrowUp, Code2, Eraser, Columns2, Copy, ExternalLink, FileText, FolderKanban, FolderOpen, Image as ImageIcon, Sparkles, ImagePlus, LayoutGrid, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Users, Wrench, X } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, Code2, Eraser, Columns2, Copy, ExternalLink, FileText, FolderKanban, FolderOpen, Image as ImageIcon, Sparkles, ImagePlus, LayoutGrid, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Star, Trash2, Unplug, Users, Wrench, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -36,6 +36,9 @@ import { useStore } from "../lib/store";
 import { useShallow } from "zustand/react/shallow";
 import { copyText } from "../lib/clipboard";
 import { openMenu, type MenuEntry } from "../components/ContextMenu";
+import { ShareNew } from "../components/ShareNew";
+import { whenReady, type NewShare } from "../lib/shareNew";
+import { carryStar, isStarred, withStar } from "../lib/starred";
 import { CodexClose } from "../components/CodexClose";
 import type { ChatSession, ClaudeChatRef, ClaudeMessage, OutItem, PhoneStatus } from "../lib/types";
 import { CODEX_BUSY, UNCONFIRMED_NOTE, isUnconfirmed, nextToSend, releases, resumes, retryOne, settleOutbox } from "../lib/outbox";
@@ -48,7 +51,7 @@ import { SpeakButton } from "../components/InboxPanel";
 import { ChatSpeaker } from "../components/Reading";
 import { replyKey, type SpeechSource } from "../lib/speechCore";
 import { CHAT_COLORS, colorOf, withColor, type ChatColor } from "../lib/chatColors";
-import { ChatBoard, ChatThumb, ProjectChip, STAGES, SectionHead, ago, folderName, needsYou, stageOf, type StageId } from "../components/ChatCards";
+import { ChatBoard, ChatThumb, ProjectChip, STAGES, StageHead, ago, folderName, needsYou, stageOf, type StageId } from "../components/ChatCards";
 import { groupColor, menuSections, projectKeyOf, projectOf, type ChatProject, type ChatProjects, type ProjectRef } from "../lib/chatProjects";
 import { PixelFlame } from "../components/PixelFlame";
 import { DuetSendContext } from "../components/DuetCard";
@@ -887,7 +890,8 @@ export function modelLabel(model: string): string {
   return /^[a-z]+$/i.test(m) ? `${m[0].toUpperCase()}${m.slice(1)}` : m;
 }
 
-function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => void }) {
+function NewChat({ review, onDone }: { review?: string; onDone: (id: string, share?: NewShare) => void }) {
+  const [friends, setFriends] = useState<string[]>([]);
   const [local, setLocal] = useState(false);
   const [dotSlot, setDotSlot] = useState<DotSlot | null>(null);
   const toast = useStore((s) => s.toast);
@@ -936,7 +940,8 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
     setBusy(true);
     try {
       const auto = (original?.trim() || prompt.trim() || baseName(att.files[0] ?? "")).split("\n")[0].slice(0, 48).trim();
-      const id = await api.chatsNew(cwd.trim(), name.trim() || auto, text, engine, profile, effort);
+      const title = name.trim() || auto;
+      const id = await api.chatsNew(cwd.trim(), title, text, engine, profile, effort);
       if (approved) composer.move(review ? "review-plan" : "new-chat", id);
       composer.remember(id, original ?? prompt);
       if (!original || original === attachBlock(prompt, att.files)) {
@@ -949,7 +954,8 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
         }
       }
       localStorage.setItem("chat.engine", engine);
-      onDone(id);
+      onDone(id, friends.length ? { peers: friends, title } : undefined);
+      setFriends([]); // the form can stay a moment longer: not for the next chat too
     } catch (e) {
       toast(errText(e), "bad");
     } finally {
@@ -1021,6 +1027,7 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
             {busy ? "Starting…" : planner.enabled ? "Make plan" : "Start chat"}
           </button>
         </div>
+        {!review && <ShareNew chosen={friends} onChange={setFriends} busy={busy} />}
         </>}
       </div>
     </div>
@@ -1136,7 +1143,7 @@ function PhoneAccess() {
 }
 
 /** One chat in the list: its picture, name and what it is doing. A chat Claude is working on has a small fire along its bottom edge. */
-function Row({ c, stage, thumb, project, active, open, color, onClick, menu }: { c: ChatSession; stage: StageId; thumb?: string; project?: ChatProject; active: boolean; open: boolean; color?: ChatColor; onClick: () => void; menu: () => MenuEntry[] }) {
+function Row({ c, stage, starred, thumb, project, active, open, color, onClick, menu }: { c: ChatSession; stage: StageId; starred: boolean; thumb?: string; project?: ChatProject; active: boolean; open: boolean; color?: ChatColor; onClick: () => void; menu: () => MenuEntry[] }) {
   const s = STAGES[stage];
   const hot = stage === "needs" || stage === "working";
   return (
@@ -1164,6 +1171,7 @@ function Row({ c, stage, thumb, project, active, open, color, onClick, menu }: {
         <ChatThumb path={thumb} stage={stage} size={40} className="rounded-lg" />
         <span className="flex-1 min-w-0">
           <span className="flex items-center gap-2">
+            {starred && <Star size={12} className="-mr-0.5 shrink-0 text-gold" fill="currentColor" role="img" aria-label="Starred" />}
             <span className="truncate text-[13.5px] text-moon" style={color ? { color: color.hex } : undefined}>{c.name || c.id}</span>
             {isCodex(c) && <span className="text-[11px] text-gold">Codex {profileForChat(c.id)}</span>}
             {open && <span className="text-[10.5px] text-gold">open</span>}
@@ -1211,8 +1219,8 @@ function SharedRow({ s, active, onClick }: { s: Shared; active: boolean; onClick
 export function ChatsView() {
   const [closingCodex, setClosingCodex] = useState<ChatSession | null>(null);
   // Only what this page shows: the whole store changes every few seconds (CPU, GPU, status polls).
-  const { toast, set, conversations, claudeChats, chatColors, chatNames, rememberChats, moveChat, forgetChat, deleteConv } = useStore(
-    useShallow((s) => ({ toast: s.toast, set: s.set, conversations: s.conversations, claudeChats: s.claudeChats, chatColors: s.chatColors, chatNames: s.chatNames, rememberChats: s.rememberChats, moveChat: s.moveChat, forgetChat: s.forgetChat, deleteConv: s.deleteConv })),
+  const { toast, set, conversations, claudeChats, chatColors, stars, chatNames, rememberChats, moveChat, forgetChat, deleteConv } = useStore(
+    useShallow((s) => ({ toast: s.toast, set: s.set, conversations: s.conversations, claudeChats: s.claudeChats, chatColors: s.chatColors, stars: s.starredChats, chatNames: s.chatNames, rememberChats: s.rememberChats, moveChat: s.moveChat, forgetChat: s.forgetChat, deleteConv: s.deleteConv })),
   );
   const [list, setList] = useState<ChatSession[] | null>(null);
   // The chat that was open last time opens again.
@@ -1230,6 +1238,17 @@ export function ChatsView() {
       .shares()
       .then((l) => setMyShares((l ?? []).filter((s) => s.kind === "chat" && s.chat)))
       .catch(() => {});
+  /** Shares a chat just started from New chat with the friends picked there, from its first message on. */
+  async function shareNew(id: string, { peers, title }: NewShare) {
+    try {
+      const chat = await whenReady(id, () => api.chatsList(true), (ms) => new Promise((r) => setTimeout(r, ms)));
+      await crew.shareChat(chat, title, peers, true);
+      toast("Shared with Crew.", "ok");
+      await reloadShares();
+    } catch (e) {
+      toast(`The chat is started, but not shared: ${errText(e)} Right-click it and choose Share with Crew to try again.`, "bad");
+    }
+  }
   // The people-only room beside a shared chat (shown unless you hid it) and what it hands to Claude.
   const [roomOpen, setRoomOpen] = useState(() => localStorage.getItem("chats.roomHidden") !== "1");
   // `to` names the room it came from, so it never lands in a chat opened afterwards.
@@ -1323,14 +1342,14 @@ export function ChatsView() {
   const [projectList, setProjectList] = useState<ProjectRef[]>([]);
   const projectsBusy = useRef(false);
   // Stages folded shut in the list; remembered between visits.
-  const [folded, setFolded] = useState<Partial<Record<StageId, boolean>>>(() => {
+  const [folded, setFolded] = useState<Partial<Record<StageId | "starred", boolean>>>(() => {
     try {
       return JSON.parse(localStorage.getItem("hangar.chatsFolded") || "{}");
     } catch {
       return {};
     }
   });
-  function fold(stage: StageId) {
+  function fold(stage: StageId | "starred") {
     setFolded((f) => {
       const next = { ...f, [stage]: !f[stage] };
       try {
@@ -1389,7 +1408,7 @@ export function ChatsView() {
       // showing them from memory with nothing behind them. Drop those.
       const live = new Set(l.map((c) => c.id));
       const archived = new Set(await api.chatsArchived().catch(() => [] as string[]));
-      for (const r of useStore.getState().claudeChats) if (archived.has(r.id) && !live.has(r.id)) forgetChat(r.id);
+      for (const r of useStore.getState().claudeChats) if (archived.has(r.id) && !live.has(r.id)) (forgetChat(r.id), setStar(r, false));
     } catch (e) {
       toast(errText(e), "bad");
       setList([]);
@@ -1487,9 +1506,16 @@ export function ChatsView() {
   }, [only, colorCounts]);
 
   const groups = useMemo(() => {
-    const shown = only ? all.filter((c) => colorOf(chatColors, c)?.id === only) : all;
-    const running = shown.filter((c) => c.running);
+    const colored = only ? all.filter((c) => colorOf(chatColors, c)?.id === only) : all;
     const needle = q.trim().toLowerCase();
+    // A starred chat is listed once, on top, whatever it is doing: what needs you first, finished ones
+    // last. Looking for a finished chat finds the starred ones under Done too.
+    const rank: Record<StageId, number> = { needs: 0, working: 1, idle: 2, done: 3 };
+    const starred = colored
+      .filter((c) => isStarred(stars, c) && !(needle && !c.running) && (c.running || c.kind === "background" || isLocal(c)))
+      .sort((a, b) => rank[stageOf(a)] - rank[stageOf(b)] || b.updated - a.updated);
+    const shown = colored.filter((c) => !starred.includes(c));
+    const running = shown.filter((c) => c.running);
     const past = shown
       .filter((c) => !c.running && (c.kind === "background" || isLocal(c)))
       .filter((c) => !needle || `${c.name} ${c.cwd} ${c.detail}`.toLowerCase().includes(needle))
@@ -1498,12 +1524,13 @@ export function ChatsView() {
     // Every assistant's chats together, the one that finished last on top.
     const latest = (id: StageId) => at(id).sort((x, y) => y.updated - x.updated);
     return [
+      { stage: "starred" as const, items: starred, search: false },
       { stage: "needs" as StageId, items: latest("needs"), search: false },
       { stage: "working" as StageId, items: at("working"), search: false },
       { stage: "idle" as StageId, items: latest("idle"), search: false },
       { stage: "done" as StageId, items: past, search: true },
     ];
-  }, [all, q, only, chatColors]);
+  }, [all, q, only, chatColors, stars]);
 
   /** Lets you pick a picture for this chat, or for every chat in its project folder. */
   function pickPicture(scope: "chat" | "project", c: ChatSession) {
@@ -1544,6 +1571,10 @@ export function ChatsView() {
       .chatColorSet(c.id, c.session_id, color)
       .then((saved) => set({ chatColors: saved }))
       .catch((e) => (toast(errText(e), "bad"), void syncColors()));
+  }
+
+  function setStar(c: { id: string; session_id: string }, on: boolean) {
+    set({ starredChats: withStar(useStore.getState().starredChats, c, on) });
   }
 
   function setName(c: { id: string; session_id: string }, name: string) {
@@ -1632,6 +1663,7 @@ export function ChatsView() {
     const from = { id: oldId, session_id: old?.session_id ?? "" };
     const kept = colorOf(useStore.getState().chatColors, from);
     if (kept) void setColor(from, null).then(() => setColor(r, kept.id));
+    set({ starredChats: carryStar(useStore.getState().starredChats, from, r) });
     if (old?.claude_name !== undefined) void setName(from, "").then(() => setName(r, old.name));
     const pic = old && ownThumb(thumbs, old);
     if (pic && inTauri) void api.chatThumbMove([old.session_id, old.id], r.session_id || r.id).then(setThumbs, () => {});
@@ -1743,6 +1775,7 @@ export function ChatsView() {
               detach(c.id);
               (forgetChat(c.id), void api.voiceForgetChat(c.id).catch(() => {}));
               setColor(c, null);
+              setStar(c, false);
               clearPicture("chat", c);
               if (c.claude_name !== undefined) void setName(c, "");
               setSel(null);
@@ -1773,6 +1806,7 @@ export function ChatsView() {
               detach(c.id);
               (forgetChat(c.id), void api.voiceForgetChat(c.id).catch(() => {}));
               setColor(c, null);
+              setStar(c, false);
               clearPicture("chat", c);
               if (c.claude_name !== undefined) void setName(c, "");
               setSel(null);
@@ -1799,6 +1833,7 @@ export function ChatsView() {
         onDone: () => {
           detach(c.id);
           setColor(c, null);
+          setStar(c, false);
           if (sel === c.id) setSel(null);
           void refresh();
         },
@@ -1821,13 +1856,19 @@ export function ChatsView() {
     else setClosingCodex(c);
   }
 
+  const starItem = (c: ChatSession): MenuEntry => {
+    const on = isStarred(stars, c);
+    return { label: on ? "Take the star off" : "Star (keep on top)", icon: Star, onClick: () => setStar(c, !on) };
+  };
+
   function chatMenu(c: ChatSession): MenuEntry[] {
     if (isLocal(c)) return [
       { label: "Open local chat", icon: MessageSquare, onClick: () => select(c.id) },
       { label: "Open beside (split view)", icon: Columns2, onClick: () => split.openBeside({ kind: "chat", id: c.id }) },
       { label: "Rename…", icon: PencilLine, disabled: c.status === "busy", onClick: () => startRename(c) },
+      starItem(c),
       { label: "Color", icon: Palette, items: colorItems(c) },
-      c.running && c.status !== "busy" && {label: "Done", icon: Archive, onClick: () => void changeLocal(c.id, {done: true}).catch(e => toast(errText(e), "bad"))},
+      c.running && c.status !== "busy" && {label: "Done", icon: Archive, onClick: () => void changeLocal(c.id, {done: true}).then(() => setStar(c, false)).catch(e => toast(errText(e), "bad"))},
     ];
     const bg = c.kind === "background";
     const fail = (e: unknown) => toast(errText(e), "bad");
@@ -1840,6 +1881,7 @@ export function ChatsView() {
       "-",
       { label: "Rename…", icon: PencilLine, onClick: () => startRename(c) },
       c.claude_name !== undefined && { label: "Use original name", hint: c.claude_name || c.id, onClick: () => void setName(c, "") },
+      starItem(c),
       { label: "Color", icon: Palette, hint: colorOf(chatColors, c)?.name, items: colorItems(c) },
       shareOf(c)
         ? { label: "Shared with Crew…", icon: Users, hint: shareOf(c)!.members.map((m) => m.name).join(", "), onClick: () => setShareFor(c) }
@@ -1906,7 +1948,7 @@ export function ChatsView() {
           <ChatSearchButton query={find} active={finding} onOpen={() => setFinding(true)} />
           <DotInbox />
           <PhoneAccess />
-          <p className="text-dim text-[13px] num">{list ? `${all.filter((c) => c.running).length} running · ${groups[3].items.length} done` : "Looking for chats…"}</p>
+          <p className="text-dim text-[13px] num">{list ? `${all.filter((c) => c.running).length} running · ${all.filter((c) => !c.running && (c.kind === "background" || isLocal(c))).length} done` : "Looking for chats…"}</p>
           {anyColored && (
             // One click shows only that color's chats, running and past; click it again for all.
             <div className="flex items-center gap-1 -mx-1">
@@ -1953,7 +1995,7 @@ export function ChatsView() {
           {groups.map((g) =>
             g.items.length || g.search ? (
               <section key={g.stage} className="mb-1.5">
-                <SectionHead stage={g.stage} count={g.items.length} open={!folded[g.stage]} onToggle={() => fold(g.stage)} sticky />
+                <StageHead stage={g.stage} count={g.items.length} open={!folded[g.stage]} onToggle={() => fold(g.stage)} sticky />
                 {!folded[g.stage] && (
                   <>
                     {g.search && (
@@ -1963,7 +2005,7 @@ export function ChatsView() {
                       </label>
                     )}
                     {g.items.map((c) => (
-                      <Row key={c.id} c={c} stage={g.stage} thumb={pictureOf(c)} project={projectOf(projects, c)} active={sel === c.id} open={live.includes(c.id)} color={colorOf(chatColors, c)} onClick={() => select(c.id)} menu={() => chatMenu(c)} />
+                      <Row key={c.id} c={c} stage={stageOf(c)} starred={g.stage === "starred"} thumb={pictureOf(c)} project={projectOf(projects, c)} active={sel === c.id} open={live.includes(c.id)} color={colorOf(chatColors, c)} onClick={() => select(c.id)} menu={() => chatMenu(c)} />
                     ))}
                     {g.search && !g.items.length && <p className="px-4 py-1 text-[12.5px] text-faint">{q ? "No match." : "Finished chats show up here."}</p>}
                   </>
@@ -2058,6 +2100,15 @@ export function ChatsView() {
             {isCodex(cur) && <span className="text-xs text-gold shrink-0">Codex {profileForChat(cur.id)}</span>}
             <span className={clsx("text-[12px] text-faint font-mono truncate", split.layout !== 1 && "hidden")}>{cur.cwd}</span>
             <span className="flex-1" />
+            <button
+              title={isStarred(stars, cur) ? "Starred: kept on top. Click to take the star off." : "Star this chat: keep it on top"}
+              aria-label="Star"
+              aria-pressed={isStarred(stars, cur)}
+              onClick={() => setStar(cur, !isStarred(stars, cur))}
+              className={clsx("w-7 h-7 shrink-0 grid place-items-center rounded-md hover:bg-raise", isStarred(stars, cur) ? "text-gold" : "text-dim hover:text-moon")}
+            >
+              <Star size={14} fill={isStarred(stars, cur) ? "currentColor" : "none"} />
+            </button>
             {isLocal(cur) ? <LocalHeader id={cur.id}/> : <>
             {partnerControls}
             {roomButton}
@@ -2142,7 +2193,7 @@ export function ChatsView() {
             const c = byId.get(id);
             return c && !isCodex(c) ? <TermPane key={id} c={c} visible={!newOpen && sel === id && (mode[id] ?? "chat") === "term"} onExit={() => detach(id)} /> : null;
           })}
-          {newOpen && <NewChat onDone={(id) => void refresh().then(() => select(id))} />}
+          {newOpen && <NewChat onDone={(id, share) => (void refresh().then(() => select(id)), share && void shareNew(id, share))} />}
           {!newOpen && cur && curMode === "chat" && (isLocal(cur) ? <LocalPane key={cur.id} id={cur.id}/> :
             <ChatPane shared={!!curShare || !!curJoined} key={cur.id} c={cur} voiceAllowed={sel === cur.id && !shareOf(cur) && !joinedLinks.some(j => j.chat === cur.id || (!!j.session && j.session === cur.session_id))} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} jump={jump?.id === cur.id ? jump : undefined} onJumped={() => setJump(null)} />
           )}
@@ -2227,6 +2278,7 @@ export function ChatsView() {
          const c = closingCodex;
          setClosingCodex(null);
          setColor(c, null);
+         setStar(c, false);
          detach(c.id);
          (forgetChat(c.id), void api.voiceForgetChat(c.id).catch(() => {}));
          if (sel === c.id) setSel(null);
