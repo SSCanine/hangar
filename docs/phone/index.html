@@ -16,6 +16,9 @@
   #boot h1 { font-size: 22px; margin: 0 0 8px; }
   #boot p { color: #9aa0c0; margin: 0 0 14px; max-width: 340px; }
   #boot button { background: #f2c14e; color: #161a2e; border: 0; border-radius: 10px; font: inherit; font-weight: 600; padding: 11px 20px; }
+  #boot form { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 340px; }
+  #boot form[hidden] { display: none; }
+  #boot input { background: #1c2139; color: inherit; border: 1px solid #2f3656; border-radius: 10px; font: inherit; padding: 10px 12px; }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #f2c14e; margin-right: 8px; animation: pulse 1s infinite alternate; }
   @keyframes pulse { to { opacity: .25; } }
 </style>
@@ -25,6 +28,10 @@
   <img src="./icon.png" alt="">
   <h1 id="title">Hangar</h1>
   <p id="msg"><span class="dot"></span>Connecting…</p>
+  <form id="paste" hidden>
+    <input id="link" aria-label="Link to your PC" placeholder="Or paste the link here" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button>Connect</button>
+  </form>
   <button id="again" hidden>Try again</button>
 </div>
 <script type="module" src="./boot.js"></script>

@@ -589,6 +589,7 @@ const S = {
   tab: ["chats", "apps", "tools", "notes", "pc"].includes(store.get("hangarRemoteTab")) ? store.get("hangarRemoteTab") : "chats",
   chats: null, tools: null, themes: [], ov: null, home: "", notes: null, notesDeleted: false,
   lock: null, powerOpen: false, lockBusy: false, lockGen: 0, // the PC tab's Power section: Hangar's answer about the lock
+  alerts: null, alertsBusy: false, // { key, on, names }: how this phone's alerts stand
   sound: null, soundOpen: false, progOpen: false, soundBusy: false, soundGen: 0, // the PC tab's Sound card: Hangar's last answer, outputs and programs open, a tap in flight
   toolQuery: "", runningOnly: false,
   chat: null,       // { id, session_id, cwd, name, stamp, messages, pending: [] }
@@ -670,7 +671,7 @@ function setViewOnly(on) {
 function setConn(ok) { $("#conn").className = "led " + (ok ? "on" : "bad"); }
 
 // ---------- Pairing ----------
-function logout() { token = ""; store.set("hangarRemoteToken", ""); showPair(); }
+function logout() { dropAlerts(); S.alerts = null; token = ""; store.set("hangarRemoteToken", ""); showPair(); }
 function showPair(msg) {
   $("#pair").classList.remove("hidden");
   $("#pairMsg").textContent = msg || "";
@@ -689,7 +690,9 @@ async function doPair(code) {
     store.set("hangarRemoteToken", token);
     $("#pair").classList.add("hidden");
     history.replaceState(null, "", "/");
-    if (!standalone && /iPhone|iPad/.test(navigator.userAgent)) {
+    if (!standalone && overLink && onApple) {
+      if (await confirmBox({ title: "Paired", body: "Tip: tap Share, then Add to Home Screen, to get a Hangar icon that can also show alerts.\n\nThe Home Screen app keeps its own login. Copy the link here, open the icon and paste it. Then press Pair a phone in Hangar again and type that code.", yes: "Copy the link" })) await alertsTap("link");
+    } else if (!standalone && /iPhone|iPad/.test(navigator.userAgent)) {
       await confirmBox({ title: "Paired", body: "Tip: tap Share, then Add to Home Screen, to get a Hangar icon.\n\nThe Home Screen app keeps its own login, so it needs a new code: in Hangar, press Pair a phone again, open the icon and type that code.", yes: "Got it" });
     } else toast("Paired. Welcome home.");
     start();
@@ -2171,8 +2174,10 @@ function renderPC() {
       <div class="row"><div class="grow title">${esc(i.title || i.project || base(i.cwd))}</div>${i.kind === "waiting" ? `<span class="chip warn">Waiting</span>` : `<span class="chip live">Done</span>`}</div>
       <div class="sub ${i.brief ? "" : "clip2"}" style="margin-top:4px">${esc(i.brief || (i.text || "").slice(0, 240))}</div>
       <div class="faint" style="margin-top:4px">${esc(i.project || base(i.cwd))} · ${ago(i.at * 1000)}</div></button>`).join("") : `<div class="empty">No replies yet.</div>`);
-  m.innerHTML = html;
+  m.innerHTML = html + alertsCard();
   m.onclick = async e => {
+    const al = e.target.closest("[data-alerts]");
+    if (al) return alertsTap(al.dataset.alerts);
     if (e.target.closest("#soundCard")) return soundTap(e);
     if (e.target.closest("#power")) { S.powerOpen = !S.powerOpen; return renderPC(); }
     if (e.target.closest("#lockPc")) return lockPc();
@@ -2197,6 +2202,87 @@ async function loadOverview() {
   renderBadges();
   if (S.tab === "pc") renderPC();
   if (S.tab === "chats" && !S.chat) renderChats();
+}
+
+// ---------- Alerts on this phone ----------
+// Web Push needs a secure page with a service worker, which only the phone link's page has (docs/phone);
+// at home this page is plain http. On iPhone it also needs the Home Screen app.
+const overLink = !!window.__phoneLink, onApple = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const canPush = overLink && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const alertReg = async () => { try { return await navigator.serviceWorker.getRegistration("./"); } catch { return null; } };
+function alertsCard() {
+  const a = S.alerts;
+  const btn = (what, text, gold) => `<button class="btn small ${gold ? "gold" : ""}" data-alerts="${what}" ${S.alertsBusy ? "disabled" : ""}>${text}</button>`;
+  let text = "", btns = "";
+  if (!overLink) text = "Alerts work when this page is opened over the phone link. On the PC: Settings, Phone remote, switch on Away from home, then pair this phone with the new QR code.";
+  else if (onApple && !standalone) { text = "On iPhone, alerts work in the Home Screen app. Tap Share, then Add to Home Screen. Copy the link here, open the new icon and paste it there. Then pair it with a new code."; btns = btn("link", "Copy the link"); }
+  else if (!canPush) text = "This browser can't show alerts.";
+  else if (Notification.permission === "denied") text = "Notifications are blocked for this page. Allow them in the phone's settings, then come back here.";
+  else if (!a) text = "Checking…";
+  else if (a.on) { text = `You get an alert when a chat finishes or needs you${a.names ? ", with the chat's name" : ""}. It never shows what was said. Quiet hours on the PC count here too.`; btns = btn("names", a.names ? "Leave out chat names" : "Show chat names") + btn("test", "Send a test") + btn("off", "Turn off"); }
+  else { text = "Get an alert on this phone when a chat finishes or needs you. Your phone's notification service passes it along encrypted and can't read it."; btns = btn("on", "Turn on alerts", true); }
+  return `<h2 class="sec">Alerts on this phone</h2><div class="card" id="alertsCard"><div class="sub">${text}</div>${btns ? `<div class="btns">${btns}</div>` : ""}</div>`;
+}
+const keyBytes = k => Uint8Array.from(atob(k.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+// This browser's subscription for Hangar's key: the one it has, or a new one.
+async function alertSub(reg, key) {
+  const want = keyBytes(key);
+  let sub = await reg.pushManager.getSubscription();
+  const has = sub?.options?.applicationServerKey && new Uint8Array(sub.options.applicationServerKey);
+  if (has && (has.length !== want.length || has.some((b, i) => b !== want[i]))) { await sub.unsubscribe(); sub = null; }
+  sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want });
+  const { endpoint, keys } = sub.toJSON();
+  return { endpoint, p256dh: keys.p256dh, auth: keys.auth };
+}
+// How alerts stand. The browser may have changed or dropped its subscription meanwhile: then a new one goes to Hangar.
+async function loadAlerts() {
+  if (!canPush || S.alertsBusy || (onApple && !standalone)) return;
+  try {
+    let a = await api("/api/push", {});
+    if (a.on) {
+      const reg = await alertReg();
+      if (!reg || Notification.permission !== "granted") a.on = false;
+      else {
+        const sub = await alertSub(reg, a.key);
+        if (sub.endpoint !== store.get("hangarAlertsAt")) { a = await api("/api/push", { sub }); store.set("hangarAlertsAt", sub.endpoint); }
+      }
+    }
+    S.alerts = a;
+  } catch { /* looked at again with the next visit */ }
+  if (S.tab === "pc" && !S.chat) renderPC();
+}
+async function alertsTap(what) {
+  if (S.alertsBusy) return;
+  if (what === "link") return copyText(location.origin + location.pathname + "#away=" + store.get("hangar.phoneLink")).then(ok => toast(ok ? "Link copied. Paste it in the Home Screen app." : "Couldn't copy the link.", !ok));
+  // Asked first, while the tap still counts for the browser.
+  const asked = what === "on" ? Notification.requestPermission() : null;
+  S.alertsBusy = true;
+  renderPC();
+  try {
+    if (what === "on") {
+      if ((await asked) !== "granted") throw new Error("The phone didn't allow notifications.");
+      try { await navigator.serviceWorker.register("./sw.js"); } catch { throw new Error("Hangar's phone page on the web is older than this Hangar. Try again later."); }
+      const reg = await navigator.serviceWorker.ready;
+      const { key } = await api("/api/push", {});
+      const sub = await alertSub(reg, key);
+      S.alerts = await api("/api/push", { sub });
+      store.set("hangarAlertsAt", sub.endpoint);
+      toast("Alerts are on.");
+    } else if (what === "names") S.alerts = await api("/api/push", { names: !S.alerts.names });
+    else if (what === "test") { await api("/api/push/test", {}); toast("Sent. It should show in a moment."); }
+    else if (what === "off") { await api("/api/push/off", {}); S.alerts.on = false; await dropAlerts(); }
+  } catch (e) { toast(e.message, true); }
+  S.alertsBusy = false;
+  if (S.tab === "pc") renderPC();
+}
+async function dropAlerts() {
+  store.set("hangarAlertsAt", "");
+  try { await (await (await alertReg())?.pushManager.getSubscription())?.unsubscribe(); } catch { /* Hangar sends nothing any more either way */ }
+}
+if (canPush) {
+  // A tap on an alert while the page is open (docs/phone/sw.js).
+  navigator.serviceWorker.addEventListener("message", e => { if (typeof e.data?.open === "string" && token) openFromLink(e.data.open); });
+  navigator.serviceWorker.startMessages();
 }
 
 // ---------- Lock PC ----------
@@ -2663,6 +2749,7 @@ function start() {
     setInterval(() => { if (S.chat && !document.hidden) { loadChat(false); if (S.waitingNew) loadChats(); } }, 2500),
   ];
   setTab(S.tab);
+  loadAlerts();
 }
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;

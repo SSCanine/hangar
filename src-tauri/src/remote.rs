@@ -6,7 +6,7 @@
 //! tool start and stop, and the meters. Home network only: there is no internet relay.
 
 use crate::toolproxy::ToolPath;
-use crate::{chat_colors, chat_names, chat_projects, chat_thumbs, chats, inbox, levels, lock, programs, registry, roles, sessions, sound, system, toolproxy, tools, uploads, usage};
+use crate::{chat_colors, chat_names, chat_projects, chat_thumbs, chats, inbox, levels, lock, notices, programs, push, registry, roles, sessions, sound, system, toolproxy, tools, uploads, usage};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as UrlPath, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -65,6 +65,16 @@ struct Device {
     /// It may look but not change anything (see `view_only_may`).
     #[serde(default)]
     view_only: bool,
+    /// Alerts are on for this phone. Goes with the device when it is unpaired.
+    #[serde(default)]
+    alerts: Option<Alerts>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Alerts {
+    sub: push::Subscription,
+    /// Name the chat in the alert.
+    names: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -75,6 +85,9 @@ struct Config {
     /// Away from home: phones also reach Hangar over the phone link (crew::phone).
     #[serde(default)]
     away: bool,
+    /// The key alerts are signed with (push.rs), made when the first phone turns them on.
+    #[serde(default)]
+    push_key: String,
 }
 
 /// The phone link's page, hosted with Hangar's public code. A fork can point HANGAR_PHONE_PAGE at its own copy.
@@ -357,9 +370,12 @@ const VIEW_ONLY_READS: [&str; 10] = [
     "/api/notes",
 ];
 
+/// Its own alerts are the one thing a view-only phone may set: they reach no further than that phone.
+const VIEW_ONLY_OWN: [&str; 3] = ["/api/push", "/api/push/off", "/api/push/test"];
+
 /// The path is compared as it came in: one written in another way is refused.
 fn view_only_may(method: &Method, path: &str) -> bool {
-    matches!(*method, Method::GET | Method::HEAD) && VIEW_ONLY_READS.contains(&path)
+    (matches!(*method, Method::GET | Method::HEAD) && VIEW_ONLY_READS.contains(&path)) || (*method == Method::POST && VIEW_ONLY_OWN.contains(&path))
 }
 
 fn view_only_refusal() -> Response {
@@ -497,6 +513,9 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/sound/level", post(sound_level))
         .route("/api/sound/program", post(sound_program))
         .route("/api/pc/lock", get(pc_lock_get).post(pc_lock))
+        .route("/api/push", post(push_set))
+        .route("/api/push/off", post(push_off))
+        .route("/api/push/test", post(push_test))
         .route("/api/notes", get(notes_get).post(note_add))
         .route("/api/notes/{id}", post(note_update))
         .route("/api/notes/{id}/{action}", post(note_action))
@@ -593,6 +612,7 @@ async fn pair(State(ctx): State<Arc<Ctx>>, Json(b): Json<PairBody>) -> ApiResult
         last_seen: now_ms(),
         last_ip: String::new(),
         view_only: false,
+        alerts: None,
     };
     let id = device.id.clone();
     ctx.edit(|c| c.devices.push(device))?;
@@ -1358,6 +1378,182 @@ async fn pc_lock(Json(b): Json<LockBody>) -> ApiResult {
     Ok(Json(answer.await.map_err(|e| e.to_string())??))
 }
 
+// ---------- Alerts (push.rs: a chat finished or needs you) ----------
+
+#[derive(Deserialize)]
+struct PushBody {
+    /// Left out: nothing changes, the phone only asks.
+    #[serde(default)]
+    sub: Option<push::Subscription>,
+    #[serde(default)]
+    names: Option<bool>,
+}
+
+/// Turns alerts on for the phone that asks, changes them, or just says how they stand. `key` is what
+/// its browser needs to subscribe.
+async fn push_set(State(ctx): State<Arc<Ctx>>, Extension(DeviceId(id)): Extension<DeviceId>, Json(b): Json<PushBody>) -> ApiResult {
+    if let Some(sub) = &b.sub {
+        sub.check().map_err(|e| ApiErr(StatusCode::BAD_REQUEST, e))?;
+    }
+    let key = push_key(&ctx)?.public();
+    let alerts = if b.sub.is_some() || b.names.is_some() {
+        ctx.edit(|c| {
+            let d = c.devices.iter_mut().find(|d| d.id == id)?;
+            if let Some(sub) = b.sub {
+                d.alerts = Some(Alerts { sub, names: d.alerts.as_ref().is_some_and(|a| a.names) });
+            }
+            if let (Some(a), Some(names)) = (d.alerts.as_mut(), b.names) {
+                a.names = names;
+            }
+            d.alerts.clone()
+        })?
+    } else {
+        ctx.load().devices.into_iter().find(|d| d.id == id).and_then(|d| d.alerts)
+    };
+    Ok(Json(json!({ "key": key, "on": alerts.is_some(), "names": alerts.is_some_and(|a| a.names) })))
+}
+
+async fn push_off(State(ctx): State<Arc<Ctx>>, Extension(DeviceId(id)): Extension<DeviceId>) -> ApiResult {
+    ctx.edit(|c| c.devices.iter_mut().filter(|d| d.id == id).for_each(|d| d.alerts = None))?;
+    Ok(Json(json!({ "on": false })))
+}
+
+/// Shows one at once, also during quiet hours: someone is holding the phone and asked for it.
+async fn push_test(State(ctx): State<Arc<Ctx>>, Extension(DeviceId(id)): Extension<DeviceId>) -> ApiResult {
+    let Some(a) = ctx.load().devices.into_iter().find(|d| d.id == id).and_then(|d| d.alerts) else {
+        return Err(ApiErr(StatusCode::CONFLICT, "Alerts aren't on for this phone.".into()));
+    };
+    match push::send(&push_key(&ctx)?, &a.sub, &phone_page(), br#"{"kind":"test"}"#, now_ms() / 1000).await {
+        Ok(push::Sent::Yes) => Ok(Json(json!({ "ok": true }))),
+        Ok(push::Sent::Gone) => {
+            forget_alerts(&ctx, &id, &a.sub);
+            Err(ApiErr(StatusCode::CONFLICT, "This phone stopped taking alerts. Turn them on again.".into()))
+        }
+        Err(e) => Err(ApiErr(StatusCode::BAD_GATEWAY, e)),
+    }
+}
+
+fn push_key(ctx: &Ctx) -> Result<push::Key, String> {
+    if let Some(k) = push::Key::read(&ctx.load().push_key) {
+        return Ok(k);
+    }
+    let fresh = push::Key::make()?;
+    let kept = ctx.edit(|c| {
+        if push::Key::read(&c.push_key).is_none() {
+            c.push_key = fresh;
+        }
+        c.push_key.clone()
+    })?;
+    push::Key::read(&kept).ok_or_else(|| "Couldn't make a key for alerts.".into())
+}
+
+/// Unless the phone has made a new subscription meanwhile.
+fn forget_alerts(ctx: &Ctx, id: &str, sub: &push::Subscription) {
+    let _ = ctx.edit(|c| c.devices.iter_mut().filter(|d| d.id == id && d.alerts.as_ref().is_some_and(|a| a.sub == *sub)).for_each(|d| d.alerts = None));
+}
+
+/// Something to tell the phones.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Alert {
+    pub kind: notices::PhoneKind,
+    /// What opens the chat: Claude's session id, or the id of a Codex chat.
+    pub chat: String,
+    pub name: String,
+}
+
+/// What goes to one phone. Never anything that was said; the chat's name only where that is on.
+fn alert_text(a: &Alert, names: bool) -> Vec<u8> {
+    let mut v = json!({ "kind": if a.kind.waiting() { "waiting" } else { "done" }, "who": if a.kind.codex() { "Codex" } else { "Claude" }, "chat": a.chat });
+    if names && !a.name.trim().is_empty() {
+        v["name"] = Value::String(a.name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect());
+    }
+    v.to_string().into_bytes()
+}
+
+/// The phones that want alerts now. None while Phone remote or Away from home is off (a tap on the
+/// alert couldn't open anything), during quiet hours, or when this kind is off for phones.
+fn alert_phones(ctx: &Ctx, kind: notices::PhoneKind) -> Vec<(String, Alerts)> {
+    let c = ctx.load();
+    if !c.enabled || !c.away || !notices::phone_wants(&ctx.dir, kind) {
+        return Vec::new();
+    }
+    let oldest = now_ms() - DEVICE_IDLE_DAYS * 86_400_000;
+    c.devices.into_iter().filter(|d| d.last_seen.max(d.created) > oldest).filter_map(|d| Some((d.id, d.alerts?))).collect()
+}
+
+async fn alert_all(ctx: &Ctx, a: &Alert) {
+    let phones = alert_phones(ctx, a.kind);
+    let Some(key) = (!phones.is_empty()).then(|| push_key(ctx).ok()).flatten() else { return };
+    let page = phone_page();
+    let now = now_ms() / 1000;
+    let sends = phones.iter().map(|(id, p)| {
+        let (key, page) = (&key, &page);
+        async move {
+            if let Ok(push::Sent::Gone) = push::send(key, &p.sub, page, &alert_text(a, p.names), now).await {
+                forget_alerts(ctx, id, &p.sub);
+            }
+        }
+    });
+    futures_util::future::join_all(sends).await;
+}
+
+/// For Codex chats (notices.rs).
+#[cfg_attr(test, allow(dead_code))]
+pub fn alert(app: &tauri::AppHandle, a: Alert) {
+    let Some(st) = app.try_state::<RemoteState>() else { return };
+    let ctx = st.ctx.clone();
+    tauri::async_runtime::spawn(async move { alert_all(&ctx, &a).await });
+}
+
+/// Claude's replies and waits that weren't in the inbox at the last look. `seen` is then what is in it now.
+fn new_replies(dir: &std::path::Path, text: &str, seen: &mut std::collections::HashSet<String>) -> Vec<Alert> {
+    let items = inbox::parse_lines(text, usize::MAX);
+    let names = chat_names::read(dir);
+    let fresh = items.iter().filter(|i| !seen.contains(&i.id)).filter_map(|i| {
+        let kind = match i.kind.as_str() {
+            "done" => notices::PhoneKind::ClaudeDone,
+            "waiting" => notices::PhoneKind::ClaudeWaiting,
+            _ => return None,
+        };
+        let name = chat_names::name_of(&names, "", &i.session_id).map(str::to_string);
+        let name = name.or_else(|| [&i.title, &i.project].into_iter().find(|s| !s.trim().is_empty()).cloned()).unwrap_or_default();
+        Some(Alert { kind, chat: i.session_id.clone(), name })
+    });
+    let out = fresh.collect();
+    *seen = items.into_iter().map(|i| i.id).collect();
+    out
+}
+
+/// Follows the inbox the hook writes while Hangar runs. What is in it at the start is old news.
+pub fn watch_replies(app: &tauri::AppHandle) {
+    let ctx = app.state::<RemoteState>().ctx.clone();
+    tauri::async_runtime::spawn(async move {
+        let path = ctx.dir.join("inbox.jsonl");
+        let sign = || std::fs::metadata(&path).ok().map(|m| (m.len(), m.modified().ok()));
+        let read = || std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned());
+        let mut seen = std::collections::HashSet::new();
+        let mut last = sign();
+        new_replies(&ctx.dir, &read().unwrap_or_default(), &mut seen);
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let now = sign();
+            if now == last {
+                continue;
+            }
+            let text = match read() {
+                Ok(t) => t,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(_) => continue, // held for a moment: looked at again
+            };
+            last = now;
+            for a in new_replies(&ctx.dir, &text, &mut seen) {
+                let ctx = ctx.clone();
+                tauri::async_runtime::spawn(async move { alert_all(&ctx, &a).await });
+            }
+        }
+    });
+}
+
 fn pct_encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
@@ -1543,6 +1739,7 @@ pub struct DeviceView {
     last_seen: i64,
     last_ip: String,
     view_only: bool,
+    alerts: bool,
 }
 
 #[derive(Serialize)]
@@ -1623,6 +1820,7 @@ fn view(st: &RemoteState) -> RemoteView {
                 last_seen: d.last_seen,
                 last_ip: d.last_ip,
                 view_only: d.view_only,
+                alerts: d.alerts.is_some(),
             })
             .collect(),
         error: st.ctx.read().err().unwrap_or_else(|| st.error.lock().unwrap_or_else(|e| e.into_inner()).clone()),
@@ -2027,6 +2225,8 @@ mod tests {
         let reads = ["/api/me", "/api/overview", "/api/tools", "/api/chats", "/api/chat", "/api/chat/file", "/api/chat/thumb", "/api/sound", "/api/pc/lock", "/api/notes"];
         open.sort();
         let mut want: Vec<String> = reads.iter().flat_map(|p| [format!("GET {p}"), format!("HEAD {p}")]).collect();
+        // Its own alerts.
+        want.extend(["POST /api/push", "POST /api/push/off", "POST /api/push/test"].map(String::from));
         want.sort();
         assert_eq!(open, want);
         assert!(refused > 300, "{refused}");
@@ -2044,6 +2244,70 @@ mod tests {
         assert_eq!(me().await, false);
         assert_eq!(c.post(format!("{base}/api/tool-session")).header("Authorization", bearer_of(&token)).send().await.unwrap().status(), 200);
         assert!(set_view_only(&ctx, "nobody", true).is_err());
+        let _ = std::fs::remove_dir_all(&ctx.dir);
+    }
+
+    /// A phone turns alerts on for itself only, also when it is view only, and they go with it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn alerts_are_per_phone_and_leave_with_it() {
+        let ctx = test_ctx("alerts");
+        let (one, two) = (pair_test_device(&ctx, "p1"), pair_test_device(&ctx, "p2"));
+        set_view_only(&ctx, "p1", true).unwrap();
+        let base = serve_test(ctx.clone()).await;
+        let c = test_client();
+        let ask = |token: &str, path: &str, body: Value| c.post(format!("{base}{path}")).header("Authorization", bearer_of(token)).json(&body).send();
+        let sub = push::tests::Phone::new("https://web.push.apple.com/abc").sub;
+        assert_eq!(c.post(format!("{base}/api/push")).json(&json!({ "sub": sub })).send().await.unwrap().status(), 401);
+
+        let first: Value = ask(&one, "/api/push", json!({})).await.unwrap().json().await.unwrap();
+        assert_eq!((&first["on"], &first["names"], first["key"].as_str().unwrap().len()), (&json!(false), &json!(false), 87));
+        assert_eq!(ask(&one, "/api/push/test", json!({})).await.unwrap().status(), 409);
+        let on: Value = ask(&one, "/api/push", json!({ "sub": sub })).await.unwrap().json().await.unwrap();
+        assert_eq!(on, json!({ "key": first["key"], "on": true, "names": false }), "the key stays, and no names unless asked");
+        let other: Value = ask(&two, "/api/push", json!({ "names": true })).await.unwrap().json().await.unwrap();
+        assert_eq!(other["on"], false);
+        let mut odd = sub.clone();
+        odd.endpoint = "https://192.168.0.1/".into();
+        assert_eq!(ask(&two, "/api/push", json!({ "sub": odd })).await.unwrap().status(), 400);
+
+        let wanted = |k| alert_phones(&ctx, k).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        let done = notices::PhoneKind::ClaudeDone;
+        assert!(wanted(done).is_empty(), "Away from home is off");
+        ctx.edit(|c| (c.enabled, c.away) = (true, true)).unwrap();
+        assert_eq!(wanted(done), ["p1"]);
+        std::fs::write(ctx.dir.join("notify.json"), r#"{"phone":{"claude-done":false}}"#).unwrap();
+        assert!(wanted(done).is_empty() && wanted(notices::PhoneKind::CodexWaiting) == ["p1"]);
+
+        // The push service says it is gone: forgotten, unless the phone has a newer one.
+        forget_alerts(&ctx, "p1", &odd);
+        assert_eq!(wanted(notices::PhoneKind::CodexDone), ["p1"]);
+        forget_alerts(&ctx, "p1", &sub);
+        assert!(wanted(notices::PhoneKind::CodexDone).is_empty());
+        ask(&one, "/api/push", json!({ "sub": sub })).await.unwrap();
+        assert_eq!(ask(&one, "/api/push/off", json!({})).await.unwrap().status(), 200);
+        assert!(ctx.load().devices.iter().all(|d| d.alerts.is_none()));
+        let _ = std::fs::remove_dir_all(&ctx.dir);
+    }
+
+    #[test]
+    fn an_alert_never_carries_what_was_said() {
+        let ctx = test_ctx("alerttext");
+        let line = |id: &str, kind: &str, title: &str| json!({ "id": id, "at": 1.0, "kind": kind, "session_id": format!("s-{id}"), "project": "garden", "title": title, "text": "the secret plan" }).to_string() + "\n";
+        let mut seen = std::collections::HashSet::new();
+        let old = line("a", "done", "Old");
+        assert_eq!(new_replies(&ctx.dir, &old, &mut seen).len(), 1);
+        chat_names::set(&ctx.dir, "job-c", "s-c", "My name for it").unwrap();
+        let text = format!("{old}{}{}{}", line("b", "waiting", ""), line("c", "done", "Pond"), line("d", "other", ""));
+        let fresh = new_replies(&ctx.dir, &text, &mut seen);
+        assert_eq!(fresh.iter().map(|a| (a.chat.as_str(), a.name.as_str(), a.kind.waiting())).collect::<Vec<_>>(), [("s-b", "garden", true), ("s-c", "My name for it", false)]);
+        // Cut to its newest lines, or emptied: nothing old is news again.
+        assert!(new_replies(&ctx.dir, &line("c", "done", "Pond"), &mut seen).is_empty());
+        assert!(new_replies(&ctx.dir, "", &mut seen).is_empty());
+
+        let said = |names| String::from_utf8(alert_text(&fresh[1], names)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&said(false)).unwrap(), json!({ "kind": "done", "who": "Claude", "chat": "s-c" }));
+        assert_eq!(serde_json::from_str::<Value>(&said(true)).unwrap()["name"], "My name for it");
+        assert!(!said(true).contains("secret"));
         let _ = std::fs::remove_dir_all(&ctx.dir);
     }
 

@@ -39,6 +39,7 @@ mod lock;
 mod panel;
 mod pcsound;
 mod ptt;
+mod push;
 mod phone;
 mod preview;
 mod sound_picker;
@@ -180,6 +181,7 @@ pub fn run() {
             sound::start_watch(dir.clone());
             app.manage(remote::RemoteState::new(dir));
             remote::autostart(app.handle());
+            remote::watch_replies(app.handle());
             crew_app::autostart(app.handle());
             tools::autostart(app.handle());
             chat_requests::start(app.handle().clone());

@@ -11,6 +11,12 @@ export interface NewsItem {
 
 export const NEWS: NewsItem[] = [
   {
+    id: "phone-alerts",
+    date: "2027-01-02",
+    title: "Alerts on your phone",
+    text: "A phone paired with Away from home on can get an alert when a chat finishes or needs you. Turn it on per phone, on the phone page's PC tab. Alerts never show what was said, and quiet hours count. On iPhone it needs the Home Screen app.",
+  },
+  {
     id: "phone-view-only",
     date: "2027-01-02",
     title: "A phone that can only look",

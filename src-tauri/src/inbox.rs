@@ -9,18 +9,18 @@ use tauri::Manager;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct InboxItem {
-    id: String,
+    pub id: String,
     at: f64,
-    kind: String,
+    pub kind: String,
     #[serde(default)]
-    session_id: String,
+    pub session_id: String,
     #[serde(default)]
     cwd: String,
     #[serde(default)]
-    project: String,
+    pub project: String,
     /// The session's AI title ("notes app search"), when the transcript has one.
     #[serde(default)]
-    title: String,
+    pub title: String,
     text: String,
 }
 

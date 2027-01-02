@@ -55,7 +55,12 @@ export interface KindSettings {
   muted: boolean;
   /** Shows a Windows notification. */
   popup: boolean;
+  /** Goes to paired phones that turned alerts on. Only kinds in PHONE_KINDS can. */
+  phone: boolean;
 }
+
+/** What a phone can get an alert for (src-tauri/src/notices.rs knows the same four). */
+export const PHONE_KINDS: Kind[] = ["claude-done", "claude-waiting", "codex-done", "codex-waiting"];
 
 export interface Quiet {
   on: boolean;
@@ -83,7 +88,7 @@ export const HOUR = 3_600_000;
 export function defaults(old: OldChoices): NoticeSettings {
   const one = (k: KindInfo): [Kind, KindSettings] => [
     k.id,
-    { sound: null, volume: 100, muted: !old.chime || (k.id === "claude-waiting" && !old.chimeWaiting), popup: old.popups && k.id !== "assistant" },
+    { sound: null, volume: 100, muted: !old.chime || (k.id === "claude-waiting" && !old.chimeWaiting), popup: old.popups && k.id !== "assistant", phone: true },
   ];
   return { kinds: Object.fromEntries(KINDS.map(one)) as Record<Kind, KindSettings>, quiet: { on: false, from: "22:00", to: "07:00", until: 0 } };
 }
@@ -111,6 +116,7 @@ export function readSettings(raw: string | null, old: OldChoices, known: string[
       volume: typeof k.volume === "number" && Number.isFinite(k.volume) ? Math.min(100, Math.max(0, Math.round(k.volume))) : b.volume,
       muted: bool(k.muted, b.muted),
       popup: bool(k.popup, b.popup),
+      phone: bool(k.phone, b.phone),
     };
   }
   const q = record(saved.quiet);
@@ -123,10 +129,11 @@ export function readSettings(raw: string | null, old: OldChoices, known: string[
   return base;
 }
 
-/** What the hook reads from notify.json. The first five are all that a hook from before this page knows. */
+/** What notify.json holds. The first five are all that a hook from before this page knows; `phone` is for
+ *  alerts on paired phones (src-tauri/src/notices.rs). */
 export function hookSettings(s: NoticeSettings, style: string, colors: Record<string, string>) {
   const { "claude-done": done, "claude-waiting": waiting } = s.kinds;
-  return { chime: !done.muted, chime_waiting: !waiting.muted, style, toast: done.popup, colors, kinds: { done, waiting }, quiet: s.quiet };
+  return { chime: !done.muted, chime_waiting: !waiting.muted, style, toast: done.popup, colors, kinds: { done, waiting }, quiet: s.quiet, phone: Object.fromEntries(PHONE_KINDS.map((k) => [k, s.kinds[k].phone])) };
 }
 
 const minutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));

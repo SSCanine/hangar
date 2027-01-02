@@ -166,6 +166,7 @@ export function RemoteCard() {
                   <Smartphone size={13} className="text-dim shrink-0" />
                   <span className="flex-1 min-w-0 truncate" title={d.name}>{d.name}</span>
                   <span className="text-faint">
+                    {d.alerts && "alerts on, "}
                     seen {ago(d.last_seen)}
                     {d.last_ip ? ` from ${d.last_ip}` : ""}
                   </span>

@@ -7,7 +7,7 @@ import { openMenu } from "../components/ContextMenu";
 import { SOUNDS } from "../lib/chatSounds";
 import { openNotice } from "../lib/noticeOpen";
 import { markAllRead, markRead, playNotice, quietForAnHour, useNotices, useNoticeSettings } from "../lib/notices";
-import { GROUPS, isQuiet, kindInfo, KINDS, resting, type Group, type KindInfo, type Notice } from "../lib/noticesCore";
+import { GROUPS, isQuiet, kindInfo, KINDS, PHONE_KINDS, resting, type Group, type KindInfo, type Notice } from "../lib/noticesCore";
 import { useStore } from "../lib/store";
 
 const ICONS: Record<Group, LucideIcon> = { chats: MessagesSquare, calendar: CalendarDays, crew: Users, tools: Wrench };
@@ -66,7 +66,7 @@ export function NotificationsView() {
               <Moon size={14} /> Quiet until {clock(quiet.until)}. End now
             </button>
           ) : (
-            <button className={btn} onClick={quietForAnHour} title="No sounds and no Windows notifications for an hour. Everything is still listed here.">
+            <button className={btn} onClick={quietForAnHour} title="No sounds, no Windows notifications and no alerts on phones for an hour. Everything is still listed here.">
               <Moon size={14} /> Quiet for 1 hour
             </button>
           )}
@@ -158,7 +158,7 @@ function NoticeSettingsPanel() {
   const go = useStore((s) => s.go);
   return (
     <>
-      <p className="text-[13px] text-dim mb-3">For each kind: mute, volume, sound, a test, and whether Windows shows a notification when you aren't looking at Hangar. Muted ones are still listed.</p>
+      <p className="text-[13px] text-dim mb-3">For each kind: mute, volume, sound, a test, and whether Windows shows a notification when you aren't looking at Hangar. Muted ones are still listed. Phone is for paired phones that turned alerts on (on the phone page, PC tab).</p>
       {GROUPS.map((g) => (
         <section key={g.id} className="rounded-2xl border border-line bg-panel/50 px-5 py-4 mb-4">
           <h2 className="font-semibold text-[15.5px] mb-1">{g.name}</h2>
@@ -170,7 +170,7 @@ function NoticeSettingsPanel() {
 
       <section className="rounded-2xl border border-line bg-panel/50 px-5 py-4 mb-4">
         <h2 className="font-semibold text-[15.5px]">Quiet hours</h2>
-        <p className="text-[13px] text-dim mt-1">Every day between these times: no sounds, no Windows notifications, and new replies aren't read aloud by themselves. Everything is still listed here.</p>
+        <p className="text-[13px] text-dim mt-1">Every day between these times: no sounds, no Windows notifications, no alerts on phones, and new replies aren't read aloud by themselves. Everything is still listed here.</p>
         <div className="flex flex-wrap items-center gap-3 mt-3 text-[13.5px]">
           <Switch on={quiet.on} onChange={(on) => setQuiet({ on })} label="Quiet hours" />
           <label className="flex items-center gap-2 text-dim">
@@ -250,7 +250,10 @@ function KindRow({ kind }: { kind: KindInfo }) {
       <button onClick={() => test()} disabled={silent} title="Play" aria-label={`Play the sound for ${kind.name}`} className="w-8 h-8 grid place-items-center rounded-full bg-gold/20 text-gold hover:bg-gold/30 disabled:opacity-40">
         <Play size={13} fill="currentColor" />
       </button>
-      <Switch on={k.popup} onChange={(popup) => setKind(kind.id, { popup })} label="Windows" says={`Windows notification for ${kind.name}`} />
+      <div className="w-[100px] space-y-1.5">
+        <Switch on={k.popup} onChange={(popup) => setKind(kind.id, { popup })} label="Windows" says={`Windows notification for ${kind.name}`} />
+        {PHONE_KINDS.includes(kind.id) && <Switch on={k.phone} onChange={(phone) => setKind(kind.id, { phone })} label="Phone" says={`Alert on paired phones for ${kind.name}`} />}
+      </div>
     </div>
   );
 }

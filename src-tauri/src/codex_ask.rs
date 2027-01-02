@@ -223,6 +223,7 @@ pub fn asked(chat: &str, name: &str, method: &str, rpc: &Value, p: &Value, seen:
     };
     asks().push(ask);
     changed(true);
+    crate::notices::codex_waiting(chat, name);
     None
 }
 
