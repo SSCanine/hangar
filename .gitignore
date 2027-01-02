@@ -11,6 +11,7 @@ __pycache__/
 # Your own lists: Hangar copies tools.json from tools.example.json on first run.
 registry/tools.json
 registry/projects.json
+registry/pictures/
 registry/model-roles.json
 registry/defaults-seen.json
 

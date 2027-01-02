@@ -6,7 +6,7 @@ import { CalendarDays, FolderKanban, House, ListTodo, MessagesSquare, Plus, Sett
 import { openMenu } from "./ContextMenu";
 import { useStore, toolById } from "../lib/store";
 import { useShallow } from "zustand/react/shallow";
-import { themeIcon } from "../lib/icons";
+import { ThemeMark, ToolMark } from "./Picture";
 import { listedTools } from "../lib/partof";
 import { waitingOnYou } from "../lib/tasks";
 import type { View } from "../lib/types";
@@ -119,6 +119,7 @@ export function Rail() {
                       className={clsx("led", status[id]?.running ? "on" : starting[id] ? "busy" : "")}
                       style={status[id]?.running && theme ? ({ background: theme.color } as React.CSSProperties) : undefined}
                     />
+                    <ToolMark id={t.id} size={20} />
                     <span className={clsx("truncate text-[13.5px]", active ? "text-moon" : "text-dim")}>{t.name}</span>
                   </button>
                   <button
@@ -140,7 +141,6 @@ export function Rail() {
         {themes.map((th) => {
           const mine = listed.filter((t) => t.theme === th.id || !!t.also_themes?.includes(th.id));
           const live = mine.filter((t) => status[t.id]?.running).length;
-          const Icon = themeIcon(th.icon || th.id);
           const active = same(view, { type: "theme", id: th.id });
           return (
             <button
@@ -156,7 +156,7 @@ export function Rail() {
                 className="absolute left-0 top-2 bottom-2 w-[3px] rounded-full"
                 style={{ background: th.color, opacity: active || live ? 1 : 0.45 }}
               />
-              <Icon size={16} style={{ color: th.color }} />
+              <ThemeMark theme={th} size={16} big={22} />
               <span className="flex-1 truncate text-[13.5px]">{th.name}</span>
               <span data-advanced className="flex gap-[3px]" title={`${live} of ${mine.length} running`}>
                 {mine.slice(0, 8).map((t, i) => (

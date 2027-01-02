@@ -112,6 +112,8 @@ For development, `npm run tauri dev` runs it with hot reload (the UI dev server 
 | `env_strip_claude` | Start the tool without Claude Code's environment variables |
 | `notes` | Shown on the tool's row |
 
+**Your own pictures.** Put small PNG files (up to 128 KB, 48 x 48 or larger looks best) in `registry/pictures/tools/` and `registry/pictures/themes/`, named after the tool's or theme's `id`: `comfyui.png` shows beside ComfyUI. Then press Ctrl K and choose **Reload the tool list**. They stay on your PC and are never committed.
+
 Paths can use `%VARIABLE%` (for example `%USERPROFILE%`, `%LOCALAPPDATA%`) and `{hangar}` for the Hangar folder, so a list can be shared without anyone's user name in it. Saving a tool from the app writes the resolved paths back to your own file.
 
 **Tool ids Hangar knows about:** `ollama`, `lmstudio` and `koboldcpp` are where the assistant dock talks to (it uses the tool's `url` plus `/v1`, or the default port when the tool isn't listed); `kokoro` is the read-aloud voice; `hangar-stt` is the mic's speech-to-text. Keep those ids if you want those features to start the tools for you.

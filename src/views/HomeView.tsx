@@ -1,7 +1,7 @@
 import { useStore, toolById } from "../lib/store";
 import { useShallow } from "zustand/react/shallow";
 import { ToolRow } from "../components/ToolRow";
-import { themeIcon } from "../lib/icons";
+import { ThemeMark } from "../components/Picture";
 import { listedTools } from "../lib/partof";
 import type { Tool } from "../lib/types";
 
@@ -57,7 +57,6 @@ export function HomeView() {
 
         <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-2 mb-10">
           {registry.themes.map((th) => {
-            const Icon = themeIcon(th.icon || th.id);
             const mine = listed.filter((t) => t.theme === th.id || !!t.also_themes?.includes(th.id));
             const live = mine.filter((t) => status[t.id]?.running).length;
             return (
@@ -67,7 +66,7 @@ export function HomeView() {
                 className="flex items-center gap-2.5 h-11 px-3 rounded-xl border border-line hover:border-transparent text-left transition-colors"
                 style={{ background: `color-mix(in srgb, ${th.color} ${live ? 11 : 5}%, transparent)` }}
               >
-                <Icon size={17} style={{ color: th.color }} className="shrink-0" />
+                <ThemeMark theme={th} size={17} />
                 <span className="flex-1 truncate text-[13.5px]">{th.name}</span>
                 <span className="text-[12px] text-faint num">{mine.length}</span>
               </button>

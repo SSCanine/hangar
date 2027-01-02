@@ -87,6 +87,8 @@ interface Live {
   registry: Registry | null;
   registryPath: string;
   registryError: string | null;
+  /** Your own pictures for tools and themes (registry/pictures), as data URLs. */
+  pictures: Record<string, string>;
   /** Claude sessions waiting on you, for the Chats badge. */
   chatsWaiting: number;
   /** Crew messages and proposals waiting on you. */
@@ -180,6 +182,7 @@ export const useStore = create<State>()(
       registry: null,
       registryPath: "",
       registryError: null,
+      pictures: {},
       chatsWaiting: 0,
       crewWaiting: 0,
       tasks: null,

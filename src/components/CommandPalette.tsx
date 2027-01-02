@@ -5,7 +5,7 @@ import { Activity, AudioLines, CalendarDays, StickyNote, Bot, FolderKanban, Fold
 import { useEffect, useState } from "react";
 import { api, errText } from "../lib/api";
 import { openTool, refreshRegistry } from "../lib/actions";
-import { themeIcon } from "../lib/icons";
+import { ThemeMark, ToolMark } from "./Picture";
 import { hubOf, toolMap } from "../lib/partof";
 import { useStore } from "../lib/store";
 import { useShallow } from "zustand/react/shallow";
@@ -114,6 +114,7 @@ export function CommandPalette() {
                   className={itemCls}
                 >
                   <span className={status[(hub ?? t).id]?.running ? "led on" : "led"} />
+                  <ToolMark id={t.id} size={20} />
                   <span className="text-moon">{t.name}</span>
                   <span className="flex-1 truncate text-[12.5px] text-faint">{hub ? `Inside ${hub.name}` : t.description}</span>
                   {th && (
@@ -128,10 +129,9 @@ export function CommandPalette() {
 
           <Command.Group heading="Themes" className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:text-faint">
             {themes.map((th) => {
-              const Icon = themeIcon(th.icon || th.id);
               return (
                 <Command.Item key={th.id} value={`${th.name} (theme)`} onSelect={run(() => go({ type: "theme", id: th.id }))} className={itemCls}>
-                  <Icon size={16} style={{ color: th.color }} />
+                  <ThemeMark theme={th} size={16} big={20} />
                   <span className="text-moon">{th.name}</span>
                 </Command.Item>
               );

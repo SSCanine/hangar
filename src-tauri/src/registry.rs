@@ -120,6 +120,7 @@ fn one() -> u32 {
 
 #[derive(Serialize)]
 pub struct RegistryPayload {
+    pictures: BTreeMap<String, String>,
     pub path: String,
     pub registry: Registry,
 }
@@ -406,7 +407,36 @@ pub fn registry_get() -> Result<RegistryPayload, String> {
     Ok(RegistryPayload {
         path: registry_path().display().to_string(),
         registry: load()?,
+        pictures: registry_path().parent().map(pictures).unwrap_or_default(),
     })
+}
+
+/// Your own pictures for tools and themes: `pictures/tools/<id>.png` and `pictures/themes/<id>.png`
+/// beside tools.json, as "tools/<id>" -> data URL. Only small, real PNG files with an id for a name.
+fn pictures(beside: &Path) -> BTreeMap<String, String> {
+    use base64::Engine;
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    const MAX_BYTES: u64 = 128 * 1024;
+    const MAX_FILES: usize = 500;
+    let mut out = BTreeMap::new();
+    for kind in ["themes", "tools"] {
+        let Ok(files) = std::fs::read_dir(beside.join("pictures").join(kind)) else { continue };
+        for file in files.flatten().take(MAX_FILES) {
+            let path = file.path();
+            let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            let named = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+            let png = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
+            let small = file.metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES);
+            if !(named && png && small) {
+                continue;
+            }
+            if let Some(bytes) = std::fs::read(&path).ok().filter(|b| b.starts_with(PNG)) {
+                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                out.insert(format!("{kind}/{id}"), format!("data:image/png;base64,{data}"));
+            }
+        }
+    }
+    out
 }
 
 /// Adds a tool, or replaces the one with the same id (or `previous_id` when renaming).
@@ -453,6 +483,26 @@ pub fn registry_delete(id: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_pictures_are_small_pngs_named_after_an_id() {
+        let dir = std::env::temp_dir().join(format!("hangar-pictures-{:x}", getrandom::u64().unwrap()));
+        assert!(pictures(&dir).is_empty(), "no folder, no pictures");
+        let tools = dir.join("pictures").join("tools");
+        let themes = dir.join("pictures").join("themes");
+        std::fs::create_dir_all(tools.join("folder.png")).unwrap();
+        std::fs::create_dir_all(&themes).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        std::fs::write(tools.join("my-tool.png"), png).unwrap();
+        std::fs::write(themes.join("games.PNG"), png).unwrap();
+        std::fs::write(tools.join("not a name.png"), png).unwrap();
+        std::fs::write(tools.join("text.png"), "<svg/>").unwrap();
+        std::fs::write(tools.join("other.jpg"), png).unwrap();
+        std::fs::write(tools.join("big.png"), [&png[..], &vec![0; 128 * 1024]].concat()).unwrap();
+        let found = pictures(&dir);
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["themes/games", "tools/my-tool"]);
+        assert!(found["tools/my-tool"].starts_with("data:image/png;base64,iVBORw0KGgp"));
+    }
 
     /// New built-ins reach an existing list once; what you removed or changed stays as you left it.
     #[test]

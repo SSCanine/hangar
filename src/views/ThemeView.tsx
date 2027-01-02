@@ -1,5 +1,5 @@
 import { useStore } from "../lib/store";
-import { themeIcon } from "../lib/icons";
+import { ThemeMark } from "../components/Picture";
 import { ToolRow } from "../components/ToolRow";
 import { listedTools } from "../lib/partof";
 import type { Tool, ToolKind } from "../lib/types";
@@ -62,7 +62,6 @@ export function ThemeView({ id }: { id: string }) {
   const sections = KIND_ORDER.map((kind) => ({ kind, tools: top.filter((t) => t.kind === kind) })).filter((s) => s.tools.length);
   const rendered = sections.map((s) => ({ ...s, rows: s.tools.map(renderTool) }));
   const live = [...visible].filter((tid) => status[tid]?.running).length;
-  const Icon = themeIcon(theme.icon || theme.id);
 
   return (
     <div className="h-full overflow-y-auto">
@@ -72,7 +71,7 @@ export function ThemeView({ id }: { id: string }) {
             className="w-14 h-14 rounded-2xl grid place-items-center shrink-0"
             style={{ background: `color-mix(in srgb, ${theme.color} 16%, transparent)`, color: theme.color }}
           >
-            <Icon size={28} />
+            <ThemeMark theme={theme} size={28} big={40} />
           </div>
           <div className="flex-1">
             <h1 className="text-[34px] leading-none font-semibold tracking-[-0.02em]" style={{ fontVariationSettings: '"wdth" 90' }}>

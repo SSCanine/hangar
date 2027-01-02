@@ -44,6 +44,8 @@ export interface SentResult {
 export interface RegistryPayload {
   path: string;
   registry: Registry;
+  /** Your own pictures: "tools/<id>" or "themes/<id>" -> data URL. */
+  pictures?: Record<string, string>;
 }
 
 export type LocalPathKind = "file" | "dir" | "missing" | "invalid";

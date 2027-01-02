@@ -11,8 +11,8 @@ const st = () => useStore.getState();
 
 export async function refreshRegistry() {
   try {
-    const { path, registry } = await api.registry();
-    st().set({ registry, registryPath: path, registryError: null });
+    const { path, registry, pictures } = await api.registry();
+    st().set({ registry, registryPath: path, registryError: null, pictures: pictures ?? {} });
     const tokens: Record<string, string> = {};
     for (const t of registry.tools.filter((x) => x.token_file)) {
       const tok = await api.token(t.id).catch(() => null);

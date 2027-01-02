@@ -1,6 +1,7 @@
 import clsx from "clsx";
 import { Copy, ExternalLink, FileText, FolderOpen, Pencil, Play, Power, Star, Zap } from "lucide-react";
 import { openMenu } from "./ContextMenu";
+import { ToolMark } from "./Picture";
 import { copyText } from "../lib/clipboard";
 import { useState } from "react";
 import { api, errText } from "../lib/api";
@@ -98,6 +99,7 @@ export function ToolRow({
           className={clsx("led", running ? "on" : busy ? "busy" : "")}
           title={running ? "Running" : busy ? "Starting" : "Not running"}
         />
+        <ToolMark id={tool.id} size={depth ? 24 : 32} />
         <div className="flex-1 min-w-0">
           <div className="flex items-baseline gap-2.5">
             <span className={clsx("font-medium truncate", depth ? "text-[14px]" : "text-[14.5px]")}>{tool.name}</span>
