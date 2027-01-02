@@ -152,6 +152,7 @@ export type View =
   | { type: "notes" }
   | { type: "calendar" }
   | { type: "notifications"; tab?: "settings" }
+  | { type: "handoffs" }
   | { type: "tasks" }
   | { type: "soundpicker" }
   | { type: "settings"; section?: "soundpicker" };

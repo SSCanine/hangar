@@ -26,6 +26,7 @@ import { useAppearance } from "./lib/appearance";
 import { NotesView } from "./views/NotesView";
 import { CalendarView, CalendarAlerts } from "./views/CalendarView";
 import { TasksView } from "./views/TasksView";
+import { HandoffsView } from "./views/HandoffsView";
 import { CodexAsks } from "./components/CodexAsks";
 import { CrewHeld } from "./components/CrewHeld";
 import { crew } from "./lib/crew";
@@ -368,6 +369,7 @@ export default function App() {
           {view.type === "notes" && (railNotes ? <NotesView /> : <TasksView key="notes" start="notes" />)}
           {view.type === "calendar" && <CalendarView />}
           {view.type === "notifications" && <NotificationsView />}
+          {view.type === "handoffs" && <HandoffsView />}
           {view.type === "tasks" && <TasksView />}
           <ToolHost />
           {registry && view.type === "tool" && !registry.tools.some((t) => t.id === view.id) && (

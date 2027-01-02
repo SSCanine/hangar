@@ -211,7 +211,7 @@ fn files_of(dir: &Path, id: &str) -> Vec<PathBuf> {
 
 /// To the Recycle Bin, never past it: Windows deletes for good where a drive has none (a network
 /// folder), so that is refused.
-fn to_bin(p: &Path, room: &mut Result<Option<u64>, String>) -> Result<(), String> {
+pub(crate) fn to_bin(p: &Path, room: &mut Result<Option<u64>, String>) -> Result<(), String> {
     let size = std::fs::metadata(p).map_err(|e| e.to_string())?.len();
     let held = |e: String| format!("Couldn't move it to the Recycle Bin, so it stays where it is: {e}");
     let free = room.clone().map_err(held)?;

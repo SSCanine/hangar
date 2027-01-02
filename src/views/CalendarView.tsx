@@ -1,8 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Bell, CalendarDays, ChevronLeft, ChevronRight, Clock, Plus, X } from "lucide-react";
+import { Bell, CalendarDays, ChevronLeft, ChevronRight, Clock, ExternalLink, Link2, MapPin, Plus, X } from "lucide-react";
 import { due, loadCalendar, localDay, monthGrid, parseLocal, type Appointment } from "../lib/calendar";
 import { useStore } from "../lib/store";
 import { syncNotices } from "../lib/notices";
+import { api, errText } from "../lib/api";
+import { dueGoogle, googleLink, type GoogleEvent } from "../lib/gcal";
+import { markGoogle, useGcal, useGoogleEvents, useGoogleMarks, watchGoogle } from "../lib/gcalSync";
+import { GoogleCalendar } from "../components/GoogleCalendar";
 
 const storageKey = "hangar.calendar.v1";
 let events: Appointment[] = [];
@@ -45,10 +49,15 @@ export function CalendarAlerts() {
     window.addEventListener("focus",tick);
     return ()=>{clearInterval(timer);window.removeEventListener("focus",tick);};
   },[]);
-  const pending = due(useEvents(),now);
+  useEffect(watchGoogle,[]);
+  const own = useEvents(), google = useGoogleEvents(), marks = useGoogleMarks(), alerts = useGcal()?.alerts;
+  const pending = [
+    ...due(own,now).map(e=>({key:`${e.id}:${e.snooze ?? e.start-(e.remind ?? 0)*60000}`,title:e.title,start:e.start,when:new Date(e.start).toLocaleString(),change:(c:{dismissed?:boolean;snooze?:number})=>void save({...e,...c})})),
+    ...(alerts ? dueGoogle(google,own,marks,now) : []).map(e=>({key:`google:${e.key}:${marks[e.key]?.snooze ?? ""}`,title:e.title,start:e.start,when:googleWhen(e)+" · Google",change:(c:{dismissed?:boolean;snooze?:number})=>markGoogle(e,c)})),
+  ].sort((a,b)=>a.start-b.start);
   // Snoozed = a new moment, so it is announced again.
-  const waiting = pending.map(e=>({kind:"calendar" as const, key:`calendar:${e.id}:${e.snooze ?? e.start-(e.remind ?? 0)*60000}`,
-    title:e.title, text:new Date(e.start).toLocaleString(), open:{to:"calendar" as const, id:localDay(new Date(e.start))}}));
+  const waiting = pending.map(e=>({kind:"calendar" as const, key:"calendar:"+e.key, title:e.title, text:e.when,
+    open:{to:"calendar" as const, id:localDay(new Date(e.start))}}));
   const keys = waiting.map(w=>w.key).join();
   useEffect(()=>syncNotices("calendar:",waiting),[keys]); // eslint-disable-line react-hooks/exhaustive-deps
   const first = pending[0];
@@ -57,14 +66,14 @@ export function CalendarAlerts() {
     <div className="flex items-center text-xs text-gold gap-2"><Bell size={14}/>Calendar · {first.start<now ? "Started" : "Coming up"}
       {pending.length>1 && <span className="ml-auto">{pending.length-1} more</span>}</div>
     <p className="mt-2 text-moon font-semibold break-words">{first.title}</p>
-    <p className="text-dim text-xs">{new Date(first.start).toLocaleString()}</p>
+    <p className="text-dim text-xs">{first.when}</p>
     <div className="flex gap-2 mt-3">
       <button className={btn} onClick={()=>{
         showCalendarDay(localDay(new Date(first.start)));
-        save({...first,dismissed:true});
+        first.change({dismissed:true});
       }}>Open</button>
-      <button className={btn} onClick={()=>save({...first,snooze:Date.now()+600000})}>In 10 min</button>
-      <button className={btn} onClick={()=>save({...first,dismissed:true})}>Dismiss</button>
+      <button className={btn} onClick={()=>first.change({snooze:Date.now()+600000})}>In 10 min</button>
+      <button className={btn} onClick={()=>first.change({dismissed:true})}>Dismiss</button>
     </div>
   </aside>;
 }
@@ -114,8 +123,32 @@ function Editor({event, day, close, select}: {event?:Appointment; day:string; cl
   </form>;
 }
 
+/** When a Google event is, as read on this PC: its time, its days, or both when it runs past midnight. */
+function googleWhen(e: GoogleEvent) {
+  const day = (at:number) => new Date(at).toLocaleDateString([], {day:"numeric",month:"short"});
+  if (e.allDay) return e.days.length>1 ? "All day, "+day(e.start)+" – "+day(e.end-1) : "All day, "+day(e.start);
+  if (e.days.length>1) return day(e.start)+" "+time(e.start)+" – "+day(e.end)+" "+time(e.end);
+  return time(e.start)+(e.end>e.start ? " – "+time(e.end) : "");
+}
+
+/** A copy of a Google event: to read here, and to change in Google. */
+function GoogleEntry({e}: {e:GoogleEvent}) {
+  const link = googleLink(e.link);
+  return <article className="w-full mt-3 p-3 bg-raise/60 rounded-xl border-l-2 border-live">
+    <div className="flex items-center gap-1.5 text-xs text-live"><Clock size={13}/>{googleWhen(e)}{e.remind!==null && <Bell size={12} aria-label="Has a reminder" className="ml-auto"/>}</div>
+    <p className="mt-2 font-medium text-sm break-words">{e.title}</p>
+    {e.place && <p className="mt-1 flex gap-1 text-dim text-xs break-words"><MapPin size={12} className="mt-0.5 shrink-0"/>{e.place}</p>}
+    {e.notes && <p className="mt-1 text-dim whitespace-pre-wrap text-xs break-words max-h-48 overflow-auto">{e.notes}</p>}
+    <p className="mt-2 flex items-center gap-2 text-xs text-faint"><span className="flex-1 truncate">Google · {e.calendar}</span>
+      {link && <button className="inline-flex items-center gap-1 hover:text-gold" onClick={()=>void api.openUrl(link).catch(err=>useStore.getState().toast(errText(err),"bad"))}><ExternalLink size={12}/>Open in Google</button>}</p>
+  </article>;
+}
+
 export function CalendarView() {
   const rows = useEvents();
+  const google = useGoogleEvents(), gcal = useGcal();
+  const [setup, setSetup] = useState(false);
+  const googleTrouble = !!gcal && (gcal.broken || gcal.again);
   const [day, setDay] = useState(()=>selectedDay || localDay(new Date()));
   const [edit, setEdit] = useState<Appointment | "new" | null>(null);
   const date = new Date(day+"T12:00");
@@ -135,14 +168,19 @@ export function CalendarView() {
     byDay.get(key)!.push(item);
   }
   const agenda = byDay.get(day) ?? [];
+  const googleByDay = new Map<string,GoogleEvent[]>();
+  for (const e of google) for (const d of e.days) googleByDay.set(d,[...(googleByDay.get(d) ?? []),e]);
+  const googleAgenda = googleByDay.get(day) ?? [];
   return <div className="absolute inset-0 overflow-auto px-5 py-6 lg:px-8">
     <div className="max-w-6xl mx-auto">
       <header className="flex items-center gap-3 flex-wrap mb-5">
         <CalendarDays size={22} className="text-gold"/>
         <h1 className="text-2xl font-semibold flex-1">Calendar</h1>
         <button className={btn} onClick={()=>select(today)}>Today</button>
+        <button className={btn+(googleTrouble ? " text-warn" : "")} aria-expanded={setup} onClick={()=>setSetup(!setup)}><Link2 size={14}/>{googleTrouble ? "Google: sign in again" : gcal?.connected ? "Google Calendar" : "Connect Google"}</button>
         <button disabled={failed || !!edit} className={primary} onClick={()=>setEdit("new")}><Plus size={16}/>Add event</button>
       </header>
+      {setup && <GoogleCalendar close={()=>setSetup(false)}/>}
       {failed && <p role="alert" className="text-bad">Saved events could not be read. Editing is disabled to keep them intact.</p>}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
         <section className="min-w-0">
@@ -156,11 +194,11 @@ export function CalendarView() {
           </div>
           <div className="grid grid-cols-7 gap-px bg-line rounded-xl overflow-hidden border border-line">
             {monthGrid(date).map(d=>{
-              const key=localDay(d), items=byDay.get(key)??[];
+              const key=localDay(d), items=[...(byDay.get(key)??[]).map(e=>({key:e.id,title:e.title,google:false})),...(googleByDay.get(key)??[]).map(e=>({key:e.key,title:e.title,google:true}))];
               return <button key={key} aria-label={key} aria-pressed={day===key} onClick={()=>select(key)}
                 className={"flex flex-col text-left min-w-0 h-20 p-1.5 hover:bg-raise "+(day===key ? "bg-raise ring-inset ring-1 ring-gold" : "bg-panel")}>
                 <span className={"text-xs rounded-full grid place-items-center size-5 "+(key===today ? "bg-gold text-night font-bold" : d.getMonth()===month ? "text-moon" : "text-faint")}>{d.getDate()}</span>
-                {items.slice(0,2).map(e=><span key={e.id} title={e.title} className="w-full text-[11px] truncate text-gold">{e.title}</span>)}
+                {items.slice(0,2).map(e=><span key={e.key} title={e.google ? e.title+" (Google)" : e.title} className={"w-full text-[11px] truncate "+(e.google ? "text-live" : "text-gold")}>{e.title}</span>)}
                 {items.length>2 && <span className="text-[10px] text-dim">+{items.length-2} more</span>}
               </button>;
             })}
@@ -169,15 +207,16 @@ export function CalendarView() {
         <aside className={"self-start p-4 rounded-2xl border border-line bg-panel min-w-0 " + (edit ? "max-xl:order-first" : "")}>
           {edit ? <Editor event={edit==="new" ? undefined : edit} day={day} close={()=>setEdit(null)} select={select}/> : <>
             <h2 className="font-semibold">{date.toLocaleDateString([], {weekday:"long",day:"numeric",month:"short"})}</h2>
-            {!agenda.length && <p className="text-dim text-sm my-4">No events on this day.</p>}
+            {!agenda.length && !googleAgenda.length && <p className="text-dim text-sm my-4">No events on this day.</p>}
             {agenda.map(e=><button key={e.id} onClick={()=>setEdit(e)} className="w-full mt-3 text-left p-3 bg-raise rounded-xl hover:ring-1 ring-gold">
               <div className="flex items-center gap-1.5 text-xs text-gold"><Clock size={13}/>{time(e.start)}{e.minutes ? " – "+time(e.start+e.minutes*60000) : ""}{e.remind!==null && <Bell size={12} className="ml-auto"/>}</div>
               <p className="mt-2 font-medium text-sm break-words">{e.title}</p>
               {e.notes && <p className="mt-1 text-dim whitespace-pre-wrap text-xs break-words">{e.notes}</p>}
             </button>)}
+            {googleAgenda.map(e=><GoogleEntry key={e.key} e={e}/>)}
             {!failed && <button className="mt-3 text-gold text-[13px] hover:underline" onClick={()=>setEdit("new")}>+ Add to this day</button>}
           </>}
-          <p className="mt-5 border-t border-line pt-3 text-faint text-xs">Saved on this device in local time. Reminders appear in Hangar, including any you missed while it was closed.</p>
+          <p className="mt-5 border-t border-line pt-3 text-faint text-xs">Saved on this device in local time. Reminders appear in Hangar, including any you missed while it was closed.{gcal?.connected && " Google events are read-only copies."}</p>
         </aside>
       </div>
     </div>

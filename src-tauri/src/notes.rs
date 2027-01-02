@@ -86,7 +86,7 @@ pub(crate) fn now() -> String {
 }
 
 /// Epoch milliseconds as `2026-12-07T01:30:05.123Z`.
-fn iso_utc(ms: i64) -> String {
+pub(crate) fn iso_utc(ms: i64) -> String {
     let (days, rem) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
     let z = days + 719_468;

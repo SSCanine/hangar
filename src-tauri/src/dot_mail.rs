@@ -113,7 +113,7 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
-fn random() -> Result<String> {
+pub(crate) fn random() -> Result<String> {
     let mut buf = [0; 32];
     getrandom::fill(&mut buf).map_err(|_| "Cannot generate a request ID.")?;
     Ok(URL_SAFE_NO_PAD.encode(buf))
@@ -152,7 +152,7 @@ fn addresses(dot: &str, owner: &str) -> Result<()> {
     Ok(())
 }
 #[cfg(windows)]
-fn protect(data: &[u8], seal: bool) -> Result<Vec<u8>> {
+pub(crate) fn protect(data: &[u8], seal: bool) -> Result<Vec<u8>> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{
         Foundation::LocalFree,
@@ -200,7 +200,7 @@ fn protect(data: &[u8], seal: bool) -> Result<Vec<u8>> {
     }
 }
 #[cfg(not(windows))]
-fn protect(_data: &[u8], _seal: bool) -> Result<Vec<u8>> {
+pub(crate) fn protect(_data: &[u8], _seal: bool) -> Result<Vec<u8>> {
     Err("Dot mail requires Windows secure storage.".into())
 }
 fn load(path: &Path) -> Result<Vault> {
@@ -300,7 +300,7 @@ fn callback(path: &str, expected: &str) -> Option<String> {
 
 /// Windows can pass the listener's nonblocking flag to accepted sockets.
 /// A browser may open a connection before it writes any callback bytes.
-fn browser_reply(stream: &std::net::TcpStream, state: &str) -> Option<String> {
+pub(crate) fn browser_reply(stream: &std::net::TcpStream, state: &str) -> Option<String> {
     use std::io::{BufRead, BufReader, Read};
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;

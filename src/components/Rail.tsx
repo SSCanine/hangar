@@ -2,7 +2,7 @@ import { useAppearance } from "../lib/appearance";
 import { openSkydive } from "../../packages/core/skydive";
 import { Orbit, ArrowUpRight as LaunchArrow } from "lucide-react";
 import clsx from "clsx";
-import { Bell, CalendarDays, FolderKanban, House, ListTodo, MessagesSquare, Plus, Settings, Star, StickyNote, Users, X } from "lucide-react";
+import { Bell, CalendarDays, FolderKanban, House, ListTodo, MessagesSquare, Plus, Settings, Star, StickyNote, Users, X, ScrollText } from "lucide-react";
 import { openMenu } from "./ContextMenu";
 import { useStore, toolById } from "../lib/store";
 import { useShallow } from "zustand/react/shallow";
@@ -82,6 +82,9 @@ export function Rail() {
         )}
         <RailButton active={view.type === "calendar"} onClick={() => go({ type: "calendar" })}>
           <CalendarDays size={16} /> Calendar
+        </RailButton>
+        <RailButton active={view.type === "handoffs"} onClick={() => go({ type: "handoffs" })}>
+          <ScrollText size={16} /> Handoffs
         </RailButton>
         <RailButton active={view.type === "tasks" || (view.type === "notes" && !railNotes)} onClick={() => go({ type: "tasks" })}>
           <ListTodo size={16} /> <span className="flex-1">Tasks</span>

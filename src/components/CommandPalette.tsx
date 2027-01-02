@@ -1,7 +1,7 @@
 import { openSkydive } from "../../packages/core/skydive";
 import { Orbit } from "lucide-react";
 import { Command } from "cmdk";
-import { Activity, AudioLines, CalendarDays, StickyNote, Bot, FolderKanban, FolderOpen, House, MessageSquarePlus, MessagesSquare, Plus, RefreshCw, Sparkles, Images, Bell } from "lucide-react";
+import { Activity, AudioLines, CalendarDays, StickyNote, Bot, FolderKanban, FolderOpen, House, MessageSquarePlus, MessagesSquare, Plus, RefreshCw, Sparkles, Images, Bell, ScrollText } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errText } from "../lib/api";
 import { openTool, refreshRegistry } from "../lib/actions";
@@ -154,6 +154,7 @@ export function CommandPalette() {
               { label: "Notifications", Icon: Bell, act: () => go({ type: "notifications" }) },
               { label: "Calendar", Icon: CalendarDays, act: () => go({ type: "calendar" }) },
               { label: "What's new in Hangar", Icon: Sparkles, act: () => set({ newsOpen: true }) },
+              { label: "Handoffs", Icon: ScrollText, act: () => go({ type: "handoffs" }) },
               { label: "All projects", Icon: FolderKanban, act: () => go({ type: "projects" }) },
               { label: "System (CPU, GPU, RAM, drives, network)", Icon: Activity, act: () => go({ type: "system" }) },
             ]

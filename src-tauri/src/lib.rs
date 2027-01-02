@@ -20,6 +20,8 @@ mod closeout;
 mod combo;
 mod crew_app;
 mod fsx;
+mod gcal;
+mod handoffs;
 mod pty;
 #[path = "../../packages/core/voice_bridge.rs"]
 mod voice_bridge;
@@ -172,6 +174,7 @@ pub fn run() {
             notes::init(dir.clone());
             tasks::init(dir.clone());
             app.manage(crew_app::CrewState::new(dir.clone()));
+            app.manage(gcal::Desk::new(&app.path().app_local_data_dir().unwrap_or_else(|_| dir.clone())));
             sound::start_watch(dir.clone());
             app.manage(remote::RemoteState::new(dir));
             remote::autostart(app.handle());
@@ -350,6 +353,19 @@ pub fn run() {
             remote::remote_revoke,
             remote::remote_away,
             remote::remote_away_reset,
+            handoffs::handoffs_sources,
+            handoffs::handoffs_set_sources,
+            handoffs::handoffs_list,
+            handoffs::handoffs_read,
+            handoffs::handoffs_done,
+            handoffs::handoffs_delete,
+            gcal::gcal_status,
+            gcal::gcal_client,
+            gcal::gcal_connect,
+            gcal::gcal_cancel,
+            gcal::gcal_sync,
+            gcal::gcal_set,
+            gcal::gcal_disconnect,
             notes::notes_list,
             notes::notes_add,
             notes::notes_update,

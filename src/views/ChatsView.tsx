@@ -58,6 +58,7 @@ import { CrewRoom } from "../components/CrewRoom";
 import { PartnerControls, PartnerJoinDialog, PartnerPanel, usePartner, type PartnerRoom } from "../components/CrewPartner";
 import { crew, type CrewShare } from "../lib/crew";
 import { NotesView } from "./NotesView";
+import { startFolder, started } from "../lib/newChatStart";
 import { NO_THUMBS, ownThumb, projectThumb, type ChatThumbs } from "../lib/chatThumbs";
 import { ChatSearch, ChatSearchButton } from "../components/ChatSearch";
 import { GAP, atEnd, jumpIndex, mineAbove, reopened, topmost, type Jump } from "../lib/chatPlace";
@@ -890,7 +891,8 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string) => 
   const [local, setLocal] = useState(false);
   const [dotSlot, setDotSlot] = useState<DotSlot | null>(null);
   const toast = useStore((s) => s.toast);
-  const [cwd, setCwd] = useState("");
+  const [cwd, setCwd] = useState(() => (review ? "" : startFolder() ?? ""));
+  useEffect(started, []);
   useEffect(() => void api.homeDir().then((h) => setCwd((c) => c || h)), []);
   const profile = useCodexProfile();
   const [effort, setEffort] = useState("");
@@ -1285,7 +1287,7 @@ export function ChatsView() {
       clearInterval(t);
     };
   }, []);
-  const [newOpen, setNewOpen] = useState(false);
+  const [newOpen, setNewOpen] = useState(() => startFolder() !== null);
   // The side pane you clicked last, when the view is split.
   const [pane, setPane] = useState<number | null>(null);
   const [q, setQ] = useState("");
