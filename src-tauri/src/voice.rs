@@ -1259,7 +1259,12 @@ async fn finish(app: AppHandle, gen: u64) {
     hud(&app, json!({"phase": "sending", "gen": gen, "label": label}));
     let to = target.clone();
     jot(&app, &take, move |d, id| keep::change(d, id, |k| (k.state, k.to) = ("sending".into(), Some(to))));
-    let result = send(&app, &target, &text).await;
+    // The names were read when you began to talk. Shared or finished since then, it gets nothing.
+    let result = if by_its_name && !still_takes(&chats_by_name(&app, true).await, &target) {
+        Err("That chat can't take a message right now, so it wasn't sent.".into())
+    } else {
+        send(&app, &target, &text).await
+    };
     set_idle(&app, gen);
     let r2 = result.clone();
     jot(&app, &take, move |d, id| keep::change(d, id, |k| keep::ended(k, &r2)));
@@ -1317,6 +1322,10 @@ async fn chats_by_name(app: &AppHandle, on: bool) -> ByName {
     }
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || chats::links::current_by_name(&app)).await.unwrap_or_default()
+}
+
+fn still_takes(chats: &ByName, c: &Candidate) -> bool {
+    chats.iter().any(|(_, to)| to.as_ref().is_some_and(|t| t.id == c.id && t.session_id == c.session_id))
 }
 
 /// The chat a message names, and the message without the name. None: it goes where it always went, with
@@ -1718,6 +1727,10 @@ mod tests {
         // The same name twice, once in a window Hangar can't write in: unclear.
         let twice = vec![chat("a", "Atlas"), ("Atlas".to_string(), None)];
         assert_eq!(addressed("Tell Atlas to run the tests", &twice), None);
+        // Looked at again before it goes: shared or finished since, it gets nothing.
+        assert!(still_takes(&chats, &to));
+        assert!(!still_takes(&vec![chat("a", "Coupons"), ("Garden planner".to_string(), None)], &to));
+        assert!(!still_takes(&Vec::new(), &to));
     }
 
     #[test]

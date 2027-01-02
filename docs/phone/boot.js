@@ -147,7 +147,7 @@ async function localizeAssets(link, html) {
 }
 
 async function start() {
-  $("again").hidden = true;
+  $("again").hidden = $("paste").hidden = true;
   const ticket = readTicket();
   if (!ticket) {
     $("title").textContent = "Scan the QR code";
@@ -176,6 +176,8 @@ async function start() {
     $("title").textContent = "Can't reach your PC";
     say(String((e && e.message) || e) + "<br><br>Check that the PC is on, Hangar is open, and Phone remote with Away from home is switched on.");
     $("again").hidden = false;
+    // A Home Screen app keeps its own link, and a camera can't give it a new one: it can be pasted.
+    $("paste").hidden = false;
   }
 }
 
@@ -186,6 +188,7 @@ $("paste").onsubmit = (e) => {
   if (!hash) return say("That isn't a link from Hangar. Copy it again in Safari: Hangar's PC tab, Alerts on this phone.");
   history.replaceState(null, "", location.pathname + "#" + hash);
   $("paste").hidden = true;
+  $("link").value = "";
   $("title").textContent = "Hangar";
   start();
 };

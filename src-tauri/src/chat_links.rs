@@ -88,10 +88,9 @@ pub async fn personal_chats(
 /// alike.
 pub(crate) fn current_by_name(app: &AppHandle) -> Vec<(String, Option<crate::recent::Candidate>)> {
     let names = app.path().app_data_dir().map(|d| crate::chat_names::read(&d)).unwrap_or_default();
-    let mut rows = codex_chat::list().unwrap_or_default();
-    if let Ok(agents) = agents_json(false) {
-        rows.extend(build(agents));
-    }
+    // With half of the chats missing, two alike would look like one: then no name counts.
+    let (Ok(mut rows), Ok(agents)) = (codex_chat::list(), agents_json(false)) else { return Vec::new() };
+    rows.extend(build(agents));
     rows.into_iter()
         .filter(|c| c.running)
         .map(|c| {

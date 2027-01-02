@@ -1544,8 +1544,17 @@ pub fn watch_replies(app: &tauri::AppHandle) {
         let sign = || std::fs::metadata(&path).ok().map(|m| (m.len(), m.modified().ok()));
         let read = || std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned());
         let mut seen = std::collections::HashSet::new();
-        let mut last = sign();
-        new_replies(&ctx.dir, &read().unwrap_or_default(), &mut seen);
+        // Read for sure before anything counts as new, or a file that is held right now would make
+        // everything in it new later.
+        let (mut last, old) = loop {
+            let at = sign();
+            match read() {
+                Ok(t) => break (at, t),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break (at, String::new()),
+                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        };
+        new_replies(&ctx.dir, &old, &mut seen);
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let now = sign();
@@ -1898,7 +1907,13 @@ pub async fn remote_away(st: tauri::State<'_, RemoteState>, on: bool) -> Result<
 pub fn remote_away_reset(st: tauri::State<'_, RemoteState>) -> Result<RemoteView, String> {
     let link = st.link().ok_or("Away from home is off.")?;
     link.reset().map_err(|e| e.to_string())?;
+    end_alerts(&st.ctx)?;
     Ok(view(&st))
+}
+
+/// No phone gets alerts until it turns them on again: after a reset, a lost one must hear nothing more.
+fn end_alerts(ctx: &Ctx) -> Result<(), String> {
+    ctx.edit(|c| c.devices.iter_mut().for_each(|d| d.alerts = None)).map(|_| ())
 }
 
 /// Lets one phone only look, or gives it control back. Counts from its next request.
@@ -2295,6 +2310,11 @@ mod tests {
         forget_alerts(&ctx, "p1", &odd);
         assert_eq!(wanted(notices::PhoneKind::CodexDone), ["p1"]);
         forget_alerts(&ctx, "p1", &sub);
+        assert!(wanted(notices::PhoneKind::CodexDone).is_empty());
+        // A reset of the away link ends them for every phone, a lost one too.
+        ask(&one, "/api/push", json!({ "sub": sub })).await.unwrap();
+        assert_eq!(wanted(notices::PhoneKind::CodexDone), ["p1"]);
+        end_alerts(&ctx).unwrap();
         assert!(wanted(notices::PhoneKind::CodexDone).is_empty());
         ask(&one, "/api/push", json!({ "sub": sub })).await.unwrap();
         assert_eq!(ask(&one, "/api/push/off", json!({})).await.unwrap().status(), 200);

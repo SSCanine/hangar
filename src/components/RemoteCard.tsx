@@ -119,7 +119,7 @@ export function RemoteCard() {
                   set({
                     confirm: {
                       title: "Reset the away link?",
-                      body: "Phones using Hangar away from home stop connecting until you pair them again with a new QR code. At home they keep working.",
+                      body: "Phones using Hangar away from home stop connecting until you pair them again with a new QR code, and alerts stop on every phone. At home they keep working.",
                       action: "Reset",
                       danger: true,
                       onYes: () => void run(api.remoteAwayReset()),
