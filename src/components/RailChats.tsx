@@ -1,16 +1,18 @@
 // The short list of current chats in the side panel (Settings > Appearance switches it on).
 import clsx from "clsx";
+import { Star } from "lucide-react";
 import { useEffect } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../lib/api";
 import { colorOf } from "../lib/chatColors";
 import { currentChats } from "../lib/railChats";
+import { isStarred } from "../lib/starred";
 import { useStore } from "../lib/store";
 import { useLocalRows } from "../localChat/Local.tsx";
 import { STAGES, needsYou, stageOf } from "./ChatCards";
 
 export function RailChats() {
-  const s = useStore(useShallow((st) => ({ list: st.chatList, names: st.chatNames, colors: st.chatColors, open: st.openChat, onChats: st.view.type === "chats", set: st.set })));
+  const s = useStore(useShallow((st) => ({ list: st.chatList, names: st.chatNames, colors: st.chatColors, stars: st.starredChats, open: st.openChat, onChats: st.view.type === "chats", set: st.set })));
   const { onChats, set } = s;
   const locals = useLocalRows();
 
@@ -31,7 +33,7 @@ export function RailChats() {
     };
   }, [onChats, set]);
 
-  const { shown, more } = currentChats([...locals, ...(s.list ?? [])], s.names, stageOf);
+  const { shown, more } = currentChats([...locals, ...(s.list ?? [])], s.names, stageOf, s.stars);
   return (
     <section aria-label="Current chats" className="px-2.5 pb-2 shrink-0">
       <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-faint">Current chats</div>
@@ -50,6 +52,7 @@ export function RailChats() {
             >
               <stage.icon size={13} className="shrink-0" style={{ color: stage.hex }} role="img" aria-label={stage.title} />
               <span className="truncate" style={{ color: colorOf(s.colors, c)?.hex }}>{c.name || c.id}</span>
+              {isStarred(s.stars, c) && <Star size={11} className="ml-auto shrink-0 text-gold" fill="currentColor" role="img" aria-label="Starred" />}
             </button>
           );
         })}

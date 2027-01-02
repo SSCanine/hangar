@@ -20,6 +20,7 @@ import { ThemeView } from "./views/ThemeView";
 import { ProjectsView } from "./views/ProjectsView";
 import { SettingsView } from "./views/SettingsView";
 import { SystemView } from "./views/SystemView";
+import { carryStar } from "./lib/starred";
 import { TokensView } from "./views/TokensView";
 import { ChatsView } from "./views/ChatsView";
 import { CrewView } from "./views/CrewView";
@@ -105,11 +106,17 @@ function useVoiceHotkey() {
       if (!seen) useStore.getState().toast("What you said is waiting in New chat", "info");
     });
     const hangUp = listen("hangar://voice-stop-call", () => conversation.current?.close());
+    type Chat = { id: string; session_id: string };
+    const moved = listen<{ from: Chat; to: Chat }>("hangar://chat-moved", ({ payload: p }) => {
+      const s = useStore.getState();
+      s.set({ starredChats: carryStar(s.starredChats, p.from, p.to) });
+    });
     const wrote = listen<{ id: string; session_id: string }>("hangar://wrote-to", (e) => speech.movedOn(e.payload.id, e.payload.session_id));
     return () => {
       void sound.then((f) => f());
       void sent.then((f) => f());
       void wrote.then((f) => f());
+      void moved.then((f) => f());
       void hangUp.then((f) => f());
       void draft.then((f) => f());
     };

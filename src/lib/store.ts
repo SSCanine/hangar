@@ -84,6 +84,8 @@ interface Persisted {
   chatColors: Record<string, string>;
   /** Names given to Claude chats in Hangar: session id (or job id) -> name. Mirrors chat-names.json. */
   chatNames: Record<string, string>;
+  /** Chats kept on top: session ids (or job ids), see lib/starred.ts. */
+  starredChats: string[];
   /** The chat open on the Chats page, opened again when you come back to it. */
   openChat: OpenChat | null;
   /** The newest "What's new" entry already looked at (lib/whatsNew.ts). */
@@ -189,6 +191,7 @@ export const useStore = create<State>()(
       claudeChats: [],
       chatColors: {},
       chatNames: {},
+      starredChats: [],
       openChat: null,
       activeConv: null,
       newsSeen: firstSeen(localStorage.getItem("hangar") !== null),
@@ -320,6 +323,7 @@ export const useStore = create<State>()(
         claudeChats: s.claudeChats,
         chatColors: s.chatColors,
         chatNames: s.chatNames,
+        starredChats: s.starredChats,
         openChat: s.openChat,
         newsSeen: s.newsSeen,
       }),

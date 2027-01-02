@@ -47,6 +47,12 @@ export const NEWS: NewsItem[] = [
     text: "With Duet switched on in Settings, Chats has a Duet cards button. It lists the cards from every chat by where they stand. Open the chat a card is from, mark it done, or hide it.",
   },
   {
+    id: "star-and-share",
+    date: "2027-01-02",
+    title: "Star chats, and start one with a friend",
+    text: "Star a chat (the star at the top of it, or right-click) to keep it on top of the list, the board and the side panel. The star stays with the chat when it goes on as a new session. New chat also has Share with: pick Crew friends and they see the chat from your first message.",
+  },
+  {
     id: "tokens-page",
     date: "2027-01-02",
     title: "See what each project and chat used",

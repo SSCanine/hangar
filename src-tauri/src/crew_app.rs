@@ -127,6 +127,8 @@ static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
 #[cfg_attr(test, allow(dead_code))]
 pub fn chat_moved(old_id: &str, old_session: &str, id: &str, session_id: &str, cwd: &str, name: &str) {
     let Some(app) = APP.get().cloned() else { return };
+    // The page's own notes about the chat (its star) follow it too, whichever page is open.
+    let _ = app.emit_to("main", "hangar://chat-moved", serde_json::json!({"from": {"id": old_id, "session_id": old_session}, "to": {"id": id, "session_id": session_id}}));
     let chat = |id: &str, session_id: &str| ChatRef { id: id.into(), session_id: session_id.into(), cwd: cwd.into(), name: name.into() };
     let (old, new) = (chat(old_id, old_session), chat(id, session_id));
     tauri::async_runtime::spawn(async move {
