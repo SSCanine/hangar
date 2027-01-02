@@ -8,6 +8,8 @@ mod chat_projects;
 mod chat_requests;
 mod chat_search;
 mod chat_thumbs;
+mod picture_clean;
+mod pictures;
 mod accounts;
 mod codex_meter;
 mod chats;
@@ -250,6 +252,13 @@ pub fn run() {
             chats::chats_default_model,
             chat_thumbs::chat_thumbs_get,
             chat_thumbs::chat_thumb_set,
+            chat_thumbs::chat_thumb_move,
+            pictures::pictures_list,
+            pictures::picture_add,
+            pictures::picture_recrop,
+            pictures::picture_rename,
+            pictures::picture_remove,
+            pictures::picture_give,
             chat_projects::chat_projects_get,
             chat_projects::chat_project_set,
             chat_projects::chat_projects_list,

@@ -2,6 +2,7 @@ import clsx from "clsx";
 import { Copy, ExternalLink, FileText, FolderOpen, Pencil, Play, Power, Star, Zap } from "lucide-react";
 import { openMenu } from "./ContextMenu";
 import { ToolMark } from "./Picture";
+import { pictureMenu } from "./PictureLibrary";
 import { copyText } from "../lib/clipboard";
 import { useState } from "react";
 import { api, errText } from "../lib/api";
@@ -81,6 +82,7 @@ export function ToolRow({
         ],
       },
       "-",
+      pictureMenu("tool", tool.id, tool.name),
       { label: "Edit", icon: Pencil, onClick: () => set({ editing: { tool, open: true } }) },
     ]);
 

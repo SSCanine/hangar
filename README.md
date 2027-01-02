@@ -114,7 +114,9 @@ For development, `npm run tauri dev` runs it with hot reload (the UI dev server 
 | `env_strip_claude` | Start the tool without Claude Code's environment variables |
 | `notes` | Shown on the tool's row |
 
-**Your own pictures.** Put small PNG files (up to 128 KB, 48 x 48 or larger looks best) in `registry/pictures/tools/` and `registry/pictures/themes/`, named after the tool's or theme's `id`: `comfyui.png` shows beside ComfyUI. Then press Ctrl K and choose **Reload the tool list**. They stay on your PC and are never committed.
+**Your own pictures.** Right-click a chat, tool or theme and choose **Picture** to pick one from the picture library, or open the library itself from Settings or with Ctrl K. Add JPEG, PNG, WebP, GIF or BMP pictures (up to 64 MB) by choosing, dropping or pasting them, and crop them to a square. You can rename a picture, crop it again, use it in several places, and remove it: Hangar says where it is still used, and it goes to the Recycle Bin. Animated GIF and WebP files up to 10 MB and 2048 pixels keep moving (not on the phone page, and not with Calm motion on). Stored copies hold no camera data or location. The library is the `pictures` folder in Hangar's app data.
+
+You can also add pictures for tools and themes by hand. Put small PNG files (up to 128 KB, 48 x 48 or larger looks best) in `registry/pictures/tools/` and `registry/pictures/themes/`, named after the tool's or theme's `id`: `comfyui.png` shows beside ComfyUI. Then press Ctrl K and choose **Reload the tool list**. They stay on your PC and are never committed.
 
 Paths can use `%VARIABLE%` (for example `%USERPROFILE%`, `%LOCALAPPDATA%`) and `{hangar}` for the Hangar folder, so a list can be shared without anyone's user name in it. Saving a tool from the app writes the resolved paths back to your own file.
 

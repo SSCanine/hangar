@@ -424,12 +424,45 @@ pub fn registry_get() -> Result<RegistryPayload, String> {
     })
 }
 
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+const PICTURE_MAX: u64 = 128 * 1024;
+
+fn picture_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 200 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+/// Sets (`bytes`, a small PNG) or takes off (None) the picture of one tool or theme (`kind` is the
+/// folder). The one it had goes through `remove` first; if that fails, nothing changes.
+pub fn picture_set(beside: &Path, kind: &str, id: &str, bytes: Option<&[u8]>, remove: &dyn Fn(&Path) -> Result<(), String>) -> Result<(), String> {
+    if !picture_id(id) {
+        return Err(format!("'{id}' can't have a picture: its id may only hold letters, numbers, dots, dashes and underscores."));
+    }
+    if bytes.is_some_and(|b| b.len() as u64 > PICTURE_MAX || !b.starts_with(PNG)) {
+        return Err("That picture is too big for a tool or a theme.".into());
+    }
+    let path = beside.join("pictures").join(kind).join(format!("{id}.png"));
+    if path.is_file() {
+        remove(&path)?;
+    }
+    match bytes {
+        Some(b) => crate::fsx::write_atomic(&path, b).map_err(|e| format!("Couldn't save the picture: {e}")),
+        None => Ok(()),
+    }
+}
+
+/// A tool that gets a new id keeps its picture.
+pub fn picture_rename(beside: &Path, old: &str, new: &str) {
+    let tools = beside.join("pictures").join("tools");
+    let (from, to) = (tools.join(format!("{old}.png")), tools.join(format!("{new}.png")));
+    if picture_id(old) && picture_id(new) && from.is_file() && !to.exists() {
+        let _ = std::fs::rename(from, to);
+    }
+}
+
 /// Your own pictures for tools and themes: `pictures/tools/<id>.png` and `pictures/themes/<id>.png`
 /// beside tools.json, as "tools/<id>" -> data URL. Only small, real PNG files with an id for a name.
-fn pictures(beside: &Path) -> BTreeMap<String, String> {
+pub fn pictures(beside: &Path) -> BTreeMap<String, String> {
     use base64::Engine;
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
-    const MAX_BYTES: u64 = 128 * 1024;
     const MAX_FILES: usize = 500;
     let mut out = BTreeMap::new();
     for kind in ["themes", "tools"] {
@@ -437,10 +470,9 @@ fn pictures(beside: &Path) -> BTreeMap<String, String> {
         for file in files.flatten().take(MAX_FILES) {
             let path = file.path();
             let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-            let named = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
             let png = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
-            let small = file.metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES);
-            if !(named && png && small) {
+            let small = file.metadata().is_ok_and(|m| m.is_file() && m.len() <= PICTURE_MAX);
+            if !(picture_id(id) && png && small) {
                 continue;
             }
             if let Some(bytes) = std::fs::read(&path).ok().filter(|b| b.starts_with(PNG)) {
@@ -475,7 +507,11 @@ pub fn registry_upsert(tool: Tool, previous_id: Option<String>) -> Result<(), St
         }
     }
     check_part_of(&reg)?;
-    save(&reg)
+    save(&reg)?;
+    if let Some(beside) = registry_path().parent().filter(|_| key != new_id) {
+        picture_rename(beside, &key, &new_id);
+    }
+    Ok(())
 }
 
 #[tauri::command]

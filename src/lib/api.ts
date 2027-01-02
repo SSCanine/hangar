@@ -7,7 +7,8 @@ import type { ChatSession, ClaudeConversation, Note, NoteFields, PhoneStatus, Re
 import type { ProcSnapshot } from "./procmatch";
 import type { ChatRequest } from "./chatRequests";
 import type { CodexAsk } from "./codexAsk";
-import { answerMockAsk, mockAsks, mockRequests, mockChats, mockConversation, mockInbox, mockProjectList, mockProjects, mockThumbs } from "./chatMocks";
+import { answerMockAsk, mockAsks, mockRequests, mockChats, mockConversation, mockInbox, mockProjectList, mockProjects } from "./chatMocks";
+import { mockChatThumbs, mockFile, mockToolPictures } from "./pictureMocks";
 import type { ChatThumbs } from "./chatThumbs";
 import type { SaidAt, SearchFound, Who } from "./chatSearchCore";
 import { mockSaid, mockSearch } from "./chatSearchMock";
@@ -78,7 +79,7 @@ const mock = {
   async registry(): Promise<RegistryPayload> {
     const res = await fetch("/registry/tools.example.json").catch(() => null);
     const registry = res && res.ok ? await res.json() : { version: 1, themes: [], tools: [] };
-    return { path: "registry/tools.json (preview)", registry };
+    return { path: "registry/tools.json (preview)", registry, pictures: { ...mockToolPictures } };
   },
 };
 
@@ -165,7 +166,7 @@ export const api = {
   attachSave: (name: string, data: string): Promise<string> => invoke("attach_save", { name, data }),
   /** A picture's bytes, for showing it in a chat. Outside the app (browser preview) Hangar's own mark stands in. */
   imageRead: (path: string): Promise<ArrayBuffer> =>
-    inTauri ? invoke<ArrayBuffer>("image_read", { path }) : fetch("/hangar-mark.png").then((r) => r.arrayBuffer()),
+    inTauri ? invoke<ArrayBuffer>("image_read", { path }) : Promise.resolve(mockFile(path) ?? fetch("/hangar-mark.png").then((r) => r.arrayBuffer())),
   onDrop: (cb: (e: { token: string; paths: string[] }) => void): Promise<UnlistenFn> =>
     inTauri ? listen<{ token: string; paths: string[] }>("hangar://drop", (e) => cb(e.payload)) : Promise.resolve(() => {}),
   chatsSend: (id: string, sessionId: string, cwd: string, name: string, text: string, idleOnly = false): Promise<SentResult> =>
@@ -193,9 +194,11 @@ export const api = {
   chatNameSet: (id: string, sessionId: string, name: string): Promise<Record<string, string>> => invoke("chat_name_set", { id, sessionId, name }),
   chatColorsImport: (colors: Record<string, string>): Promise<Record<string, string>> => invoke("chat_colors_import", { colors }),
   /** Pictures on chats and project folders: key -> path of Hangar's own small copy. */
-  chatThumbsGet: (): Promise<ChatThumbs> => (inTauri ? invoke("chat_thumbs_get") : Promise.resolve(mockThumbs())),
+  chatThumbsGet: (): Promise<ChatThumbs> => (inTauri ? invoke("chat_thumbs_get") : Promise.resolve(mockChatThumbs())),
   /** Sets one picture (base64 JPEG or PNG) or takes it off (null). scope: "chat" (key = session or job id) or "project" (key = folder). */
   chatThumbSet: (scope: "chat" | "project", key: string, data: string | null): Promise<ChatThumbs> => invoke("chat_thumb_set", { scope, key, data }),
+  /** A chat that goes on under a new id keeps its picture. */
+  chatThumbMove: (from: string[], to: string): Promise<ChatThumbs> => invoke("chat_thumb_move", { from, to }),
   /** Each chat's project, worked out from the folders it worked in (cached on the PC). */
   chatProjectsGet: (chats: { id: string; session_id: string; cwd: string }[]): Promise<ChatProjects> =>
     inTauri ? invoke("chat_projects_get", { chats }) : Promise.resolve(mockProjects()),

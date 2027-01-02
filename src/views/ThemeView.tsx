@@ -1,5 +1,7 @@
 import { useStore } from "../lib/store";
 import { ThemeMark } from "../components/Picture";
+import { pictureMenu } from "../components/PictureLibrary";
+import { openMenu } from "../components/ContextMenu";
 import { ToolRow } from "../components/ToolRow";
 import { listedTools } from "../lib/partof";
 import type { Tool, ToolKind } from "../lib/types";
@@ -66,7 +68,7 @@ export function ThemeView({ id }: { id: string }) {
   return (
     <div className="h-full overflow-y-auto">
       <div className="max-w-[1100px] mx-auto px-10 pt-10 pb-16">
-        <header className="flex items-end gap-5 mb-8">
+        <header className="flex items-end gap-5 mb-8" onContextMenu={(e) => openMenu(e, [pictureMenu("theme", theme.id, theme.name)])}>
           <div
             className="w-14 h-14 rounded-2xl grid place-items-center shrink-0"
             style={{ background: `color-mix(in srgb, ${theme.color} 16%, transparent)`, color: theme.color }}

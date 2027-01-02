@@ -23,9 +23,3 @@ export const projectThumb = (t: ChatThumbs, c: Keyed) => (c.cwd ? t.projects[pro
 
 /** What a chat shows: its own picture, else its project's. */
 export const thumbOf = (t: ChatThumbs, c: Keyed) => ownThumb(t, c) ?? projectThumb(t, c);
-
-/** How much of a w x h picture a centered square crop keeps: [sx, sy, side]. */
-export function squareCrop(w: number, h: number): [number, number, number] {
-  const side = Math.min(w, h);
-  return [Math.round((w - side) / 2), Math.round((h - side) / 2), side];
-}

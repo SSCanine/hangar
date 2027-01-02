@@ -121,7 +121,7 @@ fn new_name(folder: &Path, ext: &str) -> Result<PathBuf, String> {
 
 /// Sets (`bytes` given) or takes off (None) the picture of one chat or one project folder.
 /// `remove` is what happens to the picture file that is no longer used (the Recycle Bin in the app).
-fn set_with(dir: &Path, scope: &str, key: &str, bytes: Option<&[u8]>, remove: impl Fn(&Path)) -> Result<Thumbs, String> {
+pub fn set_with(dir: &Path, scope: &str, key: &str, bytes: Option<&[u8]>, remove: impl Fn(&Path)) -> Result<Thumbs, String> {
     let key = match scope {
         "chat" if crate::chats::metadata_id(key) => key.to_string(),
         "project" => {
@@ -159,6 +159,22 @@ fn set_with(dir: &Path, scope: &str, key: &str, bytes: Option<&[u8]>, remove: im
     Ok(with_paths(dir, &s))
 }
 
+/// A chat that goes on under a new id keeps its picture.
+pub fn move_chat(dir: &Path, from: &[String], to: &str) -> Result<Thumbs, String> {
+    if !crate::chats::metadata_id(to) {
+        return Err("Not a chat.".into());
+    }
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = load(dir)?;
+    if let Some(key) = from.iter().find(|k| *k != to && s.chats.contains_key(*k)) {
+        if let Some(file) = s.chats.remove(key) {
+            s.chats.entry(to.to_string()).or_insert(file);
+            store(dir, &s)?;
+        }
+    }
+    Ok(with_paths(dir, &s))
+}
+
 pub fn set(dir: &Path, scope: &str, key: &str, bytes: Option<&[u8]>) -> Result<Thumbs, String> {
     set_with(dir, scope, key, bytes, |p| {
         let _ = trash::delete(p); // left in place if the Recycle Bin refuses; never hard-deleted
@@ -184,6 +200,11 @@ pub async fn chat_thumb_set(app: tauri::AppHandle, scope: String, key: String, d
         None => None,
     };
     tauri::async_runtime::spawn_blocking(move || set(&dir, &scope, &key, bytes.as_deref())).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn chat_thumb_move(app: tauri::AppHandle, from: Vec<String>, to: String) -> Result<Thumbs, String> {
+    move_chat(&dir(&app)?, &from, &to)
 }
 
 #[cfg(test)]
@@ -247,6 +268,17 @@ mod tests {
         for bad in ["../chat-thumbs.json", "nope.jpg", "0a1b2c3d.exe", ""] {
             assert!(path_of(&d, bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_chat_under_a_new_id_keeps_its_picture() {
+        let d = scratch("move");
+        let t = set_with(&d, "chat", "job-1", Some(JPG), aside).unwrap();
+        let moved = move_chat(&d, &["sess-1".into(), "job-1".into()], "sess-2").unwrap();
+        assert_eq!(moved.chats.keys().collect::<Vec<_>>(), ["sess-2"]);
+        assert_eq!(moved.chats["sess-2"], t.chats["job-1"]);
+        assert_eq!(move_chat(&d, &["sess-9".into()], "sess-3").unwrap(), moved);
+        assert!(move_chat(&d, &["sess-2".into()], "../x").is_err());
     }
 
     #[test]

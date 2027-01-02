@@ -1,11 +1,12 @@
 import { openSkydive } from "../../packages/core/skydive";
 import { Orbit } from "lucide-react";
 import { Command } from "cmdk";
-import { Activity, AudioLines, CalendarDays, StickyNote, Bot, FolderKanban, FolderOpen, House, MessageSquarePlus, MessagesSquare, Plus, RefreshCw, Sparkles } from "lucide-react";
+import { Activity, AudioLines, CalendarDays, StickyNote, Bot, FolderKanban, FolderOpen, House, MessageSquarePlus, MessagesSquare, Plus, RefreshCw, Sparkles, Images } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errText } from "../lib/api";
 import { openTool, refreshRegistry } from "../lib/actions";
 import { ThemeMark, ToolMark } from "./Picture";
+import { openPictures } from "./PictureLibrary";
 import { hubOf, toolMap } from "../lib/partof";
 import { useStore } from "../lib/store";
 import { useShallow } from "zustand/react/shallow";
@@ -147,6 +148,7 @@ export function CommandPalette() {
               { label: "Search all chats", Icon: MessagesSquare, act: () => set({ view: { type: "chats" }, chatSearch: "" }) },
               { label: "Add a tool", Icon: Plus, act: () => set({ editing: { tool: null, open: true } }) },
               { label: "Reload the tool list", Icon: RefreshCw, act: () => refreshRegistry().then(() => toast("Tool list reloaded", "ok")) },
+              { label: "Picture library", Icon: Images, act: () => openPictures() },
               { label: "Sound picker", Icon: AudioLines, act: () => go({ type: "settings", section: "soundpicker" }) },
               { label: "Notes", Icon: StickyNote, act: () => go({ type: "notes" }) },
               { label: "Calendar", Icon: CalendarDays, act: () => go({ type: "calendar" }) },

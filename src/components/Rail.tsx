@@ -8,6 +8,7 @@ import { useStore, toolById } from "../lib/store";
 import { useShallow } from "zustand/react/shallow";
 import { ThemeMark, ToolMark } from "./Picture";
 import { RailChats } from "./RailChats";
+import { pictureMenu } from "./PictureLibrary";
 import { listedTools } from "../lib/partof";
 import { waitingOnYou } from "../lib/tasks";
 import { hasNews } from "../lib/whatsNew";
@@ -107,6 +108,7 @@ export function Rail() {
                     openMenu(e, [
                       { label: "Switch to it", onClick: () => go({ type: "tool", id }) },
                       { label: s.pinned.includes(id) ? "Unpin from Home" : "Pin to Home", icon: Star, onClick: () => s.togglePin(id) },
+                      pictureMenu("tool", id, t.name),
                       "-",
                       { label: "Close", icon: X, onClick: () => closeTab(id) },
                       openTools.length > 1 && { label: "Close the others", onClick: () => openTools.filter((o) => o !== id).forEach(closeTab) },
@@ -150,6 +152,7 @@ export function Rail() {
             <button
               key={th.id}
               onClick={() => go({ type: "theme", id: th.id })}
+              onContextMenu={(e) => openMenu(e, [pictureMenu("theme", th.id, th.name)])}
               style={{ "--strip": th.color } as React.CSSProperties}
               className={clsx(
                 "relative w-full flex items-center gap-2.5 h-9 pl-3 pr-2.5 rounded-lg text-left transition-colors",

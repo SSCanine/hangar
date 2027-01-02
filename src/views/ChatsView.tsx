@@ -59,10 +59,10 @@ import { PartnerControls, PartnerJoinDialog, PartnerPanel, usePartner, type Part
 import { crew, type CrewShare } from "../lib/crew";
 import { NotesView } from "./NotesView";
 import { NO_THUMBS, ownThumb, projectThumb, type ChatThumbs } from "../lib/chatThumbs";
-import { makeThumb } from "../lib/chatThumbMake";
 import { ChatSearch, ChatSearchButton } from "../components/ChatSearch";
 import { GAP, atEnd, jumpIndex, mineAbove, reopened, topmost, type Jump } from "../lib/chatPlace";
 import { calmMotion } from "../lib/appearance";
+import { openPictures } from "../components/PictureLibrary";
 
 /** Terminals kept alive while you switch; the oldest detaches past this. */
 const MAX_LIVE = 6;
@@ -1504,20 +1504,14 @@ export function ChatsView() {
   }, [all, q, only, chatColors]);
 
   /** Lets you pick a picture for this chat, or for every chat in its project folder. */
-  async function pickPicture(scope: "chat" | "project", c: ChatSession) {
-    if (!inTauri) return toast("Pictures are set in the Hangar app.", "bad");
-    try {
-      const file = await pickFolder({
-        multiple: false,
-        directory: false,
-        title: scope === "chat" ? `Picture for "${c.name || c.id}"` : `Picture for every chat of ${projectOf(projects, c)?.name ?? folderName(c.cwd)}`,
-        filters: [{ name: "Pictures", extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"] }],
-      });
-      if (typeof file !== "string") return;
-      setThumbs(await api.chatThumbSet(scope, scope === "chat" ? c.session_id || c.id : pictureFolder(c), await makeThumb(file)));
-    } catch (e) {
-      toast(errText(e), "bad");
-    }
+  function pickPicture(scope: "chat" | "project", c: ChatSession) {
+    const folder = pictureFolder(c);
+    openPictures({
+      scope,
+      key: scope === "chat" ? c.session_id || c.id : folder,
+      name: scope === "chat" ? c.name || c.id : (projectOf(projects, c)?.name ?? folderName(folder)),
+      onDone: () => void api.chatThumbsGet().then(setThumbs, (e) => toast(errText(e), "bad")),
+    });
   }
 
   function clearPicture(scope: "chat" | "project", c: { id: string; session_id: string; cwd: string }) {
@@ -1532,8 +1526,8 @@ export function ChatsView() {
     const folder = pictureFolder(c);
     const proj = projectThumb(thumbs, { ...c, cwd: folder });
     return [
-      { label: own ? "Change this chat's picture…" : "Picture for this chat…", icon: ImagePlus, onClick: () => void pickPicture("chat", c) },
-      !!folder && { label: proj ? "Change the project's picture…" : "Picture for the whole project…", icon: FolderOpen, hint: projectOf(projects, c)?.name ?? folderName(folder), onClick: () => void pickPicture("project", c) },
+      { label: own ? "Change this chat's picture…" : "Picture for this chat…", icon: ImagePlus, onClick: () => pickPicture("chat", c) },
+      !!folder && { label: proj ? "Change the project's picture…" : "Picture for the whole project…", icon: FolderOpen, hint: projectOf(projects, c)?.name ?? folderName(folder), onClick: () => pickPicture("project", c) },
       "-",
       { label: "Take off this chat's picture", icon: X, disabled: !own, onClick: () => clearPicture("chat", c) },
       !!folder && { label: "Take off the project's picture", icon: X, disabled: !proj, onClick: () => clearPicture("project", c) },
@@ -1638,12 +1632,7 @@ export function ChatsView() {
     if (kept) void setColor(from, null).then(() => setColor(r, kept.id));
     if (old?.claude_name !== undefined) void setName(from, "").then(() => setName(r, old.name));
     const pic = old && ownThumb(thumbs, old);
-    if (pic && inTauri) {
-      void makeThumb(pic)
-        .then((data) => api.chatThumbSet("chat", r.session_id || r.id, data))
-        .then(() => clearPicture("chat", old))
-        .catch(() => {});
-    }
+    if (pic && inTauri) void api.chatThumbMove([old.session_id, old.id], r.session_id || r.id).then(setThumbs, () => {});
     detach(oldId);
     split.renameChat(oldId, r.id);
     setSel((s) => (s === oldId ? r.id : s));
@@ -2177,7 +2166,7 @@ export function ChatsView() {
               colorOf={(c) => colorOf(chatColors, c)}
               onOpen={(c) => select(c.id)}
               onMenu={(e, c) => openMenu(e, chatMenu(c))}
-              onPicture={(c) => void pickPicture("chat", c)}
+              onPicture={(c) => pickPicture("chat", c)}
             />
           )}
           {finding && (

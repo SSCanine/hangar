@@ -13,6 +13,7 @@ import { RoomAlerts } from "./components/RoomAlerts";
 import { PartnerAlerts } from "./components/CrewPartner";
 import { AssistViewer } from "./components/AssistViewer";
 import { ContextMenu } from "./components/ContextMenu";
+import { PictureHost } from "./components/PictureLibrary";
 import { CloseSession } from "./components/CloseSession";
 import { HomeView } from "./views/HomeView";
 import { ThemeView } from "./views/ThemeView";
@@ -346,6 +347,7 @@ export default function App() {
       <InboxPanel />
       <ConversationModal />
       <ToolEditor />
+      <PictureHost />
       <CloseSession />
       <WhatsNew />
       <ConfirmDialog />

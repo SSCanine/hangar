@@ -2,6 +2,8 @@ import { useStore, toolById } from "../lib/store";
 import { useShallow } from "zustand/react/shallow";
 import { ToolRow } from "../components/ToolRow";
 import { ThemeMark } from "../components/Picture";
+import { pictureMenu } from "../components/PictureLibrary";
+import { openMenu } from "../components/ContextMenu";
 import { listedTools } from "../lib/partof";
 import type { Tool } from "../lib/types";
 
@@ -63,6 +65,7 @@ export function HomeView() {
               <button
                 key={th.id}
                 onClick={() => go({ type: "theme", id: th.id })}
+                onContextMenu={(e) => openMenu(e, [pictureMenu("theme", th.id, th.name)])}
                 className="flex items-center gap-2.5 h-11 px-3 rounded-xl border border-line hover:border-transparent text-left transition-colors"
                 style={{ background: `color-mix(in srgb, ${th.color} ${live ? 11 : 5}%, transparent)` }}
               >

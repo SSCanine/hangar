@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errText, type ChatMode } from "../lib/api";
 import { ensureRunning } from "../lib/actions";
 import { AppearanceCard } from "../components/AppearanceCard";
+import { PicturesCard } from "../components/PictureLibrary";
 import { RemoteCard } from "../components/RemoteCard";
 import { SessionsPanelCard } from "../components/SessionsPanelCard";
 import { VoiceDevices } from "../../packages/core/VoiceDevicePicker";
@@ -265,6 +266,7 @@ export function SettingsView() {
         </Card>
         <UpdatesCard />
         <AppearanceCard />
+        <PicturesCard />
         <RemoteCard />
 
         <Card icon={<MessagesSquare size={18} className="text-gold" />} title="Chat permissions and workspace">

@@ -11,6 +11,8 @@ import { ChatSpeaker } from "./Reading";
 import { imageUrl } from "../lib/chatImages";
 import { byProject, groupColor, type ChatProject, type ChatProjects } from "../lib/chatProjects";
 import type { ChatSession } from "../lib/types";
+import { PictureImg } from "./Picture";
+import { useLibrary } from "../lib/pictures";
 import { PixelFlame } from "./PixelFlame";
 
 export type StageId = "needs" | "working" | "idle" | "done";
@@ -67,11 +69,12 @@ function usePictureUrl(path?: string): string {
 /** A chat's picture as a square tile; without one, the stage's icon on a quiet tile. */
 export function ChatThumb({ path, stage, size, className }: { path?: string; stage: StageId; size: number; className?: string }) {
   const url = usePictureUrl(path);
+  const moving = useLibrary((l) => (path ? l.moving[path] : undefined));
   const s = STAGES[stage];
   const Icon = s.icon;
   return (
     <span className={clsx("relative shrink-0 grid place-items-center overflow-hidden bg-night", className)} style={{ width: size, height: size }}>
-      {url ? <img src={url} alt="" draggable={false} className="w-full h-full object-cover" /> : <Icon size={Math.round(size * 0.42)} style={{ color: s.hex }} className={stage === "done" ? "opacity-70" : undefined} />}
+      {url ? <PictureImg src={url} moving={moving} className="w-full h-full object-cover" /> : <Icon size={Math.round(size * 0.42)} style={{ color: s.hex }} className={stage === "done" ? "opacity-70" : undefined} />}
     </span>
   );
 }
