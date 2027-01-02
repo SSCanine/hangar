@@ -11,6 +11,12 @@ export interface NewsItem {
 
 export const NEWS: NewsItem[] = [
   {
+    id: "duet-board",
+    date: "2027-01-02",
+    title: "All your Duet cards in one list",
+    text: "With Duet switched on in Settings, Chats has a Duet cards button. It lists the cards from every chat by where they stand. Open the chat a card is from, mark it done, or hide it.",
+  },
+  {
     id: "tokens-page",
     date: "2027-01-02",
     title: "See what each project and chat used",

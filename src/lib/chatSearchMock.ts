@@ -5,6 +5,9 @@ import { searchWords, type SaidAt, type SearchChat, type SearchFound, type Who }
 type Said = Omit<SaidAt, "n">;
 const turns = (day: string, ...texts: string[]): Said[] => texts.map((text, i) => ({ role: i % 2 ? "assistant" : "user", at: `${day}T10:0${i}:00.000Z`, text }));
 
+const DUET_ONE = "This suits Duet:\n\n```duet\ntitle: Compare trains to the coast\nwhy: several sites to look through\n\nFind trains for a weekend in May, with price and travel time.\n```";
+const DUET_TWO = "Two more:\n\n```duet\ntitle: Quiet places to stay\nwhy: reading reviews takes a while\n\nFind three quiet guest houses near the beach.\n```\n\n```duet\ntitle: Draft a question about bikes\n\nWrite an email asking whether the train takes bikes.\n```";
+
 function chats(): { chat: Omit<SearchChat, "hits" | "total" | "last_at">; said: Said[] }[] {
   const chat = (key: string, title: string, more: Partial<SearchChat>) => ({ key, session_id: key, title, cwd: "D:\\Projects\\garden", engine: "claude" as const, place: "open" as const, ...more });
   const listed = "a1b2c3d4-0000-4000-8000-000000000001";
@@ -14,6 +17,7 @@ function chats(): { chat: Omit<SearchChat, "hits" | "total" | "last_at">; said: 
     { chat: chat("terminal", "garden planner list", {}), said: turns("2025-11-03", "Can the plant list get a search too?", "Yes. It filters by name and by month.") },
     { chat: chat("codex-other", "Lights for the garden", { engine: "codex", place: "other" }), said: turns("2026-01-02", "Where should the lantern go?", "By the pond: the list of paths shows both pass it.", "And in winter?", "Keep it there; it is dark by five.") },
     { chat: chat("archived", "seed list", { place: "archived" }), said: turns("2025-12-20", "Make a list of seeds to order.", "Here is the list: peas, kale and marigolds.") },
+    { chat: chat("duet", "trip to the coast", { cwd: "D:\\Projects\\trip" }), said: turns("2026-01-02", "Find me a way to get there.", DUET_ONE, "And somewhere to stay?", DUET_TWO) },
     { chat: chat("note:1", "old build cleanup", { place: "note" }), said: [{ role: "note", at: "", text: "- Asked for a list of old builds\n- 14 folders went to the Recycle Bin\n- Nothing left open" }] },
   ];
 }
@@ -36,4 +40,11 @@ export function mockSearch(query: string, who: Who): SearchFound {
 export function mockSaid(key: string, n: number, before: number, after: number): SaidAt[] {
   const said = chats().find((c) => c.chat.key === key)?.said ?? [];
   return said.map((s, i) => ({ ...s, n: i })).slice(Math.max(0, n - before), n + after + 1);
+}
+
+export function mockDuetChats(): SearchChat[] {
+  return chats().flatMap(({ chat, said }) => {
+    const hits = said.map((s, n) => ({ n, role: s.role, at: s.at, snippet: s.text })).filter((h) => h.role === "assistant" && h.snippet.includes("```duet"));
+    return hits.length ? [{ ...chat, hits, total: hits.length, last_at: hits[0].at }] : [];
+  });
 }

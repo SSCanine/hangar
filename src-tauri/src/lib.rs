@@ -19,6 +19,7 @@ mod dot_mail;
 mod closeout;
 mod combo;
 mod crew_app;
+mod duet_log;
 mod fsx;
 mod gcal;
 mod handoffs;
@@ -256,6 +257,9 @@ pub fn run() {
             chats::chats_archived,
             chat_search::chat_search,
             chat_search::chat_search_said,
+            chat_search::chat_search_duet,
+            duet_log::duet_log_get,
+            duet_log::duet_log_put,
             chats::chats_default_model,
             chat_thumbs::chat_thumbs_get,
             chat_thumbs::chat_thumb_set,

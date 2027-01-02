@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_LOG, accountFor, cleanSettings, duetId, duetMessage, mark, needsDefault, parseDuet, parseLog, pullMessage, type DuetSettings } from "../src/lib/duetCore.ts";
+import type { SearchChat } from "../src/lib/chatSearchCore.ts";
+import { accountFor, boardCards, cardsIn, changed, cleanSettings, duetBlocks, duetId, duetMessage, facts, matching, needsDefault, parseDuet, parseLog, pullMessage, stageOf, type DuetSettings } from "../src/lib/duetCore.ts";
 
 const WORK = { label: "Work", email: "work@example.com" };
 const HOME = { label: "Home", email: "home@example.com" };
@@ -66,13 +67,32 @@ test("settings are cleaned: blanks and repeats dropped, default kept only when i
   assert.equal(cleanSettings(null).enabled, false);
 });
 
-test("the log survives bad storage and keeps only the newest entries", () => {
+test("the log survives bad storage, and what was found never replaces what is known", () => {
   assert.deepEqual(parseLog(null), {});
   assert.deepEqual(parseLog("not json"), {});
-  let log = mark({}, "a", { sent: 1 });
-  log = mark(log, "a", { pulled: 2, account: "w" });
+  const log = changed({ a: { sent: 1 } }, { a: { pulled: 2, account: "w" } });
   assert.deepEqual(log.a, { sent: 1, pulled: 2, account: "w" });
-  for (let i = 0; i < MAX_LOG + 5; i++) log = mark(log, `k${i}`, { sent: 10 + i });
-  assert.equal(Object.keys(log).length, MAX_LOG);
-  assert.equal(log.a, undefined);
+  assert.deepEqual(changed(log, { a: { pulled: null } }).a, { sent: 1, account: "w" });
+  assert.deepEqual(changed(log, { a: { sent: 9, title: "T" }, b: { at: 3 } }, true), { a: { sent: 1, pulled: 2, account: "w", title: "T" }, b: { at: 3 } });
+});
+
+test("cards are read out of a message, examples inside other code blocks are not", () => {
+  const text = "One:\n```duet\ntitle: A\nDo a.\n```\nHow it looks:\n````markdown\n```duet\nexample\n```\n````\n~~~duet\nDo b.\n~~~\n```duet\nnever closed";
+  assert.deepEqual(duetBlocks(text), ["title: A\nDo a.", "Do b."]);
+});
+
+test("the board lists every card once, keeps cards whose chat is gone, and filters", () => {
+  const chat = (session_id: string, title: string, snippet: string): SearchChat => ({
+    key: session_id, session_id, title, cwd: "D:\\Work", engine: "claude", place: "open", last_at: "", total: 1, hits: [{ n: 1, role: "assistant", at: "2026-01-02T10:00:00Z", snippet }],
+  });
+  const card = "```duet\ntitle: Trains\nwhy: many sites\nCompare trains.\n```";
+  const found = cardsIn([chat("new", "resumed", card), chat("old", "first", card)]);
+  const id = duetId("Compare trains.");
+  const log = changed({ [id]: { sent: 5 }, gone11: { sent: 1, pulled: 2, title: "Hotels", chat: "trip" } }, facts(found), true);
+  const cards = boardCards(log, found);
+  assert.deepEqual(cards.map((c) => [c.id, c.state.title, c.from?.chat.title, stageOf(c.state)]), [[id, "Trains", "resumed", "sent"], ["gone11", "Hotels", undefined, "pulled"]]);
+  assert.deepEqual(matching(cards, "many TRAINS").map((c) => c.id), [id]);
+  assert.deepEqual(matching(cards, "trip").map((c) => c.id), ["gone11"]);
+  assert.equal(stageOf({ sent: 1, pulled: 2, done: 3 }), "done");
+  assert.equal(stageOf(undefined), "ready");
 });

@@ -317,3 +317,18 @@ fn odd_lines_do_not_stop_the_reading() {
     );
     assert_eq!(w.run(&mut Index::default(), "llama", "").0.chats[0].total, 2);
 }
+
+#[test]
+fn duet_cards_are_found_where_the_assistant_wrote_them() {
+    let w = World::new("duet");
+    let card = "Two cards:\n```duet\ntitle: Trains\nCompare trains.\n```";
+    write(&w.claude(1), &[user("2026-01-01T10:00:00Z", "show me a ```duet block"), claude("2026-01-01T10:01:00Z", card)]);
+    write(&w.claude(2), &[user("2026-01-02T10:00:00Z", "hello"), claude("2026-01-02T10:01:00Z", "no card here")]);
+    let mut index = Index::default();
+    let srcs = claude_sources(&w.projects(), &w.archive());
+    index.refresh(&w.cache(), &srcs);
+    let found = with_cards(&index, &srcs);
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].session_id.clone(), found[0].title.as_str(), found[0].hits.len()), (id(1), "show me a ```duet block", 1));
+    assert_eq!((found[0].hits[0].n, found[0].hits[0].snippet.as_str()), (1, card));
+}
