@@ -11,6 +11,36 @@ export interface NewsItem {
 
 export const NEWS: NewsItem[] = [
   {
+    id: "search-all-chats",
+    date: "2027-01-02",
+    title: "Search everything said in your chats",
+    text: "Search all chats on the Chats page (Ctrl Shift F there, or Ctrl K anywhere) finds a word in every Claude and Codex chat on this PC and opens the chat at that message. The Chats page also comes back where you left it, and Settings > Appearance can list your open chats in the side panel.",
+  },
+  {
+    id: "notifications-page",
+    date: "2027-01-02",
+    title: "One page for everything that wants you",
+    text: "Notifications lists finished and waiting chats, calendar reminders, Crew, tools that stopped and more. Pick a sound, volume, mute and Windows notification for each kind, set quiet hours, or go quiet for an hour. Codex chats and reminders can make a sound now too.",
+  },
+  {
+    id: "google-calendar",
+    date: "2027-01-02",
+    title: "Your Google Calendar, read only",
+    text: "Calendar > Connect Google walks you through a one-time setup with your own Google account. Your events then show next to the ones you add in Hangar. Nothing is written to Google.",
+  },
+  {
+    id: "handoffs",
+    date: "2027-01-02",
+    title: "Go on with older work from a note",
+    text: "Handoffs lists notes from folders you pick. Start fills in a new chat with the note, and you press send.",
+  },
+  {
+    id: "picture-library",
+    date: "2027-01-02",
+    title: "A library for your pictures",
+    text: "Settings > Pictures keeps the pictures you add. Crop them and use them for chats, projects, tools and themes. Animated ones keep moving.",
+  },
+  {
     id: "start-with-hangar",
     date: "2027-01-02",
     title: "Tools can start with Hangar",
@@ -20,7 +50,7 @@ export const NEWS: NewsItem[] = [
     id: "own-pictures",
     date: "2027-01-02",
     title: "Your own pictures for tools and themes",
-    text: "Put small PNG files in registry/pictures and they show in the sidebar, on Home, on theme pages and in search. They stay on your PC.",
+    text: "Right-click a tool or a theme and choose Picture. It shows in the sidebar, on Home, on theme pages and in search, and stays on your PC.",
   },
   {
     id: "codex-close-paths",

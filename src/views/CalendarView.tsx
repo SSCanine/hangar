@@ -50,16 +50,19 @@ export function CalendarAlerts() {
     return ()=>{clearInterval(timer);window.removeEventListener("focus",tick);};
   },[]);
   useEffect(watchGoogle,[]);
-  const own = useEvents(), google = useGoogleEvents(), marks = useGoogleMarks(), alerts = useGcal()?.alerts;
+  const own = useEvents(), google = useGoogleEvents(), marks = useGoogleMarks(), synced = useGcal(), alerts = synced?.alerts;
   const pending = [
-    ...due(own,now).map(e=>({key:`${e.id}:${e.snooze ?? e.start-(e.remind ?? 0)*60000}`,title:e.title,start:e.start,when:new Date(e.start).toLocaleString(),change:(c:{dismissed?:boolean;snooze?:number})=>void save({...e,...c})})),
+    ...due(own,now).map(e=>({key:`own:${e.id}:${e.snooze ?? e.start-(e.remind ?? 0)*60000}`,title:e.title,start:e.start,when:new Date(e.start).toLocaleString(),change:(c:{dismissed?:boolean;snooze?:number})=>void save({...e,...c})})),
     ...(alerts ? dueGoogle(google,own,marks,now) : []).map(e=>({key:`google:${e.key}:${marks[e.key]?.snooze ?? ""}`,title:e.title,start:e.start,when:googleWhen(e)+" · Google",change:(c:{dismissed?:boolean;snooze?:number})=>markGoogle(e,c)})),
   ].sort((a,b)=>a.start-b.start);
   // Snoozed = a new moment, so it is announced again.
   const waiting = pending.map(e=>({kind:"calendar" as const, key:"calendar:"+e.key, title:e.title, text:e.when,
     open:{to:"calendar" as const, id:localDay(new Date(e.start))}}));
   const keys = waiting.map(w=>w.key).join();
-  useEffect(()=>syncNotices("calendar:",waiting),[keys]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sync = (sort:string)=>syncNotices(sort,waiting.filter(w=>w.key.startsWith(sort)));
+  useEffect(()=>sync("calendar:own:"),[keys]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Until Google's copies are loaded, nothing is known about them: no reminder counts as dealt with.
+  useEffect(()=>{ if (synced) sync("calendar:google:"); },[keys,!synced]); // eslint-disable-line react-hooks/exhaustive-deps
   const first = pending[0];
   if (!first) return null;
   return <aside role="status" className="fixed bottom-5 right-5 z-50 w-80 max-w-[90vw] p-4 rounded-2xl border border-gold/50 shadow-xl bg-panel">

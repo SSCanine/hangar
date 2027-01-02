@@ -613,7 +613,11 @@ impl Desk {
         self.cancel();
         let token = {
             let _held = self.file.lock().await;
-            let old = self.load().unwrap_or_default();
+            if std::fs::read(&self.path).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
+                return Err("Couldn't read the saved Google sign-in. Try again in a moment.".into());
+            }
+            // A sign-in that can't be opened can't be ended at Google from here either.
+            let (old, lost) = self.load().map_or_else(|_| (Vault::default(), true), |v| (v, false));
             // The sign-in is a key, not the person's work: it goes for good, never to the Recycle Bin.
             match old.client.filter(|_| !all) {
                 Some(client) => self.save(&Vault { client: Some(client), alerts: true, ..Default::default() })?,
@@ -622,14 +626,17 @@ impl Desk {
                     _ => {}
                 },
             }
-            old.refresh
+            (!lost).then_some(old.refresh)
         };
+        let Some(token) = token else { return Ok(NOT_TOLD.into()) };
         if token.is_empty() || self.revoke(&token).await.is_ok() {
             return Ok(String::new());
         }
-        Ok("Removed from this PC, but Google couldn't be told. Remove the access at myaccount.google.com/connections.".into())
+        Ok(NOT_TOLD.into())
     }
 }
+
+const NOT_TOLD: &str = "Removed from this PC, but Google couldn't be told. Remove the access at myaccount.google.com/connections.";
 
 /// Waits for the browser to come back with Google's one-time code.
 fn wait(listener: std::net::TcpListener, state: &str, wanted: impl Fn() -> bool) -> Result<String, String> {

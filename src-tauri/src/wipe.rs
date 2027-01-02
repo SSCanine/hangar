@@ -559,7 +559,9 @@ pub fn wipe_folder(folder: &Path, root: &Path, notes: &Path, ask: &dyn Fn(&str) 
 
 /// Wipes a folder `chats::done_blocking` just archived (Close uses this after ending the session).
 pub fn wipe_archived(folder: &str) -> Result<Wiped, String> {
-    wipe_folder(Path::new(folder), &archive_root(), &notes_dir(), &ask_haiku)
+    let done = wipe_folder(Path::new(folder), &archive_root(), &notes_dir(), &ask_haiku);
+    crate::chat_search::tidy_soon();
+    done
 }
 
 /// Done & wipe from the Chats panel: plain Done (stop, archive), then wipe the archive folder.
@@ -648,6 +650,7 @@ pub async fn chats_wipe_archived(app: tauri::AppHandle, folders: Vec<String>) ->
             let _ = app.emit("hangar://wipe", Progress { done: i + 1, total, folder: f.clone(), error, freed });
             out.push(r);
         }
+        crate::chat_search::tidy_soon();
         Ok(out)
     })
     .await

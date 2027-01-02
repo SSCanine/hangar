@@ -11,6 +11,10 @@ const FOLD_KEY = "hangar.pastChats.open";
 
 export const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
 
+/** A note marked done on the Handoffs page is in the "done" folder next to where it was. */
+const showNote = (note: string) =>
+  api.revealPath(note).catch((err) => api.revealPath(note.replace(/([\\/])([^\\/]+)$/, "$1done$1$2")).catch(() => Promise.reject(err)));
+
 /**
  * Chats finished with Done & wipe: the name, date and short note kept of each, so an old chat
  * stays findable after its files are gone. Searched with the Chats list's own search box.
@@ -55,7 +59,7 @@ export function PastChats({ q, reloadKey, dense }: { q: string; reloadKey: numbe
                 onContextMenu={(e) =>
                   openMenu(e, [
                     { label: "Copy the note", icon: Copy, onClick: () => copyText(`${r.name || r.id} (${r.date})\n${r.text}`, "Note copied") },
-                    r.note && { label: "Show the note file", icon: FileText, onClick: () => void api.revealPath(r.note).catch((err) => toast(errText(err), "bad")) },
+                    r.note && { label: "Show the note file", icon: FileText, onClick: () => void showNote(r.note).catch((err) => toast(errText(err), "bad")) },
                     r.session_id && { label: "Copy session id", icon: Copy, onClick: () => copyText(r.session_id, "Session id copied") },
                   ])
                 }

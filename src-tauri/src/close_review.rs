@@ -288,6 +288,7 @@ pub(crate) fn recycle_transcript(path: &Path) -> Result<(), String> {
     crate::bin::fits(crate::bin::Measured { bytes, longest: crate::bin::path_len(path) }, Some(available))?;
     recycle_only(path)?;
     if path.try_exists().unwrap_or(true) { return Err("Transcript recycling was not confirmed.".into()); }
+    crate::chat_search::tidy_soon();
     Ok(())
 }
 

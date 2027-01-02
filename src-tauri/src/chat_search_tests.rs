@@ -256,7 +256,7 @@ fn codex_chats_hangar_did_not_start_are_marked_and_listed_once() {
     assert!(search(&index, &srcs, &[], "lighthouse", "claude").chats.is_empty());
 }
 
-/// Both accounts pointing at one folder through a link, as `mklink /J` makes it.
+/// Two accounts that share one folder.
 #[cfg(windows)]
 #[test]
 fn two_accounts_linked_to_one_folder_list_a_chat_once() {

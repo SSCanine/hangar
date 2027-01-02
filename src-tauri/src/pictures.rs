@@ -350,7 +350,7 @@ impl Dirs {
 type Remove<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
 
 fn recycle(p: &Path) -> Result<(), String> {
-    trash::delete(p).map_err(|e| format!("The Recycle Bin didn't take the picture, so it stays: {e}"))
+    crate::voice_keep::to_bin(p, &mut crate::bin::room(p))
 }
 
 fn checked(b: &[u8]) -> Result<picture_clean::Clean, String> {

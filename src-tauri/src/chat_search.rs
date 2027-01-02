@@ -416,8 +416,10 @@ fn gone(path: &str) -> bool {
 /// Copies of chats that no longer exist go to the Recycle Bin (left in place if it refuses).
 #[cfg(not(test))]
 fn discard(files: &[PathBuf]) {
-    if !files.is_empty() {
-        let _ = trash::delete_all(files);
+    let Some(first) = files.first() else { return };
+    let mut room = crate::bin::room(first);
+    for f in files {
+        let _ = crate::voice_keep::to_bin(f, &mut room);
     }
 }
 
@@ -604,6 +606,12 @@ impl Index {
 /// Lets go of the copies of chats that are gone, for when nobody searches.
 pub fn tidy() {
     tidy_in(&cache_dir());
+}
+
+/// The same, in the background, right after a chat was wiped or closed.
+pub fn tidy_soon() {
+    #[cfg(not(test))]
+    std::thread::spawn(tidy);
 }
 
 fn tidy_in(dir: &Path) {
