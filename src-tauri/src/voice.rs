@@ -7,7 +7,7 @@
 //! - Speech: Hangar's CPU speech server (stt/stt_server.py, /listen/*) records the mic and
 //!   streams live text; the final pass is the more accurate model. Another server with the
 //!   same /listen endpoints can be set in Settings.
-//! - Where it goes: the chat that is open in Hangar when you start to talk. With "New chat" open
+//! - Where it goes: the chat you name ("tell garden planner to ...", voice_address.rs), else the chat that is open in Hangar when you start to talk. With "New chat" open
 //!   the words land in its message box. With no chat open: the one you had open last, else the
 //!   one you were last in (recent.rs). "Never mind" cancels.
 //! - After a short countdown it is sent. Pressing the key again during the countdown cancels.
@@ -17,7 +17,7 @@
 //!   shows the live words, then where they are going, with the countdown.
 
 use crate::recent::{self, Candidate};
-use crate::{chats, combo, tools, voice_keep as keep};
+use crate::{chats, combo, tools, voice_address as address, voice_keep as keep};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -38,6 +38,8 @@ const RELEASE_TAIL_MS: u64 = 300;
 /// Hands-free gives up if nothing was said in this long.
 const NOTHING_SAID: Duration = Duration::from_secs(8);
 const MAX_LISTEN: Duration = Duration::from_secs(120);
+/// The shortest countdown for a chat that was named, also when Settings says "Right away".
+const NAMED_DELAY_MS: u64 = 1500;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -54,6 +56,8 @@ pub struct VoiceSettings {
     pub mic: String,
     /// How long the countdown shows where the message is going before it is sent.
     pub send_delay_ms: u64,
+    /// "Tell garden planner to ..." goes to the chat with that name.
+    pub by_name: bool,
     /// Hands-free mode stops after this much quiet once you have spoken.
     pub auto_stop_ms: u64,
     /// Read the reply aloud (brief) when a chat you spoke to answers.
@@ -83,6 +87,7 @@ impl Default for VoiceSettings {
             server: DEFAULT_SERVER.into(),
             mic: String::new(),
             send_delay_ms: 2500,
+            by_name: true,
             auto_stop_ms: 1600,
             read_back: true,
             sounds: true,
@@ -237,6 +242,9 @@ impl OnScreen {
     }
 }
 
+/// Chats by name; None = it can't take a message (chats::links::current_by_name).
+type ByName = Vec<(String, Option<Candidate>)>;
+
 #[derive(Default)]
 struct Inner {
     m: Machine,
@@ -249,6 +257,8 @@ struct Inner {
     take: String,
     /// The live words so far.
     rough: String,
+    /// The current chats by name, looked up as this recording began.
+    by_name: ByName,
     /// A voice call in a chat is on (packages/core/VoiceLink.tsx).
     call_on: bool,
     /// The stop key, while Hangar holds it.
@@ -914,6 +924,7 @@ pub fn on_hotkey(app: &AppHandle, state: ShortcutState) {
             Do::Listen(_) => {
                 i.aim = i.on_screen.clone();
                 i.rough.clear();
+                i.by_name.clear();
                 i.take = if i.settings.keep_days == 0 { String::new() } else { keep::new_id() };
             }
             Do::Cancel(_) => dropped = std::mem::take(&mut i.take),
@@ -1035,7 +1046,13 @@ async fn listen(app: AppHandle, gen: u64) {
         return;
     }
     let (vocab, fixes) = vocabulary(&s.vocabulary);
-    let hot = hotwords(&vocab, &recent::gather(&app, 8).await);
+    let (recent, by_name) = tokio::join!(recent::gather(&app, 8), chats_by_name(&app, s.by_name));
+    let hot = hotwords(&vocab, &by_name, &recent);
+    with(&app, |i| {
+        if i.m.gen == gen {
+            i.by_name = by_name.clone();
+        }
+    });
     let c = match http() {
         Ok(c) => c,
         Err(e) => return fail(&app, gen, e).await,
@@ -1081,11 +1098,12 @@ async fn listen(app: AppHandle, gen: u64) {
         if with(&app, |i| i.m.gen != gen || i.m.phase != Phase::Listening) {
             return;
         }
+        let words = st["text"].as_str().unwrap_or("").to_string();
+        let named = addressed(&words, &by_name).map(|(c, _)| recent::label_for(&c));
         hud(&app, json!({
             "phase": "listening", "gen": gen, "hands_free": hands_free,
-            "text": st["text"], "level": st["level"], "seconds": st["seconds"], "device": st["device"], "label": label,
+            "text": words, "level": st["level"], "seconds": st["seconds"], "device": st["device"], "label": named.as_ref().unwrap_or(&label),
         }));
-        let words = st["text"].as_str().unwrap_or("").to_string();
         if !words.is_empty() {
             with(&app, |i| {
                 if i.m.gen == gen {
@@ -1172,13 +1190,19 @@ async fn finish(app: AppHandle, gen: u64) {
         forget(&app, &take);
         return;
     }
-    // Only looked up when no chat in Hangar says where it goes.
-    let last = with(&app, |i| i.last_open.clone());
-    let cands = if aim == OnScreen::Elsewhere && last.is_none() { recent::gather(&app, 12).await } else { Vec::new() };
+    let (last, by_name) = with(&app, |i| (i.last_open.clone(), i.by_name.clone()));
+    let named = addressed(&text, &by_name);
+    // Only looked up when nothing else says where it goes.
+    let cands = if named.is_none() && aim == OnScreen::Elsewhere && last.is_none() { recent::gather(&app, 12).await } else { Vec::new() };
     if !current(&app, gen) {
         return;
     }
-    let target = match route(&text, &aim, last.as_ref(), &cands) {
+    let by_its_name = named.is_some();
+    let (way, text) = match named {
+        Some((c, message)) => (if called_off(&text, &message) { Route::Cancel } else { Route::Reply(c) }, message),
+        None => (route(&text, &aim, last.as_ref(), &cands), text),
+    };
+    let target = match way {
         Route::Cancel => {
             set_idle(&app, gen);
             sound(&app, "cancel");
@@ -1203,11 +1227,17 @@ async fn finish(app: AppHandle, gen: u64) {
     let Some(delay) = with(&app, |i| {
         (i.m.gen == gen).then(|| {
             i.m.phase = Phase::Countdown;
-            i.settings.send_delay_ms
+            // A chat you didn't pick on the screen is always named before it gets anything.
+            if by_its_name { i.settings.send_delay_ms.max(NAMED_DELAY_MS) } else { i.settings.send_delay_ms }
         })
     }) else {
         return;
     };
+    if by_its_name {
+        // Stopped now, it is still a message for that chat.
+        let (to, words) = (target.clone(), text.clone());
+        jot(&app, &take, move |d, id| keep::change(d, id, |k| (k.to, k.text, k.named) = (Some(to), words, true)));
+    }
     hud(&app, json!({"phase": "countdown", "gen": gen, "text": text, "label": label, "ms": delay}));
     let until = Instant::now() + Duration::from_millis(delay);
     while Instant::now() < until {
@@ -1280,6 +1310,31 @@ pub fn route(text: &str, aim: &OnScreen, last: Option<&Candidate>, cands: &[Cand
     }
 }
 
+/// The current chats by name; none when that is off.
+async fn chats_by_name(app: &AppHandle, on: bool) -> ByName {
+    if !on {
+        return Vec::new();
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || chats::links::current_by_name(&app)).await.unwrap_or_default()
+}
+
+/// The chat a message names, and the message without the name. None: it goes where it always went, with
+/// every word.
+fn addressed(text: &str, chats: &ByName) -> Option<(Candidate, String)> {
+    if chats.is_empty() || !address::starts(text) {
+        return None;
+    }
+    let names: Vec<String> = chats.iter().map(|(n, _)| n.clone()).collect();
+    let hit = address::find(text, &names)?;
+    Some((chats[hit.index].1.clone()?, hit.message))
+}
+
+/// "Tell garden planner, never mind" ends it. "Tell garden planner to stop" is for the chat.
+fn called_off(text: &str, message: &str) -> bool {
+    is_cancel(message) && !text.to_lowercase().ends_with(&format!(" to {}", message.to_lowercase()))
+}
+
 async fn send(app: &AppHandle, c: &Candidate, text: &str) -> Result<String, String> {
     let id = if c.id.is_empty() { c.session_id.clone() } else { c.id.clone() };
     let name = if c.title.is_empty() { c.project.clone() } else { c.title.clone() };
@@ -1331,9 +1386,11 @@ pub fn vocabulary(own: &[String]) -> (Vec<String>, Vec<(String, String)>) {
     (names, fixes)
 }
 
-/// The hint list for the recognizer: the vocabulary, then recent chats' project names.
-pub fn hotwords(vocab: &[String], cands: &[Candidate]) -> String {
+/// The hint list for the recognizer: the vocabulary, the chats you can name (long names are the start of
+/// a first message, which nobody says), then recent chats' project names.
+fn hotwords(vocab: &[String], by_name: &ByName, cands: &[Candidate]) -> String {
     let mut words: Vec<String> = vocab.to_vec();
+    words.extend(by_name.iter().filter(|(n, to)| to.is_some() && n.split_whitespace().count() <= 4).map(|(n, _)| n.trim().to_string()).filter(|n| !n.is_empty()));
     words.extend(cands.iter().map(|c| c.project.clone()).filter(|p| !p.is_empty()));
     let mut seen = std::collections::HashSet::new();
     words.retain(|w| seen.insert(w.to_lowercase()));
@@ -1551,7 +1608,8 @@ mod tests {
         let s = parse_settings(r#"{"enabled":true,"hotkey":"Ctrl+Alt+K"}"#);
         assert!(s.enabled);
         assert_eq!(s.hotkey, "Ctrl+Alt+K");
-        assert_eq!(s.send_delay_ms, 2500);
+        assert_eq!((s.send_delay_ms, s.by_name), (2500, true));
+        assert!(!parse_settings(r#"{"by_name":false}"#).by_name);
         assert_eq!(s.stop_hotkey, "F9");
         // Someone who already talks with F9 keeps that, and can still save.
         let s = parse_settings(r#"{"enabled":true,"hotkey":"f9"}"#);
@@ -1642,6 +1700,34 @@ mod tests {
         assert_eq!(route("hello", &OnScreen::Elsewhere, None, &[]), Route::NoChat);
     }
 
+    fn chat(id: &str, name: &str) -> (String, Option<Candidate>) {
+        (name.into(), Some(Candidate { id: id.into(), title: name.into(), ..Default::default() }))
+    }
+
+    #[test]
+    fn a_message_goes_to_the_chat_it_names() {
+        let chats = vec![chat("a", "Coupons"), chat("b", "Garden planner"), ("Terminal notes".to_string(), None)];
+        let (to, words) = addressed("Tell garden planner to add a watering day", &chats).unwrap();
+        assert_eq!((to.id.as_str(), words.as_str()), ("b", "Add a watering day"));
+        // Nobody by that name, or one that can't take it: it goes where it always went.
+        assert_eq!(addressed("Tell kitchen remodel to add a shelf", &chats), None);
+        assert_eq!(addressed("Tell terminal notes to add a line", &chats), None);
+        assert_eq!(addressed("Add a watering day", &chats), None);
+        // Turned off: no names are looked up.
+        assert_eq!(addressed("Tell garden planner to add a watering day", &Vec::new()), None);
+        // The same name twice, once in a window Hangar can't write in: unclear.
+        let twice = vec![chat("a", "Atlas"), ("Atlas".to_string(), None)];
+        assert_eq!(addressed("Tell Atlas to run the tests", &twice), None);
+    }
+
+    #[test]
+    fn never_mind_works_after_a_name_too() {
+        assert!(called_off("Tell Atlas, never mind.", "Never mind."));
+        assert!(called_off("Tell Atlas, cancel", "Cancel"));
+        assert!(!called_off("Tell Atlas to stop.", "Stop."));
+        assert!(!called_off("Tell Atlas to run the tests", "Run the tests"));
+    }
+
     #[test]
     fn the_page_reports_in_words_the_app_understands() {
         let v = |j: Value| serde_json::from_value::<OnScreen>(j).unwrap();
@@ -1715,9 +1801,11 @@ mod tests {
 
     #[test]
     fn hotwords_add_recent_projects_and_stay_short() {
-        let h = hotwords(&["Hangar".into()], &[cand("a", "shop"), cand("b", "SHOP"), cand("c", "")]);
+        let h = hotwords(&["Hangar".into()], &Vec::new(), &[cand("a", "shop"), cand("b", "SHOP"), cand("c", "")]);
         assert_eq!(h, "Hangar, shop");
         let many: Vec<String> = (0..200).map(|n| format!("word{n}")).collect();
-        assert!(hotwords(&many, &[]).len() <= 600);
+        assert!(hotwords(&many, &Vec::new(), &[]).len() <= 600);
+        let named = vec![chat("a", "Garden planner"), chat("b", "Please look at why the cart total is wrong"), ("Elsewhere".to_string(), None)];
+        assert_eq!(hotwords(&["Hangar".into()], &named, &[cand("a", "shop")]), "Hangar, Garden planner, shop");
     }
 }

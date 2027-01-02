@@ -1,6 +1,6 @@
 //! Desktop-only continuations and explicit, one-question chat links.
 use super::*;
-use tauri::{AppHandle, Emitter, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 const PRIVATE: &str =
     "Choose an available personal desktop chat. Shared and partner chats cannot exchange messages.";
@@ -81,6 +81,32 @@ pub async fn personal_chats(
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// The current chats by the name they go by in Hangar, each with where a message goes. None: it can't
+/// take one (it runs in another window, or other people read it), but its name still counts when two are
+/// alike.
+pub(crate) fn current_by_name(app: &AppHandle) -> Vec<(String, Option<crate::recent::Candidate>)> {
+    let names = app.path().app_data_dir().map(|d| crate::chat_names::read(&d)).unwrap_or_default();
+    let mut rows = codex_chat::list().unwrap_or_default();
+    if let Ok(agents) = agents_json(false) {
+        rows.extend(build(agents));
+    }
+    rows.into_iter()
+        .filter(|c| c.running)
+        .map(|c| {
+            let name = crate::chat_names::name_of(&names, &c.id, &c.session_id).unwrap_or(&c.name).to_string();
+            let to = allowed(app, &c).then(|| crate::recent::Candidate {
+                project: crate::recent::folder_name(&c.cwd),
+                title: name.clone(),
+                id: c.id,
+                session_id: c.session_id,
+                cwd: c.cwd,
+                ..Default::default()
+            });
+            (name, to)
+        })
+        .collect()
 }
 
 fn transcript(c: &ChatSession) -> Result<Vec<Value>, String> {

@@ -11,6 +11,12 @@ export interface NewsItem {
 
 export const NEWS: NewsItem[] = [
   {
+    id: "voice-by-name",
+    date: "2027-01-02",
+    title: "Say which chat you mean",
+    text: "With the voice hotkey, start with a chat's name: \"tell garden planner to add a day\". The pop-up shows the chat before it sends, and the stop key still holds it back. Turn it off in Settings > Voice hotkey.",
+  },
+  {
     id: "local-voice",
     date: "2027-01-02",
     title: "Talk with a local model",
