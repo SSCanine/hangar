@@ -119,6 +119,25 @@ fn profile_address_requires_a_signed_in_user() {
     assert!(profile_address(&json!({"account":{"type":"chatgpt","email":"  "}})).is_none());
 }
 
+/// Windows writes one file as `C:\dir\file` and as `\\?\C:\dir\file`, and Rust's path comparisons
+/// treat those as different. Returns the plain form, but only when Windows would read the same name:
+/// network, device and volume paths stay as they are, and so does any name the plain form would
+/// read differently (`/`, `.`, `..`, an empty part, or a trailing dot or space).
+fn plain(path: &Path) -> PathBuf {
+    let same = || {
+        let rest = path.to_str()?.strip_prefix(r"\\?\")?;
+        let b = rest.as_bytes();
+        if b.len() < 4 || !b[0].is_ascii_alphabetic() || &b[1..3] != br":\" {
+            return None;
+        }
+        rest[3..]
+            .split('\\')
+            .all(|part| !part.is_empty() && !part.contains(['/', ':']) && !part.ends_with(['.', ' ']))
+            .then(|| PathBuf::from(rest))
+    };
+    same().unwrap_or_else(|| path.to_path_buf())
+}
+
 fn matching_file(home: &Path, thread: &str, metadata: &Value) -> Result<PathBuf, String> {
     let why = "Could not confirm this chat's own idle Codex transcript.";
     if metadata["id"] != thread
@@ -129,9 +148,9 @@ fn matching_file(home: &Path, thread: &str, metadata: &Value) -> Result<PathBuf,
     {
         return Err(why.into());
     }
-    let path = PathBuf::from(metadata["path"].as_str().ok_or(why)?);
+    let path = plain(Path::new(metadata["path"].as_str().ok_or(why)?));
     let parts: Vec<_> = path
-        .strip_prefix(home.join("sessions"))
+        .strip_prefix(plain(home).join("sessions"))
         .map_err(|_| why)?
         .components()
         .collect();
@@ -178,7 +197,8 @@ fn native(chat: &Record, expected: Option<&Native>) -> Result<Option<Native>, St
         return Err("Another chat uses that thread. Both transcripts kept.".into());
     }
     let profile = account(&chat.id).ok_or("Missing account.")?;
-    let home = crate::accounts::codex_home(profile)?;
+    // Also because Windows refuses to recycle a file given in its long form.
+    let home = plain(&crate::accounts::codex_home(profile)?);
     let mut connection = Connection::open(profile)?;
     let params = json!({"threadId":thread});
     let metadata = connection.request("thread/read", params.clone())?;
@@ -224,7 +244,8 @@ fn native(chat: &Record, expected: Option<&Native>) -> Result<Option<Native>, St
     let Some(expected) = expected else {
         return Ok(Some(stamp));
     };
-    if &stamp != expected {
+    // A note saved earlier can hold the other form of the same path.
+    if (&stamp.0, &stamp.1, &stamp.2) != (&plain(&expected.0), &expected.1, &expected.2) {
         return Err("The native transcript changed. Both copies kept.".into());
     }
     crate::codex_meter::preserve(&home, &path)?;
@@ -266,6 +287,7 @@ fn present(path: &Path) -> Result<bool, String> {
 
 fn stage(home: &Path, thread: &str, stamp: &Native) -> Result<&'static str, String> {
     let (path, body, header) = stamp;
+    let (home, path) = (&plain(home), &plain(path));
     let name = path
         .file_name()
         .and_then(|v| v.to_str())
@@ -369,7 +391,7 @@ pub(super) fn close(
     save: impl FnOnce(Option<&str>, CloseStamp) -> Result<String, String>,
     verify: impl FnOnce() -> Result<(), String>,
 ) -> Result<String, String> {
-    let path = file(&chat.id, "jsonl")?;
+    let path = plain(&file(&chat.id, "jsonl")?);
     let prior = retry(chat)?;
     if prior.as_ref().map(|p| p.state).unwrap_or("") != expected {
         return Err("Chat changed. Review again.".into());
@@ -540,4 +562,85 @@ fn refuses_another_session_or_a_live_thread() {
         let metadata = json!({"id":id,"status":{"type":status},"path":home.join("other.jsonl")});
         assert!(matching_file(&home, "test", &metadata).is_err());
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn both_windows_forms_of_a_path_are_the_same_transcript() {
+    let base = std::env::temp_dir().join(format!("forms-{:x}", getrandom::u64().unwrap()));
+    let day = base.join("sessions").join("2026").join("01").join("02");
+    fs::create_dir_all(&day).unwrap();
+    let file = day.join("rollout-fixture-test.jsonl");
+    fs::write(&file, "full").unwrap();
+    let long = |p: &Path| PathBuf::from(format!(r"\\?\{}", p.display()));
+    for home in [base.clone(), long(&base)] {
+        for path in [file.clone(), long(&file)] {
+            let metadata = json!({"id":"test","status":{"type":"idle"},"path":path});
+            // Always the plain form, so two reads and a saved note compare equal.
+            assert_eq!(matching_file(&home, "test", &metadata).unwrap(), file);
+            let note = (path, hash("full"), String::new());
+            assert_eq!(stage(&home, "test", &note).unwrap(), "saved");
+            assert!(stage(&home, "other", &note).is_err());
+            assert!(stage(&home.join("elsewhere"), "test", &note).is_err());
+        }
+    }
+    // A file outside the account's sessions stays refused in both forms.
+    let stray = base.join("rollout-fixture-test.jsonl");
+    fs::write(&stray, "full").unwrap();
+    for path in [stray.clone(), long(&stray)] {
+        let metadata = json!({"id":"test","status":{"type":"idle"},"path":path});
+        assert!(matching_file(&base, "test", &metadata).is_err());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn only_a_plain_drive_path_loses_its_prefix() {
+    assert_eq!(plain(Path::new(r"\\?\C:\a\b.txt")), Path::new(r"C:\a\b.txt"));
+    for kept in [
+        r"C:\a\b.txt",
+        r"\\?\UNC\server\share\b.txt",
+        r"\\.\C:\a\b.txt",
+        r"\\?\Volume{00000000-0000-0000-0000-000000000000}\b.txt",
+        r"\\?\C:\a\..\b.txt",
+        r"\\?\C:\a/b.txt",
+        r"\\?\C:\a\\b.txt",
+        r"\\?\C:\a\b.txt.",
+        r"\\?\C:\a\b.txt:stream",
+        r"\\?\C:\",
+        r"\\?\C:",
+    ] {
+        assert_eq!(plain(Path::new(kept)).as_os_str(), kept);
+    }
+}
+
+/// A made-up chat through the real Codex program: read, check again, archive, recycle. Ignored because
+/// it needs Codex installed and uses the Recycle Bin. Run it alone with APPDATA and LOCALAPPDATA set to
+/// an empty folder that has "close-test" in its name, in either Windows form. No account is needed.
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn closes_a_made_up_codex_chat_in_either_path_form() {
+    let home = crate::accounts::codex_home(1).unwrap();
+    assert!(home.to_string_lossy().contains("close-test"), "set LOCALAPPDATA to a test folder first");
+    let thread = "00000000-0000-7000-8000-000000000001";
+    let day = home.join("sessions").join("2026").join("01").join("02");
+    fs::create_dir_all(&day).unwrap();
+    let name = format!("rollout-2026-01-02T00-00-00-{thread}.jsonl");
+    let at = "2026-01-02T00:00:00.000Z";
+    let lines = [
+        json!({"timestamp":at,"type":"session_meta","payload":{"id":thread,"timestamp":at,"cwd":"C:\\","originator":"test","cli_version":"0.0.0","source":"cli","model_provider":"openai"}}),
+        json!({"timestamp":at,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"example"}]}}),
+        json!({"timestamp":at,"type":"event_msg","payload":{"type":"user_message","message":"example","images":[]}}),
+    ];
+    fs::write(day.join(&name), lines.map(|l| format!("{l}\n")).concat()).unwrap();
+    let chat = Record { effort: String::new(), id: format!("codex:1-{thread}"), cwd: String::new(), name: "Made-up chat".into(), thread: Some(thread.into()), updated: 1, archived: false, stopped: false, failed: false, partner: None };
+    let (path, body, header) = native(&chat, None).unwrap().unwrap();
+    assert!(!path.to_string_lossy().starts_with(r"\\?\"));
+    // As an older note could have saved it.
+    let note = (PathBuf::from(format!(r"\\?\{}", path.display())), body, header);
+    assert_eq!(stage(&home, thread, &note).unwrap(), "saved");
+    native(&chat, Some(&note)).unwrap();
+    assert!(!path.exists());
+    assert_eq!(stage(&home, thread, &note).unwrap(), "finish");
 }
