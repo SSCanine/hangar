@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { errText, inTauri } from "../lib/api";
+import { useStore } from "../lib/store";
 import { liveModels, type UsageLimits } from "../lib/usageLimits";
 import { estimateSplit, type FamilyBuckets, type UsagePoint } from "../lib/usageSplit";
 
@@ -253,6 +254,16 @@ export function UsagePanel({ week, five, anchor, onClose, bars, limits, keep }: 
       >
         <div className="flex items-center gap-2 px-4 h-12 border-b border-line shrink-0">
           <span className="font-medium flex-1">Claude usage</span>
+          <button
+            title="What each project and chat used, Claude and Codex"
+            onClick={() => {
+              onClose();
+              useStore.getState().go({ type: "tokens" });
+            }}
+            className="h-7 px-2.5 rounded-md text-[12.5px] text-gold hover:bg-raise"
+          >
+            By project and chat
+          </button>
           <button title="Count again" disabled={busy || limitsBusy} onClick={() => void load(true)} className="w-7 h-7 grid place-items-center rounded-md text-dim hover:text-moon hover:bg-raise disabled:opacity-40">
             <RefreshCw size={14} className={busy || limitsBusy ? "animate-spin" : undefined} />
           </button>

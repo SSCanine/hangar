@@ -226,6 +226,11 @@ pub(super) fn by_thread(thread: &str) -> Option<(String, String)> {
     records().ok()?.into_iter().find(|r| r.thread.as_deref() == Some(thread)).map(|r| (r.id, r.name))
 }
 
+/// Every Codex thread with a chat: thread -> (id, name, archived).
+pub(super) fn threads() -> std::collections::HashMap<String, (String, String, bool)> {
+    records().unwrap_or_default().into_iter().filter_map(|r| Some((r.thread?, (r.id, r.name, r.archived)))).collect()
+}
+
 pub(super) fn personal(id: &str) -> bool {
     Record::load(id).is_ok_and(|r| r.partner.is_none() && !r.archived)
 }

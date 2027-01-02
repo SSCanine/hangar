@@ -11,6 +11,12 @@ export interface NewsItem {
 
 export const NEWS: NewsItem[] = [
   {
+    id: "tokens-page",
+    date: "2027-01-02",
+    title: "See what each project and chat used",
+    text: "The Tokens page counts what your Claude and Codex chats used, for each project and each chat. Open it with Ctrl K or from the usage panel.",
+  },
+  {
     id: "search-all-chats",
     date: "2027-01-02",
     title: "Search everything said in your chats",

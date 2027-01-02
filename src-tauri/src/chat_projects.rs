@@ -242,6 +242,18 @@ pub fn known(dir: &Path, projects: &[Project], id: &str, session_id: &str, cwd: 
     projects.iter().find(|p| p.name == e.project).cloned()
 }
 
+/// `known` for many chats: the lists are read once.
+pub fn lookup(dir: &Path) -> impl Fn(&str, &str, &str) -> Option<Project> {
+    let (projects, saved) = (projects(), load(dir).unwrap_or_default());
+    move |id, session_id, cwd| {
+        if let Some(p) = project_of_folder(&projects, cwd) {
+            return Some(p.clone());
+        }
+        let e = [session_id, id].into_iter().filter(|k| !k.is_empty()).find_map(|k| saved.get(k))?;
+        projects.iter().find(|p| p.name == e.project).cloned()
+    }
+}
+
 pub fn all_projects() -> Vec<Project> {
     projects()
 }
