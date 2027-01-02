@@ -11,6 +11,8 @@ export interface VoiceSettings {
   /** Part of the mic's name; "" = the Windows default mic. */
   mic: string;
   send_delay_ms: number;
+  /** "Tell garden planner to ..." goes to the chat with that name. */
+  by_name: boolean;
   auto_stop_ms: number;
   read_back: boolean;
   sounds: boolean;
@@ -52,6 +54,7 @@ export const VOICE_DEFAULTS: VoiceSettings = {
   server: VOICE_SERVER,
   mic: "",
   send_delay_ms: 2500,
+  by_name: true,
   auto_stop_ms: 1600,
   read_back: true,
   sounds: true,

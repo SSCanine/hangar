@@ -11,7 +11,7 @@ export type OnScreen =
 type Chat = Pick<ChatSession, "id" | "session_id" | "cwd" | "name" | "kind">;
 
 export function chatOnScreen(c: Chat, local: boolean): OnScreen {
-  if (local) return { kind: "closed", why: "Spoken messages can't go to a local model chat yet. Open a Claude or Codex chat." };
+  if (local) return { kind: "closed", why: "The voice key can't send to a local model chat. Use the Voice button in that chat, or open a Claude or Codex chat." };
   if (c.kind === "interactive") return { kind: "closed", why: "This chat runs in another window, so Hangar can't send to it." };
   return { kind: "chat", id: c.id, session_id: c.session_id ?? "", cwd: c.cwd, name: c.name ?? "" };
 }

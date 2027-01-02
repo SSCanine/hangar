@@ -7,6 +7,7 @@ test("the voice hotkey is off by default and uses Hangar's own speech server", (
   assert.equal(VOICE_DEFAULTS.server, VOICE_SERVER);
   assert.equal(VOICE_DEFAULTS.mic, "");
   assert.equal(VOICE_DEFAULTS.ptt_button, "");
+  assert.equal(VOICE_DEFAULTS.by_name, true);
   assert.deepEqual([VOICE_DEFAULTS.stop_hotkey, VOICE_DEFAULTS.keep_days, VOICE_DEFAULTS.keep_dir], ["F9", 3, ""]);
 });
 

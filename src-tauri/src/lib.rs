@@ -45,6 +45,7 @@ mod procs;
 mod programs;
 mod recent;
 mod voice;
+mod voice_address;
 mod voice_keep;
 mod registry;
 mod remote;

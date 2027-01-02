@@ -10,6 +10,7 @@ import { ensureRunning as ensureSpeech } from "../lib/actions";
 import { reading as voiceReading, speech as voicePlayback, speak as speakTurn } from "../lib/speech";
 import { isPrivateChat, useTaskAttachment } from "../../packages/core/TaskPicker";
 import { withTask, withoutTask } from "../../packages/core/taskContext";
+import { LocalVoice } from "../components/LocalVoice";
 import { LocalBadge, LocalButton, LocalHeader, LocalPane, NewLocal, changeLocal, isLocal, useLocalRows } from "../localChat/Local.tsx";
 import { attachedTask, composer, editableMessage, recallMessage, usePlanner } from "../lib/composer";
 import { DotMailDialog, DotInbox, DotOrigin, DotBriefs } from "../components/DotMail";
@@ -2015,7 +2016,7 @@ export function ChatsView() {
             chats={all}
             onPick={(s) => split.setPane(i, s)}
             onFocus={(c) => (select(c.id), showMode(c.id, "chat"))}
-            renderChat={(c) => isLocal(c) ? <LocalPane key={c.id} id={c.id}/> : (
+            renderChat={(c) => isLocal(c) ? <LocalPane key={c.id} id={c.id} voice={sel === c.id ? LocalVoice : undefined}/> : (
               <ChatPane shared={!!shareOf(c) || joinedLinks.some(j => j.chat === c.id || (!!c.session_id && j.session === c.session_id))} key={c.id} c={c} voiceAllowed={sel === c.id && !shareOf(c) && !joinedLinks.some(j => j.chat === c.id || (!!j.session && j.session === c.session_id))} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
             )}
             renderNotes={() => <NotesView embedded />}
@@ -2143,7 +2144,7 @@ export function ChatsView() {
             return c && !isCodex(c) ? <TermPane key={id} c={c} visible={!newOpen && sel === id && (mode[id] ?? "chat") === "term"} onExit={() => detach(id)} /> : null;
           })}
           {newOpen && <NewChat onDone={(id) => void refresh().then(() => select(id))} />}
-          {!newOpen && cur && curMode === "chat" && (isLocal(cur) ? <LocalPane key={cur.id} id={cur.id}/> :
+          {!newOpen && cur && curMode === "chat" && (isLocal(cur) ? <LocalPane key={cur.id} id={cur.id} voice={LocalVoice}/> :
             <ChatPane shared={!!curShare || !!curJoined} key={cur.id} c={cur} voiceAllowed={sel === cur.id && !shareOf(cur) && !joinedLinks.some(j => j.chat === cur.id || (!!j.session && j.session === cur.session_id))} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} jump={jump?.id === cur.id ? jump : undefined} onJumped={() => setJump(null)} />
           )}
           {!newOpen && cur && curNote && <p className="p-6 text-dim text-[13.5px] max-w-lg">{curNote}</p>}

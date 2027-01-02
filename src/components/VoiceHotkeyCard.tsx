@@ -266,6 +266,12 @@ export function VoiceHotkeyCard() {
 
         <div className="mt-3">
           <Switch
+            on={v.by_name}
+            onChange={(on) => void save({ by_name: on })}
+            label="Send to a chat by saying its name"
+            hint='Start with the name of a running chat: "tell garden planner to add a day" or "to garden planner: add a day". After "the", also say "chat". The pop-up names the chat before it sends. When no name clearly fits, it goes where it always does.'
+          />
+          <Switch
             on={v.read_back}
             onChange={(on) => void save({ read_back: on })}
             label="Read the answer aloud"

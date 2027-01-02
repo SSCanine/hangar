@@ -116,7 +116,7 @@ export function KeptCard({ view, edit }: { view: OnScreen; edit: (text: string) 
         {k.rough && <span className="text-dim">Quick version: </span>}
         {k.text}
       </p>
-      <Actions key={k.id} k={k} view={view} edit={edit} reload={reload} />
+      <Actions key={k.id} k={k} view={k.named ? undefined : view} edit={edit} reload={reload} />
     </section>
   );
 }

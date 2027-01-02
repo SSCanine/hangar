@@ -40,6 +40,7 @@ pub async fn local_reply(
     model: String,
     messages: Vec<Message>,
     picture: Option<String>,
+    spoken: Option<bool>,
     id: String,
     output: Channel<String>,
 ) -> Result<String, String> {
@@ -53,7 +54,7 @@ pub async fn local_reply(
         requests.insert(id.clone(), handle);
     }
     let mut answer = String::new();
-    let send = server.reply(&model, messages, picture, |delta| {
+    let send = server.answer(&model, messages, picture, spoken.unwrap_or(false), |delta| {
         answer.push_str(&delta);
         let _ = output.send(delta);
     });

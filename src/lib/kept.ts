@@ -9,6 +9,8 @@ export interface Kept {
   rough: boolean;
   seconds: number;
   to: { id: string; title: string; project: string } | null;
+  /** You said that chat's name: it isn't offered to another one. */
+  named?: boolean;
   seen: boolean;
   sound: boolean;
 }

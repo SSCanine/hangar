@@ -33,6 +33,8 @@ pub struct Kept {
     pub seconds: f64,
     /// The chat it was for.
     pub to: Option<Candidate>,
+    /// You said that chat's name: it isn't offered to another one.
+    pub named: bool,
     /// Its card was closed. It stays in Settings.
     pub seen: bool,
     /// When it was sent (epoch ms); 0 = it wasn't, or nobody noted it.
