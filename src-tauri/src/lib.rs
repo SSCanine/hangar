@@ -19,6 +19,7 @@ mod dot_mail;
 mod closeout;
 mod combo;
 mod crew_app;
+mod duet_log;
 mod fsx;
 mod gcal;
 mod handoffs;
@@ -38,6 +39,7 @@ mod lock;
 mod panel;
 mod pcsound;
 mod ptt;
+mod push;
 mod phone;
 mod preview;
 mod sound_picker;
@@ -180,6 +182,7 @@ pub fn run() {
             sound::start_watch(dir.clone());
             app.manage(remote::RemoteState::new(dir));
             remote::autostart(app.handle());
+            remote::watch_replies(app.handle());
             crew_app::autostart(app.handle());
             tools::autostart(app.handle());
             chat_requests::start(app.handle().clone());
@@ -257,6 +260,10 @@ pub fn run() {
             chats::chats_archived,
             chat_search::chat_search,
             chat_search::chat_search_said,
+            chat_search::chat_search_duet,
+            chat_search::codex_app_chats,
+            duet_log::duet_log_get,
+            duet_log::duet_log_put,
             chats::chats_default_model,
             chat_thumbs::chat_thumbs_get,
             chat_thumbs::chat_thumb_set,
@@ -354,6 +361,7 @@ pub fn run() {
             remote::remote_pair,
             remote::remote_pair_cancel,
             remote::remote_revoke,
+            remote::remote_view_only,
             remote::remote_away,
             remote::remote_away_reset,
             handoffs::handoffs_sources,

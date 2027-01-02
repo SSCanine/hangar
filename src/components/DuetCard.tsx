@@ -6,25 +6,14 @@
 import { Check, ChevronDown, Copy, Download, ExternalLink, Send, UserRound } from "lucide-react";
 import { createContext, useContext, useEffect, useState } from "react";
 import { api, errText } from "../lib/api";
-import { useDuet } from "../lib/duet";
-import { DUET_URL, INBOX_FOLDER, accountFor, duetMessage, findAccount, mark, parseDuet, parseLog, pullMessage, tag, type DuetLog, type DuetState } from "../lib/duetCore";
+import { useDuet, useDuetLog } from "../lib/duet";
+import { DUET_URL, INBOX_FOLDER, accountFor, duetMessage, findAccount, parseDuet, pullMessage, tag, type DuetState } from "../lib/duetCore";
 import { useStore } from "../lib/store";
 
 /** Set by a chat pane: types a message into that chat. Absent elsewhere (the assistant), so no Pull button there. */
 export const DuetSendContext = createContext<((text: string) => void) | null>(null);
 
-const LOG_KEY = "hangar.duetLog";
-const readLog = (): DuetLog => parseLog(localStorage.getItem(LOG_KEY));
-
-function useDuetLog(id: string) {
-  const [log, setLog] = useState(readLog);
-  const save = (change: DuetState) => {
-    const next = mark(readLog(), id, change);
-    localStorage.setItem(LOG_KEY, JSON.stringify(next));
-    setLog(next);
-  };
-  return [log[id] ?? {}, save] as const;
-}
+const NOTHING: DuetState = {};
 
 const when = (ms?: number) => (ms ? new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "");
 
@@ -34,12 +23,15 @@ export function DuetCard({ body }: { body: string }) {
   const { settings, load } = useDuet();
   useEffect(() => void load(), [load]);
   const task = parseDuet(body);
-  const [state, save] = useDuetLog(task?.id ?? "");
+  const state = useDuetLog((s) => s.log[task?.id ?? ""]) ?? NOTHING;
+  const { load: loadLog, put } = useDuetLog.getState();
+  useEffect(() => void loadLog().catch((e) => toast(errText(e), "bad")), [loadLog, toast]);
   const [open, setOpen] = useState(false);
   if (!task) return <pre>{body}</pre>;
 
   // The account this card goes to: the one picked on the card, else the one it names, else the default.
   const account = findAccount(settings.accounts, state.account ?? "") ?? accountFor(task, settings);
+  const save = (change: DuetState) => void put({ [task.id]: { title: task.title, ...change } }).catch((e) => toast(errText(e), "bad"));
   const several = settings.accounts.length > 1;
   const message = duetMessage(task, account);
 
@@ -125,7 +117,11 @@ export function DuetCard({ body }: { body: string }) {
           <ExternalLink size={13} />
         </button>
         <span className="ml-auto text-[12px] text-faint flex items-center gap-1">
-          {state.pulled ? (
+          {state.done ? (
+            <>
+              <Check size={12} className="text-live" /> Done {when(state.done)}
+            </>
+          ) : state.pulled ? (
             <>
               <Check size={12} className="text-live" /> Pulled {when(state.pulled)}
             </>

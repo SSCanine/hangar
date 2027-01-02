@@ -184,14 +184,14 @@ test("choices from before the page keep counting until something is changed ther
 test("damaged settings fall back part by part", () => {
   for (const raw of ["{", "[]", "7", '"x"', "null", '{"kinds":[],"quiet":"x"}']) assert.deepEqual(readSettings(raw, ON, IDS), defaults(ON), raw);
   const s = readSettings(JSON.stringify({ kinds: { calendar: { sound: "../x", volume: "loud", muted: 1, popup: false }, update: { sound: "owl", volume: 900 } }, quiet: { on: true, from: "25:00", to: "06:30", until: "x" } }), ON, IDS);
-  assert.deepEqual(s.kinds.calendar, { sound: null, volume: 100, muted: false, popup: false });
-  assert.deepEqual(s.kinds.update, { sound: "owl", volume: 100, muted: false, popup: true });
+  assert.deepEqual(s.kinds.calendar, { sound: null, volume: 100, muted: false, popup: false, phone: true });
+  assert.deepEqual(s.kinds.update, { sound: "owl", volume: 100, muted: false, popup: true, phone: true });
   assert.deepEqual(s.quiet, { on: true, from: "22:00", to: "06:30", until: 0 });
 });
 
 test("settings survive saving and reading", () => {
   const s = defaults(ON);
-  s.kinds["codex-done"] = { sound: "none", volume: 35, muted: true, popup: false };
+  s.kinds["codex-done"] = { sound: "none", volume: 35, muted: true, popup: false, phone: false };
   s.quiet = { on: true, from: "21:15", to: "08:00", until: 5 };
   assert.deepEqual(readSettings(JSON.stringify(s), { chime: false, chimeWaiting: false, popups: false }, IDS), s);
 });
@@ -206,6 +206,7 @@ test("a damaged list loses only its damaged notices", () => {
 test("notify.json keeps the switches older hooks read", () => {
   const s = defaults({ chime: true, chimeWaiting: false, popups: false });
   const file = hookSettings(s, "glass", { red: "owl" });
-  assert.deepEqual({ ...file, kinds: 0, quiet: 0 }, { chime: true, chime_waiting: false, style: "glass", toast: false, colors: { red: "owl" }, kinds: 0, quiet: 0 });
+  assert.deepEqual(file.phone, { "claude-done": true, "claude-waiting": true, "codex-done": true, "codex-waiting": true });
+  assert.deepEqual({ ...file, kinds: 0, quiet: 0, phone: 0 }, { phone: 0, chime: true, chime_waiting: false, style: "glass", toast: false, colors: { red: "owl" }, kinds: 0, quiet: 0 });
   assert.deepEqual(Object.keys(file.kinds), ["done", "waiting"]);
 });

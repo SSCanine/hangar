@@ -256,6 +256,10 @@ export interface RemoteDevice {
   created: number;
   last_seen: number;
   last_ip: string;
+  /** It can look but not change anything. */
+  view_only: boolean;
+  /** It gets alerts when a chat finishes or needs you. */
+  alerts: boolean;
 }
 
 export interface RemotePairing {

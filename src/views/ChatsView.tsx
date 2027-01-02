@@ -61,7 +61,10 @@ import { crew, type CrewShare } from "../lib/crew";
 import { NotesView } from "./NotesView";
 import { startFolder, started } from "../lib/newChatStart";
 import { NO_THUMBS, ownThumb, projectThumb, type ChatThumbs } from "../lib/chatThumbs";
-import { ChatSearch, ChatSearchButton } from "../components/ChatSearch";
+import { ChatReader, ChatSearch, ChatSearchButton } from "../components/ChatSearch";
+import { listedChat, type SearchChat, type SearchHit } from "../lib/chatSearchCore";
+import { CodexAppChats } from "../components/CodexAppChats";
+import { DuetBoard, DuetBoardButton } from "../components/DuetBoard";
 import { GAP, atEnd, jumpIndex, mineAbove, reopened, topmost, type Jump } from "../lib/chatPlace";
 import { calmMotion } from "../lib/appearance";
 import { openPictures } from "../components/PictureLibrary";
@@ -1209,6 +1212,8 @@ function SharedRow({ s, active, onClick }: { s: Shared; active: boolean; onClick
   );
 }
 
+type Over = null | "search" | "duet" | { chat: SearchChat; n: number; back: "duet" | null };
+
 export function ChatsView() {
   const [closingCodex, setClosingCodex] = useState<ChatSession | null>(null);
   // Only what this page shows: the whole store changes every few seconds (CPU, GPU, status polls).
@@ -1293,8 +1298,11 @@ export function ChatsView() {
   const [pane, setPane] = useState<number | null>(null);
   const [q, setQ] = useState("");
   const [pastKey, setPastKey] = useState(0);
-  // The search through every chat: shown or not, what was typed, and the message it opened.
-  const [finding, setFinding] = useState(false);
+  // What covers the open chat: the search through every chat, the Duet cards, or a chat to read. Then
+  // what was typed in the search, and the message a chat opens at.
+  const [over, setOver] = useState<Over>(null);
+  const finding = over !== null;
+  const setFinding = (on: boolean) => setOver(on ? "search" : null);
   const [find, setFind] = useState("");
   const [jump, setJump] = useState<Jump | null>(null);
   const searchFor = useStore((s) => s.chatSearch);
@@ -1623,6 +1631,13 @@ export function ChatsView() {
     if (m === "term" && c && launch(c).args.length) openTerm(id);
   }
 
+  /** Opens a chat at one of its messages. */
+  function openAt(c: ChatSession, hit: SearchHit) {
+    select(c.id);
+    showMode(c.id, "chat");
+    setJump({ id: c.id, role: hit.role, at: hit.at });
+  }
+
   function detach(id: string) {
     setLive((prev) => prev.filter((x) => x !== id));
   }
@@ -1904,7 +1919,8 @@ export function ChatsView() {
           >
             <Plus size={15} /> New chat
           </button>
-          <ChatSearchButton query={find} active={finding} onOpen={() => setFinding(true)} />
+          <ChatSearchButton query={find} active={over === "search"} onOpen={() => setFinding(true)} />
+          <DuetBoardButton active={over === "duet"} onOpen={() => setOver("duet")} />
           <DotInbox />
           <PhoneAccess />
           <p className="text-dim text-[13px] num">{list ? `${all.filter((c) => c.running).length} running · ${groups[3].items.length} done` : "Looking for chats…"}</p>
@@ -1973,6 +1989,7 @@ export function ChatsView() {
             ) : null,
           )}
           <PastChats q={q} reloadKey={pastKey} />
+          <CodexAppChats reading={over && typeof over === "object" ? over.chat.key : undefined} onRead={(chat) => setOver({ chat, n: chat.total - 1, back: null })} />
           {conversations.length > 0 && (
             <section className="mt-3">
               <div className="px-5 py-1.5 text-[12px] text-faint">Assistant chats</div>
@@ -2172,10 +2189,18 @@ export function ChatsView() {
               onPicture={(c) => pickPicture("chat", c)}
             />
           )}
-          {finding && (
-            <ChatSearch query={find} onQuery={setFind} chats={all} onClose={() => setFinding(false)}
-              onOpen={(c, hit) => (select(c.id), showMode(c.id, "chat"), setJump({ id: c.id, role: hit.role, at: hit.at }))} />
+          {over === "search" && <ChatSearch query={find} onQuery={setFind} chats={all} onClose={() => setFinding(false)} onOpen={openAt} />}
+          {over === "duet" && (
+            <DuetBoard
+              onClose={() => setFinding(false)}
+              onOpen={(chat, hit) => {
+                const here = listedChat(chat, all);
+                if (here) openAt(here, hit);
+                else setOver({ chat, n: hit.n, back: "duet" });
+              }}
+            />
           )}
+          {over && typeof over === "object" && <ChatReader chat={over.chat} n={over.n} back={over.back ? "Duet cards" : "Close"} onClose={() => setOver(over.back)} />}
         </div>
         {room && sideOpen && (
           <div className="w-[340px] shrink-0 border-l border-line min-h-0">

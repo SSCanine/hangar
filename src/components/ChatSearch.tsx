@@ -210,8 +210,25 @@ function Result({ c, words, listed, onOpen }: { c: SearchChat; words: string[]; 
   );
 }
 
+/** The same reader on its own, for a chat that another list leads to. */
+export function ChatReader({ chat, n, back, onClose }: { chat: SearchChat; n: number; back: string; onClose: () => void }) {
+  return (
+    <section
+      aria-label="Read a chat"
+      className="absolute inset-0 z-20 bg-night flex flex-col min-h-0"
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+        e.stopPropagation();
+        onClose();
+      }}
+    >
+      <Reader key={`${chat.key}#${n}`} chat={chat} n={n} words={[]} back={back} onBack={onClose} />
+    </section>
+  );
+}
+
 /** A chat that isn't in the list, from the search's own copy. There is nothing to write in here. */
-function Reader({ chat, n, words, onBack }: { chat: SearchChat; n: number; words: string[]; onBack: () => void }) {
+function Reader({ chat, n, words, back = "Results", onBack }: { chat: SearchChat; n: number; words: string[]; back?: string; onBack: () => void }) {
   const [span, setSpan] = useState({ before: STEP, after: STEP });
   const [said, setSaid] = useState<SaidAt[] | null>(null);
   const [err, setErr] = useState("");
@@ -252,7 +269,7 @@ function Reader({ chat, n, words, onBack }: { chat: SearchChat; n: number; words
       <div className="shrink-0 px-6 py-2.5 border-b border-line">
         <div className="max-w-3xl mx-auto">
           <div className="flex items-center gap-2.5">
-            <button onClick={onBack} className={more}><ArrowLeft size={13} /> Results</button>
+            <button onClick={onBack} className={more}><ArrowLeft size={13} /> {back}</button>
             <h3 className="min-w-0 truncate font-medium">{title}</h3>
             <Tag chat={chat} />
             {chat.engine === "claude" && chat.place === "open" && (

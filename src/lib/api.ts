@@ -10,8 +10,9 @@ import type { CodexAsk } from "./codexAsk";
 import { answerMockAsk, mockAsks, mockRequests, mockChats, mockConversation, mockInbox, mockProjectList, mockProjects } from "./chatMocks";
 import { mockChatThumbs, mockFile, mockToolPictures } from "./pictureMocks";
 import type { ChatThumbs } from "./chatThumbs";
-import type { SaidAt, SearchFound, Who } from "./chatSearchCore";
-import { mockSaid, mockSearch } from "./chatSearchMock";
+import type { SaidAt, SearchChat, SearchFound, Who } from "./chatSearchCore";
+import { mockCodexApp, mockDuetChats, mockSaid, mockSearch } from "./chatSearchMock";
+import type { DuetChange, DuetLog } from "./duetCore";
 import type { ChatProjects, ProjectRef } from "./chatProjects";
 import type { Task, TaskFields } from "./tasks";
 import { mockPanelSessions, type PanelSession, type PanelSettings, type PanelStatus } from "./sessionsPanel";
@@ -290,8 +291,16 @@ export const api = {
   chatDuetGet: (): Promise<unknown> => (inTauri ? invoke("chat_duet_get") : Promise.resolve(JSON.parse(localStorage.getItem("hangar.duetMock") ?? "{}"))),
   chatDuetSet: (settings: unknown): Promise<unknown> =>
     inTauri ? invoke("chat_duet_set", { settings }) : (localStorage.setItem("hangar.duetMock", JSON.stringify(settings)), Promise.resolve(settings)),
+  /** Where every Duet card stands (duet_log.rs). In a plain browser the page keeps it (lib/duet.ts). */
+  duetLogGet: (): Promise<DuetLog> => invoke("duet_log_get"),
+  duetLogPut: (changes: Record<string, DuetChange>, keep: boolean): Promise<DuetLog> => invoke("duet_log_put", { changes, keep }),
+  /** The chats from the Codex app and its terminal, newest first, without their messages. Read only. */
+  codexAppChats: (): Promise<SearchChat[]> => (inTauri ? invoke("codex_app_chats") : Promise.resolve(mockCodexApp())),
+  /** Every chat with Duet cards in it; `snippet` is the whole message. */
+  duetFind: (): Promise<SearchChat[]> => (inTauri ? invoke("chat_search_duet") : Promise.resolve(mockDuetChats())),
   remoteAway: (on: boolean): Promise<RemoteStatus> => invoke("remote_away", { on }),
   remoteAwayReset: (): Promise<RemoteStatus> => invoke("remote_away_reset"),
+  remoteViewOnly: (id: string, on: boolean): Promise<RemoteStatus> => invoke("remote_view_only", { id, on }),
   remoteRevoke: (id: string): Promise<RemoteStatus> => invoke("remote_revoke", { id }),
   ptyOpen: (key: string, program: string, args: string[], cwd: string, cols: number, rows: number): Promise<boolean> =>
     inTauri ? invoke("pty_open", { key, program, args, cwd, cols, rows }) : Promise.resolve(false),

@@ -30,6 +30,17 @@ function readTicket() {
   try { return localStorage.getItem(KEY) || ""; } catch { return fresh || ""; }
 }
 
+// A link typed or pasted here instead of scanned: an iPhone's Home Screen app has its own storage, so
+// it can't see what Safari was given. Takes the whole link or only its ticket; returns what goes after #.
+function pastedHash(text) {
+  const t = text.trim();
+  const params = new URLSearchParams(t.includes("#") ? t.slice(t.indexOf("#") + 1) : "away=" + t);
+  try {
+    const v = JSON.parse(atob((params.get("away") || "").replace(/-/g, "+").replace(/_/g, "/")));
+    return v.i && v.s ? params.toString() : "";
+  } catch { return ""; }
+}
+
 function toBytes(body) {
   if (body == null) return Promise.resolve(undefined);
   if (typeof body === "string") return Promise.resolve(new TextEncoder().encode(body));
@@ -141,6 +152,7 @@ async function start() {
   if (!ticket) {
     $("title").textContent = "Scan the QR code";
     say("In Hangar on your PC, open Settings > Phone remote > Away from home and scan the QR code with this phone's camera.");
+    $("paste").hidden = false;
     return;
   }
   say("Connecting to your PC…", true);
@@ -168,4 +180,13 @@ async function start() {
 }
 
 $("again").onclick = start;
+$("paste").onsubmit = (e) => {
+  e.preventDefault();
+  const hash = pastedHash($("link").value);
+  if (!hash) return say("That isn't a link from Hangar. Copy it again in Safari: Hangar's PC tab, Alerts on this phone.");
+  history.replaceState(null, "", location.pathname + "#" + hash);
+  $("paste").hidden = true;
+  $("title").textContent = "Hangar";
+  start();
+};
 start();

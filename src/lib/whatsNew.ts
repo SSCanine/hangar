@@ -23,6 +23,30 @@ export const NEWS: NewsItem[] = [
     text: "Chats with a local model have the Voice button too. Talk, hear a short answer while it is being written, and talk over it to stop it. You can switch to a smaller model for quicker answers. Nothing leaves your PC.",
   },
   {
+    id: "phone-alerts",
+    date: "2027-01-02",
+    title: "Alerts on your phone",
+    text: "A phone paired with Away from home on can get an alert when a chat finishes or needs you. Turn it on per phone, on the phone page's PC tab. Alerts never show what was said, and quiet hours count. On iPhone it needs the Home Screen app.",
+  },
+  {
+    id: "phone-view-only",
+    date: "2027-01-02",
+    title: "A phone that can only look",
+    text: "In Settings, Phone remote, each paired phone has a View only switch. It can then read your chats, notes, tools and meters, but not send, start, stop or change anything, at home or away.",
+  },
+  {
+    id: "codex-app-chats",
+    date: "2027-01-02",
+    title: "Read your chats from the Codex app",
+    text: "At the bottom of the Chats list, Codex app and terminal lists the chats you had outside Hangar. Click one to read it. To write in it, open it in Codex.",
+  },
+  {
+    id: "duet-board",
+    date: "2027-01-02",
+    title: "All your Duet cards in one list",
+    text: "With Duet switched on in Settings, Chats has a Duet cards button. It lists the cards from every chat by where they stand. Open the chat a card is from, mark it done, or hide it.",
+  },
+  {
     id: "tokens-page",
     date: "2027-01-02",
     title: "See what each project and chat used",

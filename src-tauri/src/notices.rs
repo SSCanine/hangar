@@ -3,7 +3,10 @@
 //! waits don't come through here: hooks/hangar_notify.py announces those, also while Hangar is closed.
 
 use serde::Serialize;
+use serde_json::Value;
+use std::path::Path;
 use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg_attr(test, allow(dead_code))]
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
@@ -22,11 +25,85 @@ pub struct CodexDone {
     pub text: String,
 }
 
+/// What a phone can get an alert for (remote.rs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PhoneKind {
+    ClaudeDone,
+    ClaudeWaiting,
+    #[cfg_attr(test, allow(dead_code))]
+    CodexDone,
+    #[cfg_attr(test, allow(dead_code))]
+    CodexWaiting,
+}
+
+impl PhoneKind {
+    /// The kind's name on the Notifications page (src/lib/noticesCore.ts).
+    fn id(self) -> &'static str {
+        match self {
+            PhoneKind::ClaudeDone => "claude-done",
+            PhoneKind::ClaudeWaiting => "claude-waiting",
+            PhoneKind::CodexDone => "codex-done",
+            PhoneKind::CodexWaiting => "codex-waiting",
+        }
+    }
+    pub fn waiting(self) -> bool {
+        matches!(self, PhoneKind::ClaudeWaiting | PhoneKind::CodexWaiting)
+    }
+    pub fn codex(self) -> bool {
+        matches!(self, PhoneKind::CodexDone | PhoneKind::CodexWaiting)
+    }
+}
+
+/// Whether phones get this kind now, by what the Notifications page left in notify.json: the kind's
+/// Phone switch, and quiet hours. Nothing set means yes: each phone has its own switch too.
+pub fn phone_wants(dir: &Path, kind: PhoneKind) -> bool {
+    let set: Value = std::fs::read(dir.join("notify.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    set["phone"][kind.id()].as_bool() != Some(false) && !is_quiet(&set["quiet"], now, minute_of_day())
+}
+
+/// The same rule as isQuiet in noticesCore.ts and the hook (tests/notices-cases.json checks all three).
+fn is_quiet(q: &Value, now: i64, minute: u32) -> bool {
+    const HOUR: i64 = 3_600_000;
+    let until = q["until"].as_f64().map_or(0, |n| n as i64);
+    if until > now && until - now <= HOUR {
+        return true;
+    }
+    let at = |k: &str| {
+        let (h, m) = q[k].as_str()?.split_once(':')?;
+        Some(h.parse::<u32>().ok()? * 60 + m.parse::<u32>().ok()?)
+    };
+    let (Some(true), Some(from), Some(to)) = (q["on"].as_bool(), at("from"), at("to")) else { return false };
+    if from <= to { minute >= from && minute < to } else { minute >= from || minute < to }
+}
+
+#[cfg(windows)]
+fn minute_of_day() -> u32 {
+    let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    t.wHour as u32 * 60 + t.wMinute as u32
+}
+
+#[cfg(not(windows))]
+fn minute_of_day() -> u32 {
+    0
+}
+
+/// Codex asks something in this chat (codex_ask.rs).
+#[cfg_attr(test, allow(unused_variables))]
+pub fn codex_waiting(chat: &str, name: &str) {
+    #[cfg(not(test))]
+    if let Some(app) = APP.get() {
+        crate::remote::alert(app, crate::remote::Alert { kind: PhoneKind::CodexWaiting, chat: chat.into(), name: name.into() });
+    }
+}
+
 /// A Codex turn ended by itself.
 #[cfg_attr(test, allow(unused_variables))]
 pub fn codex_done(done: CodexDone) {
     #[cfg(not(test))]
     if let Some(app) = APP.get() {
+        crate::remote::alert(app, crate::remote::Alert { kind: PhoneKind::CodexDone, chat: done.id.clone(), name: done.name.clone() });
         let _ = tauri::Emitter::emit(app, "hangar://codex-done", done);
     }
 }
@@ -96,6 +173,25 @@ mod tests {
         assert!(xml.contains("<text>Sam&quot;&gt;&lt;action/&gt;</text><text>&lt;/text&gt; a b &amp; c</text>"), "{xml}");
         assert!(xml.contains("launch=\"hangar://notice/a1-b2\""));
         assert!(xml.contains("<audio silent=\"true\"/>"), "the page plays the sound, Windows doesn't");
+    }
+
+    #[test]
+    fn phones_are_quiet_when_the_pc_is() {
+        let file: Value = serde_json::from_str(include_str!("../../tests/notices-cases.json")).unwrap();
+        let now = 1_900_000_000_000;
+        let mut quiet = 0;
+        for c in file["cases"].as_array().unwrap() {
+            let (h, m) = c["clock"].as_str().unwrap_or("12:00").split_once(':').unwrap();
+            let mut q = c["quiet"].clone();
+            if let Some(rest) = c["rest"].as_i64() {
+                q["until"] = (now + rest).into();
+            }
+            let got = is_quiet(&q, now, h.parse::<u32>().unwrap() * 60 + m.parse::<u32>().unwrap());
+            // In these cases the Windows notification only goes missing when it was switched off or it is quiet.
+            assert_eq!(got, c["popup"] == false && c["set"]["popup"] != false, "{}", c["name"]);
+            quiet += u32::from(got);
+        }
+        assert!(quiet >= 4);
     }
 
     #[test]

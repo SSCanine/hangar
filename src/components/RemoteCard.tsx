@@ -160,15 +160,30 @@ export function RemoteCard() {
           {st.devices.length > 0 && (
             <div>
               <div className="text-[12px] uppercase tracking-wider text-faint mb-1.5">Paired</div>
+              <p className="text-[12.5px] text-dim mb-1.5">View only lets a phone read your chats, notes, tools and meters. It can't send, start, stop or close anything, change the sound or lock the PC.</p>
               {st.devices.map((d) => (
-                <div key={d.id} className="flex items-center gap-2 h-9 px-2.5 rounded-lg border border-line bg-night mb-1.5 text-[13px]">
-                  <Smartphone size={13} className="text-dim" />
-                  <span className="flex-1">{d.name}</span>
+                <div key={d.id} className="flex items-center gap-2 min-h-9 px-2.5 rounded-lg border border-line bg-night mb-1.5 text-[13px]">
+                  <Smartphone size={13} className="text-dim shrink-0" />
+                  <span className="flex-1 min-w-0 truncate" title={d.name}>{d.name}</span>
                   <span className="text-faint">
+                    {d.alerts && "alerts on, "}
                     seen {ago(d.last_seen)}
                     {d.last_ip ? ` from ${d.last_ip}` : ""}
                   </span>
-                  <button title="Unpair" onClick={() => revoke(d.id, d.name)} className="w-6 h-6 grid place-items-center rounded text-dim hover:text-bad hover:bg-raise">
+                  <button
+                    role="switch"
+                    aria-checked={d.view_only}
+                    aria-label={`View only for ${d.name}`}
+                    disabled={busy}
+                    onClick={() => void run(api.remoteViewOnly(d.id, !d.view_only))}
+                    className={clsx("h-6 px-2 rounded-md flex items-center gap-1.5", d.view_only ? "text-gold" : "text-dim hover:text-moon")}
+                  >
+                    <span className={clsx("w-7 h-4 rounded-full relative shrink-0", d.view_only ? "bg-gold" : "bg-line")}>
+                      <span className={clsx("absolute top-0.5 w-3 h-3 rounded-full bg-night", d.view_only ? "left-[14px]" : "left-0.5")} />
+                    </span>
+                    View only
+                  </button>
+                  <button title="Unpair" aria-label={`Unpair ${d.name}`} onClick={() => revoke(d.id, d.name)} className="w-6 h-6 grid place-items-center rounded text-dim hover:text-bad hover:bg-raise">
                     <X size={13} />
                   </button>
                 </div>

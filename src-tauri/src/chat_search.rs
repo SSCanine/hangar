@@ -692,6 +692,47 @@ fn role_name(r: &str) -> &'static str {
     if r == "u" { "user" } else { "assistant" }
 }
 
+/// One chat as the page lists it, with no messages yet.
+fn listed(src: &Source, d: &Doc) -> ChatHits {
+    let title = [&src.name, &d.head.title].into_iter().map(|t| t.trim()).find(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| {
+        // No name anywhere: the first thing you said.
+        let first = d.said.iter().find(|s| s.role == "u").map_or("", |s| s.text.as_str());
+        first.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(70).collect()
+    });
+    ChatHits {
+        key: d.head.path.clone(),
+        session_id: src.session_id.clone(),
+        title,
+        cwd: d.head.cwd.clone(),
+        engine: if src.kind == Kind::Claude { "claude" } else { "codex" },
+        place: if src.archived { "archived" } else if src.kind == Kind::Codex { "other" } else { "open" },
+        last_at: d.said.last().map(|s| s.at.clone()).unwrap_or_default(),
+        total: 0,
+        hits: Vec::new(),
+    }
+}
+
+/// The chats in which the assistant wrote a Duet card, newest chat first, with those messages in full.
+fn with_cards(index: &Index, srcs: &[Source]) -> Vec<ChatHits> {
+    let mut docs: Vec<(&Source, &Doc)> = srcs.iter().filter_map(|s| Some((s, index.docs.get(&s.path.display().to_string())?))).collect();
+    docs.sort_by(|(_, a), (_, b)| b.head.mtime.cmp(&a.head.mtime).then(a.head.path.cmp(&b.head.path)));
+    docs.into_iter()
+        .filter_map(|(src, d)| {
+            let card = |(n, s): (usize, &Said)| (s.role != "u" && s.low.contains("```duet")).then(|| Hit { n, role: role_name(&s.role), at: s.at.clone(), snippet: s.text.clone() });
+            let hits: Vec<Hit> = d.said.iter().enumerate().filter_map(card).collect();
+            (!hits.is_empty()).then(|| ChatHits { total: hits.len(), hits, ..listed(src, d) })
+        })
+        .collect()
+}
+
+/// The chats someone had in Codex itself, newest first. `total` is how many messages each holds.
+fn codex_own(index: &Index, srcs: &[Source]) -> Vec<ChatHits> {
+    let docs = srcs.iter().filter(|s| s.kind == Kind::Codex).filter_map(|s| Some((s, index.docs.get(&s.path.display().to_string())?)));
+    let mut out: Vec<ChatHits> = docs.filter(|(_, d)| !d.said.is_empty()).map(|(s, d)| ChatHits { total: d.said.len(), ..listed(s, d) }).collect();
+    out.sort_by(|a, b| b.last_at.cmp(&a.last_at));
+    out
+}
+
 /// `who`: "you", "claude" or "codex" for what only they said, anything else for everyone.
 fn search(index: &Index, srcs: &[Source], past: &[wipe::PastChat], query: &str, who: &str) -> Found {
     let words = terms(query);
@@ -723,22 +764,7 @@ fn search(index: &Index, srcs: &[Source], past: &[wipe::PastChat], query: &str, 
         let total = hits.len();
         hits.reverse();
         hits.truncate(MAX_HITS);
-        let title = [&src.name, &d.head.title].into_iter().map(|t| t.trim()).find(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| {
-            // No name anywhere: the first thing you said.
-            let first = d.said.iter().find(|s| s.role == "u").map_or("", |s| s.text.as_str());
-            first.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(70).collect()
-        });
-        found.chats.push(ChatHits {
-            key: d.head.path.clone(),
-            session_id: src.session_id.clone(),
-            title,
-            cwd: d.head.cwd.clone(),
-            engine,
-            place: if src.archived { "archived" } else if src.kind == Kind::Codex { "other" } else { "open" },
-            last_at: hits[0].at.clone(),
-            total,
-            hits,
-        });
+        found.chats.push(ChatHits { last_at: hits[0].at.clone(), total, hits, ..listed(src, d) });
     }
     // A note is neither your words nor the assistant's.
     for p in past.iter().filter(|_| !one) {
@@ -788,6 +814,19 @@ struct State {
     looked: Option<Instant>,
 }
 
+impl State {
+    /// Reads what is new in the chats, unless that was done a moment ago.
+    fn look(&mut self) -> Result<(), String> {
+        if self.looked.is_none_or(|t| t.elapsed() > LOOK_AGAIN) {
+            self.srcs = all_sources()?;
+            self.past = wipe::chats_past();
+            self.index.refresh(&cache_dir(), &self.srcs);
+            self.looked = Some(Instant::now());
+        }
+        Ok(())
+    }
+}
+
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static NEWEST: AtomicU64 = AtomicU64::new(0);
 
@@ -801,13 +840,34 @@ pub async fn chat_search(text: String, who: String) -> Result<Found, String> {
             return Ok(Found::default());
         }
         let st = guard.get_or_insert_with(State::default);
-        if st.looked.is_none_or(|t| t.elapsed() > LOOK_AGAIN) {
-            st.srcs = all_sources()?;
-            st.past = wipe::chats_past();
-            st.index.refresh(&cache_dir(), &st.srcs);
-            st.looked = Some(Instant::now());
-        }
+        st.look()?;
         Ok(search(&st.index, &st.srcs, &st.past, &text, &who))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Every chat with Duet cards in it, for their board. `snippet` is the whole message here.
+#[tauri::command]
+pub async fn chat_search_duet() -> Result<Vec<ChatHits>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let st = guard.get_or_insert_with(State::default);
+        st.look()?;
+        Ok(with_cards(&st.index, &st.srcs))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The chats from the Codex app and its terminal, to read only.
+#[tauri::command]
+pub async fn codex_app_chats() -> Result<Vec<ChatHits>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let st = guard.get_or_insert_with(State::default);
+        st.look()?;
+        Ok(codex_own(&st.index, &st.srcs))
     })
     .await
     .map_err(|e| e.to_string())?
