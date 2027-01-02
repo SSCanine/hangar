@@ -690,6 +690,7 @@ pub fn start_sweeper() {
             if !gone.is_empty() {
                 eprintln!("wipe sweep: recycled {} usage-only folder(s)", gone.len());
             }
+            crate::chat_search::tidy();
             std::thread::sleep(Duration::from_secs(24 * 3600));
         }
     });

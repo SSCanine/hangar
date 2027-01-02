@@ -22,9 +22,9 @@ import { ProfilePicker } from "../components/AssistantAccounts";
 import { profileForChat, useCodexProfile } from "../lib/codexProfile";
 import { wheelTypesArrows } from "../lib/termWheel";
 import clsx from "clsx";
-import { Archive, Code2, Eraser, Columns2, Copy, ExternalLink, FileText, FolderKanban, FolderOpen, Image as ImageIcon, Sparkles, ImagePlus, LayoutGrid, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Users, Wrench, X } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, Code2, Eraser, Columns2, Copy, ExternalLink, FileText, FolderKanban, FolderOpen, Image as ImageIcon, Sparkles, ImagePlus, LayoutGrid, MessageSquare, Palette, Paperclip, PencilLine, Plus, Power, RefreshCw, Search, Send, Smartphone, Square, SquareTerminal, Trash2, Unplug, Users, Wrench, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { md } from "../lib/markdown";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
@@ -60,6 +60,9 @@ import { crew, type CrewShare } from "../lib/crew";
 import { NotesView } from "./NotesView";
 import { NO_THUMBS, ownThumb, projectThumb, type ChatThumbs } from "../lib/chatThumbs";
 import { makeThumb } from "../lib/chatThumbMake";
+import { ChatSearch, ChatSearchButton } from "../components/ChatSearch";
+import { GAP, atEnd, jumpIndex, mineAbove, reopened, topmost, type Jump } from "../lib/chatPlace";
+import { calmMotion } from "../lib/appearance";
 
 /** Terminals kept alive while you switch; the oldest detaches past this. */
 const MAX_LIVE = 6;
@@ -208,17 +211,18 @@ function TermPane({ c, visible, onExit }: { c: ChatSession; visible: boolean; on
   );
 }
 
-type Block = { kind: "msg"; m: ClaudeMessage } | { kind: "tools"; lines: string[] };
+/** `n`: which message of the whole chat it is (of a run of steps, the first). */
+type Block = { n: number } & ({ kind: "msg"; m: ClaudeMessage } | { kind: "tools"; lines: string[] });
 
 /** Runs of tool calls fold into one "N steps" line so the replies stay readable. */
-function blocks(msgs: ClaudeMessage[]): Block[] {
+function blocks(msgs: ClaudeMessage[], base: number): Block[] {
   const out: Block[] = [];
-  for (const m of msgs) {
+  for (const [i, m] of msgs.entries()) {
     const last = out[out.length - 1];
     if (m.role === "tool") {
       if (last?.kind === "tools") last.lines.push(m.text);
-      else out.push({ kind: "tools", lines: [m.text] });
-    } else out.push({ kind: "msg", m });
+      else out.push({ n: base + i, kind: "tools", lines: [m.text] });
+    } else out.push({ n: base + i, kind: "msg", m });
   }
   return out;
 }
@@ -406,8 +410,16 @@ function ChatEffort({ c }: { c: ChatSession }) {
   return <Effort value={value} disabled={saving} change={save} />;
 }
 
-function ChatPane({ shared = true, c, voiceAllowed, onMoved, onTerminal, inject }: { shared?: boolean; c: ChatSession; voiceAllowed?: boolean; onMoved: (r: SentResult) => void; onTerminal: () => void; inject?: { text: string; n: number } }) {
+/** How many of a chat's messages are read at first; a jump further back reads more. */
+const PAGE = 400;
+/** Where each chat was left, while Hangar runs: the message at the top of the view and how far into
+ * it. A chat left at its end isn't in here: it opens at the end again. */
+const places = new Map<string, { n: number; into: number; limit: number }>();
+
+function ChatPane({ shared = true, c, voiceAllowed, onMoved, onTerminal, inject, jump, onJumped }: { shared?: boolean; c: ChatSession; voiceAllowed?: boolean; onMoved: (r: SentResult) => void; onTerminal: () => void; inject?: { text: string; n: number }; jump?: Jump; onJumped?: () => void }) {
   const [msgs, setMsgs] = useState<ClaudeMessage[] | null>(null);
+  // How many earlier messages were not read.
+  const [base, setBase] = useState(0);
   const voice = useVoiceTimeline(c.id + "/" + c.session_id, msgs);
   const [err, setErr] = useState("");
   // What you had started to type stays with this chat when you switch chats or pages (lib/drafts.ts).
@@ -420,7 +432,8 @@ function ChatPane({ shared = true, c, voiceAllowed, onMoved, onTerminal, inject 
   const att = useAttachments(c.id);
   const pending = useStore((s) => s.outbox[c.id]) ?? [];
   const stamp = useRef("");
-  const end = useRef<HTMLDivElement>(null);
+  const limit = useRef(places.get(c.id)?.limit ?? PAGE);
+  const readAgain = useRef(() => {});
 
   // Mirror: re-read the transcript whenever it changes on disk, wherever the message was typed.
   useEffect(() => {
@@ -429,6 +442,7 @@ function ChatPane({ shared = true, c, voiceAllowed, onMoved, onTerminal, inject 
     setErr("");
     if (!c.session_id) return;
     let alive = true;
+    let turn = 0;
     async function tick() {
       try {
         const s = await api.sessionStamp(c.session_id, c.cwd);
@@ -437,12 +451,17 @@ function ChatPane({ shared = true, c, voiceAllowed, onMoved, onTerminal, inject 
         if (key === stamp.current) return;
         stamp.current = key;
         if (!s) return void (alive && setMsgs([]));
-        const conv = await api.sessionRead(c.session_id, c.cwd, !!voiceAllowed);
-        if (alive) (setMsgs(conv.messages), setErr(""));
+        const mine = ++turn;
+        const conv = await api.sessionRead(c.session_id, c.cwd, !!voiceAllowed, limit.current);
+        if (alive && mine === turn) (setMsgs(conv.messages), setBase(Math.max(0, conv.total - conv.messages.length)), setErr(""));
       } catch (e) {
         if (alive) setErr(errText(e));
       }
     }
+    readAgain.current = () => {
+      stamp.current = "";
+      void tick();
+    };
     void tick();
     const t = setInterval(() => void tick(), 1500);
     return () => {
@@ -463,9 +482,105 @@ function ChatPane({ shared = true, c, voiceAllowed, onMoved, onTerminal, inject 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [msgs, c.id]);
 
+  // Scrolling. At the end, the chat follows what comes in. Scrolled up, it stays where you read and
+  // the Latest button shows; where you were is kept for when you come back to this chat.
+  const scroller = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const follow = useRef(!places.has(c.id));
+  const placed = useRef(false);
+  // The sizes at the last scroll. One that comes with a new size was the page reflowing, not you.
+  const size = useRef("");
+  const [away, setAway] = useState(false);
+  const [fresh, setFresh] = useState(false);
+  const [mine, setMine] = useState(false);
+  // The message a search opened, outlined for a moment.
+  const [found, setFound] = useState<number | null>(null);
+  const rows = (only = "[data-n]") => [...(content.current?.querySelectorAll<HTMLElement>(only) ?? [])];
+  const sizeOf = (el: HTMLElement) => `${el.scrollHeight}/${el.clientHeight}`;
+  function toEnd() {
+    const el = scroller.current;
+    if (!el) return;
+    follow.current = true;
+    el.scrollTop = el.scrollHeight;
+    looked(el);
+  }
+  /** Takes note of what is in view now. */
+  function looked(el: HTMLDivElement) {
+    size.current = sizeOf(el);
+    follow.current = atEnd(el);
+    const all = rows();
+    const top = all[topmost(all.map((r) => r.offsetTop), el.scrollTop)];
+    if (follow.current || !top) places.delete(c.id);
+    else places.set(c.id, { n: Number(top.dataset.n), into: el.scrollTop - top.offsetTop, limit: limit.current });
+    setAway(!follow.current);
+    if (follow.current) setFresh(false);
+    setMine(mineAbove(rows("[data-you]").map((r) => r.offsetTop), el.scrollTop) !== null);
+  }
+  function onScroll() {
+    const el = scroller.current;
+    if (!el || !placed.current) return;
+    if (follow.current && size.current !== sizeOf(el)) toEnd();
+    else looked(el);
+  }
+  function toMine() {
+    const el = scroller.current;
+    const top = el && mineAbove(rows("[data-you]").map((r) => r.offsetTop), el.scrollTop);
+    if (!el || top === null) return;
+    follow.current = false;
+    el.scrollTo({ top: Math.max(0, top - GAP), behavior: calmMotion() ? "auto" : "smooth" });
+  }
+  // The first time the chat is drawn: back to where it was left, or its end.
+  const count = msgs ? base + msgs.length + pending.length + voice.rows.length : -1;
+  const drawn = useRef(-1);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || count < 0) return;
+    const more = count > drawn.current;
+    drawn.current = count;
+    if (!placed.current) {
+      placed.current = true;
+      const was = places.get(c.id);
+      const row = was && rows().find((r) => Number(r.dataset.n) === was.n);
+      if (!row) return toEnd();
+      el.scrollTop = row.offsetTop + was.into;
+      looked(el);
+    } else if (more && follow.current) toEnd();
+    else if (more) setFresh(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [count, c.id]);
+  // Pictures loading, a reply growing, the pane changing size: at the end, stay there.
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
-  }, [msgs?.length, pending.length, voice.rows]);
+    const el = scroller.current;
+    if (!el || !content.current) return;
+    const ro = new ResizeObserver(() => placed.current && follow.current && toEnd());
+    ro.observe(el);
+    ro.observe(content.current);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // A message picked in the search: go there, reading further back until it is loaded.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!jump || !msgs || !el) return;
+    const i = jumpIndex(msgs, jump);
+    if (i < 0 && base > 0) {
+      limit.current *= 4;
+      return readAgain.current();
+    }
+    onJumped?.();
+    const row = rows().filter((r) => Number(r.dataset.n) <= base + i).pop();
+    if (i < 0 || !row) return useStore.getState().toast("Couldn't find that message in the chat.", "bad");
+    follow.current = false;
+    el.scrollTop = Math.max(0, row.offsetTop - GAP * 2);
+    looked(el);
+    setFound(Number(row.dataset.n));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jump, msgs]);
+  useEffect(() => {
+    if (found === null) return;
+    const t = setTimeout(() => setFound(null), 4000);
+    return () => clearTimeout(t);
+  }, [found]);
 
   const readOnly = c.kind === "interactive";
   // Only an open dialog (status "waiting") needs the terminal. state "blocked" just means the
@@ -531,6 +646,7 @@ function ChatPane({ shared = true, c, voiceAllowed, onMoved, onTerminal, inject 
   }
 
   function queue(text: string, idleOnly = false) {
+    follow.current = true; // what you send is shown, also when you had scrolled up
     voicePlayback.movedOn(c.id, c.session_id);
     setOut(c.id, (xs) => [...xs, { key: ++outSeq, text, state: "waiting", seen: youSaid(text), idleOnly }]);
     void drain(c, onMoved);
@@ -590,20 +706,23 @@ function ChatPane({ shared = true, c, voiceAllowed, onMoved, onTerminal, inject 
           <button className="text-gold" disabled={moving} onClick={()=>{setTarget(own);setLevel(c.effort ?? "");}}>Cancel</button>
         </div>}
       </div>}
-      <div className="flex-1 min-h-0 overflow-y-auto">
-        <div className="max-w-3xl mx-auto px-6 py-5 space-y-4">
+      <div className="relative flex-1 min-h-0">
+      <div ref={scroller} onScroll={onScroll} className="absolute inset-0 overflow-y-auto">
+        <div ref={content} className="max-w-3xl mx-auto px-6 py-5 space-y-4">
           {msgs === null && !err && <p className="text-dim text-[13.5px]">Loading the conversation…</p>}
           {err && <p className="text-dim text-[13.5px]">{err}</p>}
           {msgs?.length === 0 && voice.rows.length === 0 && pending.length === 0 && <p className="text-dim text-[13.5px]">No messages yet.</p>}
           <DotOrigin.Provider value={readOnly ? undefined : c.id}>
           <DuetSendContext.Provider value={duetSend}>
-            {blocks(msgs ?? []).map((b, i) =>
-              b.kind === "tools" ? <Steps key={i} lines={b.lines} /> : b.m.origin === "voice"
-                ? <Spoken key={i} role={b.m.role} text={b.m.text} />
-                : b.m.origin === "work" ? <details key={i}>
+            {blocks(msgs ?? [], base).map((b, i) =>
+              <div key={b.n} data-n={b.n} data-you={(b.kind === "msg" && b.m.role === "user") || undefined} className={clsx(found === b.n && "rounded-xl outline outline-2 outline-offset-8 outline-gold/70")}>
+              {b.kind === "tools" ? <Steps lines={b.lines} /> : b.m.origin === "voice"
+                ? <Spoken role={b.m.role} text={b.m.text} />
+                : b.m.origin === "work" ? <details>
                   <summary className="cursor-pointer text-xs text-dim">Codex work</summary>
                   <Bubble m={b.m} />
-                </details> : <Bubble key={i} m={b.m} speakId={replyKey(c.id, b.m.at, i)} speakSource={{ label: c.name || c.id, chat: { id: c.id, session_id: c.session_id } }} />,
+                </details> : <Bubble m={b.m} speakId={replyKey(c.id, b.m.at, i)} speakSource={{ label: c.name || c.id, chat: { id: c.id, session_id: c.session_id } }} />}
+              </div>,
             )}
           </DuetSendContext.Provider>
           </DotOrigin.Provider>
@@ -647,8 +766,22 @@ function ChatPane({ shared = true, c, voiceAllowed, onMoved, onTerminal, inject 
               <span className="w-2 h-2 rounded-full bg-live animate-pulse" /> {isCodex(c) ? "Codex" : "Claude"} is working…
             </p>
           )}
-          <div ref={end} />
         </div>
+      </div>
+      {(away || mine) && (
+        <div className="absolute right-5 bottom-3 z-10 flex gap-2 text-[12.5px] font-medium">
+          {mine && (
+            <button onClick={toMine} title="Go up to your previous message. Press again to go further back." className="h-8 pl-2.5 pr-3 rounded-full bg-raise border border-line text-moon hover:border-gold hover:text-gold flex items-center gap-1.5 shadow-lg shadow-black/30">
+              <ArrowUp size={14} /> Your message
+            </button>
+          )}
+          {away && (
+            <button onClick={toEnd} title="Go to the newest message" className="h-8 pl-2.5 pr-3 rounded-full bg-gold text-night flex items-center gap-1.5 shadow-lg shadow-black/30">
+              <ArrowDown size={14} /> {fresh ? "New message" : "Latest"}
+            </button>
+          )}
+        </div>
+      )}
       </div>
       <div className="border-t border-line px-6 py-3">
         <div className="max-w-3xl mx-auto">
@@ -1080,7 +1213,8 @@ export function ChatsView() {
     useShallow((s) => ({ toast: s.toast, set: s.set, conversations: s.conversations, claudeChats: s.claudeChats, chatColors: s.chatColors, chatNames: s.chatNames, rememberChats: s.rememberChats, moveChat: s.moveChat, forgetChat: s.forgetChat, deleteConv: s.deleteConv })),
   );
   const [list, setList] = useState<ChatSession[] | null>(null);
-  const [sel, setSel] = useState<string | null>(null);
+  // The chat that was open last time opens again.
+  const [sel, setSel] = useState<string | null>(() => useStore.getState().openChat?.id ?? null);
   // Chats Crew friends share with you: listed above your own, looked up every 20 s while Crew is on.
   const [sharedChats, setSharedChats] = useState<Shared[]>([]);
   const [crewSel, setCrewSel] = useState<Shared | null>(null);
@@ -1156,6 +1290,26 @@ export function ChatsView() {
   const [pane, setPane] = useState<number | null>(null);
   const [q, setQ] = useState("");
   const [pastKey, setPastKey] = useState(0);
+  // The search through every chat: shown or not, what was typed, and the message it opened.
+  const [finding, setFinding] = useState(false);
+  const [find, setFind] = useState("");
+  const [jump, setJump] = useState<Jump | null>(null);
+  const searchFor = useStore((s) => s.chatSearch);
+  useEffect(() => {
+    if (searchFor === null) return;
+    set({ chatSearch: null });
+    if (searchFor) setFind(searchFor);
+    setFinding(true);
+  }, [searchFor, set]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.key.toLowerCase() !== "f") return;
+      e.preventDefault();
+      setFinding(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   // The new name being typed for the open chat (null = not renaming).
   const [renaming, setRenaming] = useState<string | null>(null);
   // Show only chats with this color (null = all).
@@ -1200,6 +1354,8 @@ export function ChatsView() {
     const f = chatFocus;
     set({ chatFocus: null });
     if (f.session_id) rememberChats([{ id: f.id, session_id: f.session_id, name: f.name ?? "", cwd: f.cwd ?? "", updated: Date.now() }]);
+    // One that is listed opens at once; the list may take a few seconds to read.
+    if (byId.has(f.id)) return select(f.id);
     void refresh().then(() => select(f.id));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatFocus]);
@@ -1225,7 +1381,7 @@ export function ChatsView() {
     try {
       const l = await api.chatsList(true);
       setList(l);
-      set({ chatsWaiting: l.filter(needsYou).length });
+      set({ chatsWaiting: l.filter(needsYou).length, chatList: l });
       rememberChats(l.filter((c) => c.kind === "background" && c.session_id).map((c) => ({ id: c.id, session_id: c.session_id, name: c.name, cwd: c.cwd, updated: c.updated })));
       // Chats archived from outside Hangar (a bulk tidy) leave Claude's list, but Hangar would keep
       // showing them from memory with nothing behind them. Drop those.
@@ -1256,6 +1412,15 @@ export function ChatsView() {
     });
   }, [locals, list, claudeChats, chatNames]);
   const byId = useMemo(() => new Map(all.map((c) => [c.id, c])), [all]);
+  // Keep which chat is open, and follow it when it goes on under a new id.
+  useEffect(() => {
+    const saved = useStore.getState().openChat;
+    const c = sel ? byId.get(sel) : undefined;
+    if (!sel) return void (saved && set({ openChat: null }));
+    if (c && (saved?.id !== c.id || saved.session_id !== c.session_id)) set({ openChat: { id: c.id, session_id: c.session_id } });
+    const now = !c && saved?.id === sel && reopened(saved, all);
+    if (now) setSel(now);
+  }, [sel, byId, all, set]);
 
   // Ask for the chats' projects with every refresh. The first answer can take a while (transcripts
   // are read once); later ones come from what was saved, so one request at a time is enough.
@@ -1450,6 +1615,7 @@ export function ChatsView() {
     setPane(null);
     setNewOpen(false);
     setCrewSel(null);
+    setFinding(false);
     setSel(id);
     if (mode[id] === "term") openTerm(id);
   }
@@ -1489,9 +1655,9 @@ export function ChatsView() {
   // The voice hotkey sends to the chat on screen: the pane you clicked last, else the open one.
   const clicked = pane !== null && visiblePanes(split).some((x) => x === pane) ? split.panes[pane] : undefined;
   const view = onScreen({
-    newChat: newOpen && !clicked,
-    open: clicked ? (clicked.kind === "chat" ? byId.get(clicked.id) : undefined) : cur,
-    friend: clicked ? clicked.kind === "crew" : !!crewSel,
+    newChat: newOpen && !clicked && !finding,
+    open: clicked ? (clicked.kind === "chat" ? byId.get(clicked.id) : undefined) : finding ? undefined : cur,
+    friend: clicked ? clicked.kind === "crew" : !!crewSel && !finding,
     isLocal: (c) => isLocal(c as ChatSession),
   });
   const viewKey = JSON.stringify(view);
@@ -1731,7 +1897,7 @@ export function ChatsView() {
             <button
               title="Board: every chat as a picture card"
               aria-pressed={!sel && !newOpen && !crewSel}
-              onClick={() => (setSel(null), setPane(null), setCrewSel(null), setNewOpen(false), setRenaming(null))}
+              onClick={() => (setFinding(false), setSel(null), setPane(null), setCrewSel(null), setNewOpen(false), setRenaming(null))}
               className={clsx("w-8 h-8 grid place-items-center rounded-lg hover:bg-raise", !sel && !newOpen && !crewSel ? "text-gold bg-raise" : "text-dim hover:text-moon")}
             >
               <LayoutGrid size={15} />
@@ -1741,11 +1907,12 @@ export function ChatsView() {
             </button>
           </div>
           <button
-            onClick={() => (setNewOpen(true), setSel(null), setCrewSel(null), setRenaming(null))}
+            onClick={() => (setFinding(false), setNewOpen(true), setSel(null), setCrewSel(null), setRenaming(null))}
             className={clsx("w-full h-9 rounded-lg flex items-center justify-center gap-2 font-medium text-[13.5px]", newOpen ? "bg-gold text-night" : "bg-raise text-moon hover:text-gold")}
           >
             <Plus size={15} /> New chat
           </button>
+          <ChatSearchButton query={find} active={finding} onOpen={() => setFinding(true)} />
           <DotInbox />
           <PhoneAccess />
           <p className="text-dim text-[13px] num">{list ? `${all.filter((c) => c.running).length} running · ${groups[3].items.length} done` : "Looking for chats…"}</p>
@@ -1787,7 +1954,7 @@ export function ChatsView() {
                   key={`${s.peer}/${s.share}`}
                   s={s}
                   active={crewSel?.peer === s.peer && crewSel.share === s.share}
-                  onClick={() => (setSel(null), setNewOpen(false), setRenaming(null), setCrewSel(s))}
+                  onClick={() => (setFinding(false), setSel(null), setNewOpen(false), setRenaming(null), setCrewSel(s))}
                 />
               ))}
             </section>
@@ -1867,7 +2034,7 @@ export function ChatsView() {
         )}
         main={
       <>
-        {cur && !newOpen && (
+        {cur && !newOpen && !finding && (
           <div className="flex items-center gap-2 px-4 h-11 border-b border-line shrink-0">
             <PaneGrip item={-1} label={cur.name || cur.id} />
             <span className={clsx("w-2 h-2 rounded-full", light(cur))} />
@@ -1986,7 +2153,7 @@ export function ChatsView() {
           })}
           {newOpen && <NewChat onDone={(id) => void refresh().then(() => select(id))} />}
           {!newOpen && cur && curMode === "chat" && (isLocal(cur) ? <LocalPane key={cur.id} id={cur.id}/> :
-            <ChatPane shared={!!curShare || !!curJoined} key={cur.id} c={cur} voiceAllowed={sel === cur.id && !shareOf(cur) && !joinedLinks.some(j => j.chat === cur.id || (!!j.session && j.session === cur.session_id))} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} />
+            <ChatPane shared={!!curShare || !!curJoined} key={cur.id} c={cur} voiceAllowed={sel === cur.id && !shareOf(cur) && !joinedLinks.some(j => j.chat === cur.id || (!!j.session && j.session === cur.session_id))} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} jump={jump?.id === cur.id ? jump : undefined} onJumped={() => setJump(null)} />
           )}
           {!newOpen && cur && curNote && <p className="p-6 text-dim text-[13.5px] max-w-lg">{curNote}</p>}
           {!newOpen && !cur && crewSel && (
@@ -2012,6 +2179,10 @@ export function ChatsView() {
               onMenu={(e, c) => openMenu(e, chatMenu(c))}
               onPicture={(c) => void pickPicture("chat", c)}
             />
+          )}
+          {finding && (
+            <ChatSearch query={find} onQuery={setFind} chats={all} onClose={() => setFinding(false)}
+              onOpen={(c, hit) => (select(c.id), showMode(c.id, "chat"), setJump({ id: c.id, role: hit.role, at: hit.at }))} />
           )}
         </div>
         {room && sideOpen && (

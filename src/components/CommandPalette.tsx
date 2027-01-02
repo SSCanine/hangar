@@ -1,7 +1,7 @@
 import { openSkydive } from "../../packages/core/skydive";
 import { Orbit } from "lucide-react";
 import { Command } from "cmdk";
-import { Activity, AudioLines, CalendarDays, StickyNote, Bot, FolderKanban, FolderOpen, House, MessageSquarePlus, Plus, RefreshCw } from "lucide-react";
+import { Activity, AudioLines, CalendarDays, StickyNote, Bot, FolderKanban, FolderOpen, House, MessageSquarePlus, MessagesSquare, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errText } from "../lib/api";
 import { openTool, refreshRegistry } from "../lib/actions";
@@ -144,6 +144,7 @@ export function CommandPalette() {
               { label: "Open Skydive in ChatGPT", Icon: Orbit, act: () => void openSkydive().catch(e => toast(String(e), "bad")) },
               { label: "Show or hide the assistant", Icon: Bot, act: () => set({ dockOpen: !useStore.getState().dockOpen }) },
               { label: "New chat", Icon: MessageSquarePlus, act: () => set({ dockOpen: true, activeConv: null }) },
+              { label: "Search all chats", Icon: MessagesSquare, act: () => set({ view: { type: "chats" }, chatSearch: "" }) },
               { label: "Add a tool", Icon: Plus, act: () => set({ editing: { tool: null, open: true } }) },
               { label: "Reload the tool list", Icon: RefreshCw, act: () => refreshRegistry().then(() => toast("Tool list reloaded", "ok")) },
               { label: "Sound picker", Icon: AudioLines, act: () => go({ type: "settings", section: "soundpicker" }) },
@@ -158,6 +159,11 @@ export function CommandPalette() {
                   <Icon size={16} /> {label}
                 </Command.Item>
               ))}
+            {q.trim() && (
+              <Command.Item value={`${q.trim()} (in all chats)`} onSelect={run(() => set({ view: { type: "chats" }, chatSearch: q.trim() }))} className={itemCls}>
+                <MessagesSquare size={16} className="shrink-0" /> <span className="truncate">Search all chats for “{q.trim()}”</span>
+              </Command.Item>
+            )}
           </Command.Group>
 
           <Command.Group heading="Projects" className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:text-faint">

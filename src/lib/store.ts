@@ -3,10 +3,11 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { skipUnchanged } from "./persistSkip";
 import { safeStorage } from "./safeStorage";
-import type { ClaudeChatRef, Conversation, GpuStats, OutItem, Registry, RolesConfig, SysStats, Tool, ToolStatus, View } from "./types";
+import type { ChatSession, ClaudeChatRef, Conversation, GpuStats, OutItem, Registry, RolesConfig, SysStats, Tool, ToolStatus, View } from "./types";
 import type { InboxItem } from "./api";
 import type { Brief } from "./brief";
 import type { Task } from "./tasks";
+import type { OpenChat } from "./chatPlace";
 
 export interface Endpoint {
   id: string;
@@ -81,6 +82,8 @@ interface Persisted {
   chatColors: Record<string, string>;
   /** Names given to Claude chats in Hangar: session id (or job id) -> name. Mirrors chat-names.json. */
   chatNames: Record<string, string>;
+  /** The chat open on the Chats page, opened again when you come back to it. */
+  openChat: OpenChat | null;
 }
 
 interface Live {
@@ -91,6 +94,10 @@ interface Live {
   pictures: Record<string, string>;
   /** Claude sessions waiting on you, for the Chats badge. */
   chatsWaiting: number;
+  /** The chats as last listed by the Chats page or the side panel (null until then). */
+  chatList: ChatSession[] | null;
+  /** Opens the search through every chat on the Chats page, with these words in it ("" = as it was). */
+  chatSearch: string | null;
   /** Crew messages and proposals waiting on you. */
   crewWaiting: number;
   /** The task list (null until first read). App.tsx re-reads it on focus and every 10 seconds. */
@@ -177,6 +184,7 @@ export const useStore = create<State>()(
       claudeChats: [],
       chatColors: {},
       chatNames: {},
+      openChat: null,
       activeConv: null,
 
       registry: null,
@@ -184,6 +192,8 @@ export const useStore = create<State>()(
       registryError: null,
       pictures: {},
       chatsWaiting: 0,
+      chatList: null,
+      chatSearch: null,
       crewWaiting: 0,
       tasks: null,
       chatFocus: null,
@@ -303,6 +313,7 @@ export const useStore = create<State>()(
         claudeChats: s.claudeChats,
         chatColors: s.chatColors,
         chatNames: s.chatNames,
+        openChat: s.openChat,
       }),
     },
   ),

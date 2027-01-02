@@ -191,6 +191,22 @@ fn records() -> Result<Vec<Record>, String> {
         .collect())
 }
 
+/// One of Hangar's own Codex chats, for the chat search.
+pub(crate) struct Searchable {
+    pub id: String,
+    pub name: String,
+    pub thread: Option<String>,
+    pub archived: bool,
+    pub path: PathBuf,
+}
+
+pub(crate) fn searchable() -> Result<Vec<Searchable>, String> {
+    Ok(records()?
+        .into_iter()
+        .filter_map(|r| Some(Searchable { path: file(&r.id, "jsonl").ok()?, id: r.id, name: r.name, thread: r.thread, archived: r.archived }))
+        .collect())
+}
+
 pub(super) fn archived() -> Vec<String> {
     records()
         .unwrap_or_default()

@@ -6,6 +6,7 @@ mod chat_colors;
 mod chat_names;
 mod chat_projects;
 mod chat_requests;
+mod chat_search;
 mod chat_thumbs;
 mod accounts;
 mod codex_meter;
@@ -242,6 +243,8 @@ pub fn run() {
             roles::ollama_unload,
             chats::chats_list,
             chats::chats_archived,
+            chat_search::chat_search,
+            chat_search::chat_search_said,
             chats::chats_default_model,
             chat_thumbs::chat_thumbs_get,
             chat_thumbs::chat_thumb_set,

@@ -9,6 +9,8 @@ import type { ChatRequest } from "./chatRequests";
 import type { CodexAsk } from "./codexAsk";
 import { answerMockAsk, mockAsks, mockRequests, mockChats, mockConversation, mockInbox, mockProjectList, mockProjects, mockThumbs } from "./chatMocks";
 import type { ChatThumbs } from "./chatThumbs";
+import type { SaidAt, SearchFound, Who } from "./chatSearchCore";
+import { mockSaid, mockSearch } from "./chatSearchMock";
 import type { ChatProjects, ProjectRef } from "./chatProjects";
 import type { Task, TaskFields } from "./tasks";
 import { mockPanelSessions, type PanelSession, type PanelSettings, type PanelStatus } from "./sessionsPanel";
@@ -169,8 +171,13 @@ export const api = {
   chatsSend: (id: string, sessionId: string, cwd: string, name: string, text: string, idleOnly = false): Promise<SentResult> =>
     inTauri ? id.startsWith("codex:") ? invoke("codex_chat_send", { id, text, idleOnly }) : invoke("chats_send", { id, sessionId, cwd, name, text }) : Promise.resolve({ id, session_id: sessionId, queued: false }),
   /** A Claude Code transcript as you / Claude messages, with tool calls as short lines. */
-  sessionRead: (sessionId: string, cwd: string, timeline = false): Promise<ClaudeConversation> =>
-    inTauri ? sessionId.startsWith("codex:") ? invoke(timeline ? "codex_timeline" : "codex_session_read", { id: sessionId, limit: 400, tools: true }) : invoke("session_read", { sessionId, cwd, limit: 400, tools: true }) : Promise.resolve(mockConversation(sessionId)),
+  sessionRead: (sessionId: string, cwd: string, timeline = false, limit = 400): Promise<ClaudeConversation> =>
+    inTauri ? sessionId.startsWith("codex:") ? invoke(timeline ? "codex_timeline" : "codex_session_read", { id: sessionId, limit, tools: true }) : invoke("session_read", { sessionId, cwd, limit, tools: true }) : Promise.resolve(mockConversation(sessionId, limit)),
+  /** Every chat on this PC where these words were said (chat_search.rs). */
+  chatSearch: (text: string, who: Who): Promise<SearchFound> => (inTauri ? invoke("chat_search", { text, who }) : Promise.resolve(mockSearch(text, who))),
+  /** Message `n` of a found chat with the ones around it, in full. */
+  chatSearchSaid: (key: string, n: number, before: number, after: number): Promise<SaidAt[]> =>
+    inTauri ? invoke("chat_search_said", { key, n, before, after }) : Promise.resolve(mockSaid(key, n, before, after)),
   /** [size, modified ms] of a transcript, or null before it exists. Cheap enough to poll. */
   sessionStamp: (sessionId: string, cwd: string): Promise<[number, number] | null> =>
     inTauri ? sessionId.startsWith("codex:") ? invoke("codex_session_stamp", { id: sessionId }) : invoke("session_stamp", { sessionId, cwd }) : Promise.resolve([1, 1]),

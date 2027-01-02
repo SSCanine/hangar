@@ -14,7 +14,7 @@ use std::os::windows::process::CommandExt;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn projects_dir() -> PathBuf {
+pub(crate) fn projects_dir() -> PathBuf {
     let home = std::env::var("USERPROFILE").unwrap_or_default();
     Path::new(&home).join(".claude").join("projects")
 }
@@ -63,7 +63,7 @@ pub struct Conversation {
 }
 
 /// Text a person typed, without the tags Claude Code wraps around commands and reminders.
-fn clean_user_text(s: &str) -> Option<String> {
+pub(crate) fn clean_user_text(s: &str) -> Option<String> {
     let mut t = s.to_string();
     for tag in ["system-reminder", "command-message", "command-args", "local-command-stdout", "local-command-stderr", "local-command-caveat"] {
         loop {

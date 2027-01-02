@@ -52,6 +52,7 @@ Work through these in order. Ask before installing software or editing anything 
 | `src-tauri/src/monitor.rs`, `overview.rs`, `system.rs` | Process list, system page, GPU (nvidia-smi) |
 | `src-tauri/src/assistant.rs`, `roles.rs` | Local-model chat (OpenAI-compatible), model jobs, TTS/STT proxies |
 | `src-tauri/src/chats.rs`, `sessions.rs`, `pty.rs`, `closeout.rs`, `attach.rs` | Claude Code sessions: list, read, send, terminal, close, attachments |
+| `src-tauri/src/chat_search.rs`, `src/components/ChatSearch.tsx`, `src/lib/chatSearchCore.ts` | Search all chats: the typed text of every transcript, kept in `cache\chat-search` in the app data folder. Only chats in the list open to write in (`listedChat`); everything else is read only. A wiped chat's copy goes to the Recycle Bin |
 | `src/lib/appearance.ts`, `src/components/AppearanceCard.tsx` | Palettes, fonts, text size, Simple layout (`data-advanced` marks what it hides) and Calm motion |
 | `src/lib/speechCore.ts`, `speech.ts`, `src/components/Reading.tsx` | Read-aloud: the queue (one voice at a time, replies wait their turn), the voice behind it, and the title bar and chat list controls |
 | `src/lib/chatSounds.ts`, `public/sounds/catalog.json`, `scripts/make_chat_sounds.py` | Chat sounds per color and Crew friend. The hook reads the catalog, so keep both lists the same (`tests/chatSounds.test.ts` checks) |

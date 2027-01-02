@@ -2,7 +2,7 @@
 import type { InboxItem } from "./api";
 import type { ChatRequest } from "./chatRequests";
 import type { CodexAsk } from "./codexAsk";
-import type { ChatSession, ClaudeConversation } from "./types";
+import type { ChatSession, ClaudeConversation, ClaudeMessage } from "./types";
 
 export function mockChats(): ChatSession[] {
   const now = Date.now();
@@ -26,10 +26,22 @@ export function mockChats(): ChatSession[] {
   ];
 }
 
-export function mockConversation(sessionId: string): ClaudeConversation {
-  return {
-    session_id: sessionId, title: "", cwd: "D:\\Projects\\notes-app", path: "", modified: 0, total: 6,
-    messages: [
+export function mockConversation(sessionId: string, limit = 400): ClaudeConversation {
+  const all = mockMessages();
+  return { session_id: sessionId, title: "", cwd: "D:\\Projects\\notes-app", path: "", modified: 0, total: all.length, messages: all.slice(-limit) };
+}
+
+/** An older part to scroll through (`?longMock` makes it longer than what is read at first). */
+function mockOlder(): ClaudeMessage[] {
+  const n = typeof location !== "undefined" && new URLSearchParams(location.search).has("longMock") ? 400 : 12;
+  return Array.from({ length: n }, (_, i): ClaudeMessage[] => [
+    { role: "user", text: `Sorting, step ${i + 1}: what is left to do?`, at: new Date(Date.UTC(2026, 0, 5, 9, i)).toISOString() },
+    { role: "assistant", text: `Step ${i + 1} is done.\n\n- pinned notes stay on top\n- the rest sorts by the day you changed it\n- an empty list says so\n\nNext is step ${i + 2}.`, at: new Date(Date.UTC(2026, 0, 5, 9, i, 30)).toISOString() },
+  ]).flat();
+}
+
+function mockMessages(): ClaudeMessage[] {
+  const late: ClaudeMessage[] = [
       { role: "user", text: "What is this error?\n\nAttached files:\n- C:\\Users\\me\\Pictures\\IMG_0042.jpg\n- C:\\Users\\me\\Pictures\\shot two.png\n- D:\\notes\\log.txt", at: "" },
       { role: "user", text: "Attached files:\n- C:\\Users\\me\\Pictures\\solo.png", at: "" },
       { role: "user", text: "Can the notes list get a search box?", at: "" },
@@ -38,8 +50,8 @@ export function mockConversation(sessionId: string): ClaudeConversation {
       { role: "tool", text: "Grep: filterNotes", at: "" },
       { role: "tool", text: "Bash: npm test", at: "" },
       { role: "assistant", text: "Done. The list now has a search box:\n\n- type to filter by title or text\n- Esc clears it\n- the tests pass", at: "" },
-    ],
-  };
+  ];
+  return [...mockOlder(), ...late.map((m, i) => ({ ...m, at: new Date(Date.UTC(2026, 0, 6, 10, i)).toISOString() }))];
 }
 
 /** Sample bell messages for previewing the inbox in a plain browser. */

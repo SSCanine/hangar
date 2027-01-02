@@ -95,6 +95,12 @@ export function AppearanceCard() {
         label="Notes in the side panel"
         hint="Notes is a tab of Tasks. Turn this on to give it a button of its own as well."
       />
+      <Switch
+        on={a.railChats}
+        onChange={(railChats) => setAppearance({ railChats })}
+        label="Chats in the side panel"
+        hint="A short list of the chats that are open now, on every page. The ones that need you come first."
+      />
     </section>
   );
 }

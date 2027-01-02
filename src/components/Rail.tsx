@@ -7,6 +7,7 @@ import { openMenu } from "./ContextMenu";
 import { useStore, toolById } from "../lib/store";
 import { useShallow } from "zustand/react/shallow";
 import { ThemeMark, ToolMark } from "./Picture";
+import { RailChats } from "./RailChats";
 import { listedTools } from "../lib/partof";
 import { waitingOnYou } from "../lib/tasks";
 import type { View } from "../lib/types";
@@ -37,7 +38,7 @@ export function Rail() {
   // Tools merged into a hub (part_of) count once, as the hub.
   const listed = listedTools(registry?.tools ?? []);
   const myTasks = waitingOnYou(s.tasks ?? []);
-  const railNotes = useAppearance().railNotes;
+  const { railNotes, railChats } = useAppearance();
 
   return (
     <nav className="w-[248px] shrink-0 border-r border-line bg-panel/40 flex flex-col min-h-0">
@@ -87,6 +88,7 @@ export function Rail() {
         </RailButton>
       </div>
 
+      {railChats && <RailChats />}
       {openTools.length > 0 && (
         <div className="px-2.5 pb-2">
           <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-faint">Open</div>
