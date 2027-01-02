@@ -527,6 +527,51 @@ pub async fn token_use(app: AppHandle, days: Vec<i64>) -> Result<TokenUse, Strin
     .map_err(|e| e.to_string())?
 }
 
+/// The end of a log that is looked through for its last reply.
+const TAIL: u64 = 4 << 20;
+
+/// What the last reply in a log had to read: the chat so far.
+fn context_of(path: &Path, codex: bool) -> Option<u64> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let size = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(size.saturating_sub(TAIL))).ok()?;
+    let mut buf = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(f, TAIL), &mut buf).ok()?;
+    let mut log = Log::default();
+    buf.rsplit(|b| *b == b'\n').find_map(|line| {
+        let line = String::from_utf8_lossy(line);
+        if codex {
+            codex_line(&mut log, &line);
+        } else {
+            claude_line(&mut log, &line);
+        }
+        log.replies.pop().map(|r| r.2 + r.4)
+    })
+}
+
+/// The log of one of Hangar's Codex chats: `rollout-<time>-<thread>.jsonl`.
+fn codex_log(id: &str) -> Option<PathBuf> {
+    let thread = crate::chats::codex_threads().into_iter().find(|(_, c)| c.0 == id)?.0;
+    let end = format!("-{thread}.jsonl");
+    let mut found = Vec::new();
+    for h in codex_homes() {
+        walk(&h.join("sessions"), 6, &mut found);
+    }
+    found.into_iter().map(|f| f.0).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&end)))
+}
+
+/// How many tokens a chat reads again with its next message; 0 when that isn't known.
+#[tauri::command]
+pub async fn chat_context(id: String, session_id: String, cwd: String) -> u64 {
+    tauri::async_runtime::spawn_blocking(move || {
+        let codex = id.starts_with("codex:");
+        let path = if codex { codex_log(&id) } else { crate::sessions::find_transcript(&session_id, &cwd) };
+        path.and_then(|p| context_of(&p, codex)).unwrap_or(0)
+    })
+    .await
+    .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,6 +780,16 @@ mod tests {
         assert_eq!(c[0].name, "My name");
         assert_eq!(c[0].days.len(), 1, "before the first day asked for");
         assert_eq!(s.logs.values().next().unwrap().replies.len(), 2, "older than a month isn't remembered");
+    }
+
+    #[test]
+    fn a_chats_size_is_what_its_last_reply_read() {
+        let d = Dir::new("size");
+        let p = d.write("s1.jsonl", &[reply("m1", "s1", DAY1, 10, 20, 1000), reply("m2", "s1", DAY2, 7, 9, 5000), "{\"type\":\"user\"}\n".into()].concat());
+        assert_eq!(context_of(&p, false), Some(5012));
+        let c = d.write("rollout-1.jsonl", &[event(DAY1, 100, 90, 60, 10), event(DAY2, 250, 140, 90, 10)].concat());
+        assert_eq!(context_of(&c, true), Some(140));
+        assert_eq!(context_of(&d.write("empty.jsonl", "x\n"), false), None);
     }
 
     #[test]

@@ -356,6 +356,7 @@ pub fn run() {
             pty::pty_close,
             usage::claude_usage,
             tokens::token_use,
+            tokens::chat_context,
             remote::remote_status,
             remote::remote_set,
             remote::remote_pair,

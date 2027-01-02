@@ -253,7 +253,7 @@ pub(crate) fn summarize_codex(data: &str, ask: &dyn Fn(&str) -> Result<String, S
         };
         let text = row["text"].as_str().ok_or("Incomplete conversation. Nothing recycled.")?;
         if !text.trim().is_empty() {
-            messages.push(sessions::Message { role, text: text.to_owned(), at: String::new() });
+            messages.push(sessions::Message { role, text: text.to_owned(), at: String::new(), kind: None });
         }
     }
     if messages.is_empty() { return Err("No conversation to summarize.".into()); }
@@ -796,7 +796,7 @@ mod tests {
 
     #[test]
     fn condenses_long_chats_to_start_and_end() {
-        let m = |role: &'static str, t: &str| sessions::Message { role, text: t.into(), at: String::new() };
+        let m = |role: &'static str, t: &str| sessions::Message { role, text: t.into(), at: String::new(), kind: None };
         let short = condense(&[m("user", "make a thing"), m("assistant", "made it at C:\\x")]);
         assert_eq!(short, "User: make a thing\n\nClaude: made it at C:\\x");
         let many: Vec<_> = (0..200).map(|i| m("assistant", &format!("reply {i} {}", "x".repeat(2000)))).collect();

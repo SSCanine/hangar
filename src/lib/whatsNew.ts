@@ -11,6 +11,12 @@ export interface NewsItem {
 
 export const NEWS: NewsItem[] = [
   {
+    id: "gas-saving",
+    date: "2027-01-02",
+    title: "Gas saving, for when your limits run low",
+    text: "Switch it on in New chat or the Claude usage panel. New chats then start on a smaller model with medium effort unless you pick one, and a long chat offers to go on in a fresh one from a short note. New chat also lets you pick the Claude model for one chat.",
+  },
+  {
     id: "voice-by-name",
     date: "2027-01-02",
     title: "Say which chat you mean",

@@ -1,3 +1,4 @@
+import { GasSwitch } from "./GasSaving";
 import { MeterCheck, MeterHint, type MeterBars } from "./MeterBars";
 import { modelKey } from "../lib/usageLimits";
 import { FriendsUsage } from "./FriendsUsage";
@@ -316,6 +317,7 @@ export function UsagePanel({ week, five, anchor, onClose, bars, limits, keep }: 
               )}
             </div>
           )}
+          <GasSwitch className="border-t border-line pt-3" />
           <div className="border-t border-line pt-3">
             <div className="flex items-baseline gap-2">
               <span className="font-medium">By machine</span>

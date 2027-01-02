@@ -192,6 +192,8 @@ export interface ClaudeMessage {
   role: "user" | "assistant" | "tool";
   text: string;
   at: string;
+  /** "error": a limit or API error said this. "summary": Claude Code's own summary of a chat that got too long. */
+  kind?: "error" | "summary";
 }
 
 export interface ClaudeConversation {

@@ -49,6 +49,10 @@ pub struct Message {
     pub role: &'static str,
     pub text: String,
     pub at: String,
+    /// "error": a limit or an API error said this, not the assistant. "summary": Claude Code's own
+    /// summary of a conversation that got too long, saved as if you had said it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -145,7 +149,8 @@ pub fn parse_transcript_with(text: &str, tools: bool) -> (Vec<Message>, String, 
             "user" => {
                 for t in text_blocks(&v["message"]["content"]) {
                     if let Some(t) = clean_user_text(&t) {
-                        msgs.push(Message { role: "user", text: t, at: at.clone() });
+                        let kind = (v["isCompactSummary"] == true).then_some("summary");
+                        msgs.push(Message { role: "user", text: t, at: at.clone(), kind });
                     }
                 }
             }
@@ -157,7 +162,7 @@ pub fn parse_transcript_with(text: &str, tools: bool) -> (Vec<Message>, String, 
                 for t in text_blocks(&v["attachment"]["prompt"]) {
                     if let Some(t) = clean_user_text(&t) {
                         if !matches!(msgs.last(), Some(last) if last.role == "user" && last.text == t) {
-                            msgs.push(Message { role: "user", text: t, at: at.clone() });
+                            msgs.push(Message { role: "user", text: t, at: at.clone(), kind: None });
                         }
                     }
                 }
@@ -165,7 +170,7 @@ pub fn parse_transcript_with(text: &str, tools: bool) -> (Vec<Message>, String, 
             "assistant" => {
                 if tools {
                     for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
-                        msgs.push(Message { role: "tool", text: tool_line(b), at: at.clone() });
+                        msgs.push(Message { role: "tool", text: tool_line(b), at: at.clone(), kind: None });
                     }
                 }
                 let t = text_blocks(&v["message"]["content"]).join("\n\n");
@@ -173,13 +178,15 @@ pub fn parse_transcript_with(text: &str, tools: bool) -> (Vec<Message>, String, 
                 if t.is_empty() {
                     continue;
                 }
+                let kind = (v["isApiErrorMessage"] == true).then_some("error");
                 // One reply often spans several lines (one per block): join them.
                 match msgs.last_mut() {
                     Some(last) if last.role == "assistant" => {
                         last.text.push_str("\n\n");
                         last.text.push_str(t);
+                        last.kind = last.kind.or(kind);
                     }
-                    _ => msgs.push(Message { role: "assistant", text: t.to_string(), at }),
+                    _ => msgs.push(Message { role: "assistant", text: t.to_string(), at, kind }),
                 }
             }
             _ => {}
@@ -416,9 +423,27 @@ pub fn register_protocol() {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn errors_and_summaries_are_marked() {
+        use serde_json::json;
+        let line = |v: Value| v.to_string() + "\n";
+        let said = |t: &str| json!({"content": [{"type": "text", "text": t}]});
+        let text = [
+            line(json!({"type": "user", "isCompactSummary": true, "message": {"content": "So far"}})),
+            line(json!({"type": "user", "message": {"content": "Go on"}})),
+            line(json!({"type": "assistant", "message": said("Half a")})),
+            line(json!({"type": "assistant", "isApiErrorMessage": true, "message": said("Limit reached")})),
+            line(json!({"type": "user", "message": {"content": "Again"}})),
+            line(json!({"type": "assistant", "message": said("All of it")})),
+        ]
+        .concat();
+        let kinds: Vec<_> = parse_transcript(&text).0.iter().map(|m| m.kind).collect();
+        assert_eq!(kinds, [Some("summary"), None, Some("error"), None, None]);
+    }
     #[test]
     fn a_message_that_waited_in_line_gets_its_own_answer() {
-        let m = |role, text: &str| Message { role, text: text.into(), at: String::new() };
+        let m = |role, text: &str| Message { role, text: text.into(), at: String::new(), kind: None };
         let mut all = vec![m("user", "Fix the menu"), m("assistant", "The menu is fixed.")];
         assert_eq!(after_said(&all, "And the footer", "", "The menu is fixed."), Some(false), "not in the chat yet");
         assert_eq!(after_said(&all, "Fix the menu", "", "Something newer"), None);

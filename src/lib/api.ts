@@ -207,7 +207,9 @@ export const api = {
   chatProjectSet: (key: string, project: string | null): Promise<void> => invoke("chat_project_set", { key, project }),
   chatProjectsList: (): Promise<ProjectRef[]> => (inTauri ? invoke("chat_projects_list") : Promise.resolve(mockProjectList())),
   chatEffort: (id: string, effort: string): Promise<void> => inTauri ? invoke("codex_chat_effort", { id, effort }) : Promise.resolve(),
-  chatsNew: (cwd: string, name: string, prompt: string, engine = "claude", profile = 1, effort = ""): Promise<string> => invoke(engine === "codex" ? "codex_chat_new" : "new_claude_chat", { cwd, name, prompt, profile, effort }),
+  chatsNew: (cwd: string, name: string, prompt: string, engine = "claude", profile = 1, effort = "", model = ""): Promise<string> => invoke(engine === "codex" ? "codex_chat_new" : "new_claude_chat", { cwd, name, prompt, profile, effort, model }),
+  /** How many tokens a chat reads again with its next message (0 = not known). */
+  chatContext: (id: string, sessionId: string, cwd: string): Promise<number> => (inTauri ? invoke("chat_context", { id, sessionId, cwd }) : Promise.resolve(184_000)),
   chatsOpenExternal: (id: string, title: string): Promise<void> => invoke("chats_open_external", { id, title }),
   /** Stops the chat if needed and moves its files to ~/.claude/chat-archive. Returns that folder ("" if nothing was on disk). */
   /** What closing a session would end: whether it runs, and every process it started. */

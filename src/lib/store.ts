@@ -86,6 +86,8 @@ interface Persisted {
   chatNames: Record<string, string>;
   /** Chats kept on top: session ids (or job ids), see lib/starred.ts. */
   starredChats: string[];
+  /** Gas saving (lib/gasSaving.ts). */
+  gasSaving: boolean;
   /** The chat open on the Chats page, opened again when you come back to it. */
   openChat: OpenChat | null;
   /** The newest "What's new" entry already looked at (lib/whatsNew.ts). */
@@ -192,6 +194,7 @@ export const useStore = create<State>()(
       chatColors: {},
       chatNames: {},
       starredChats: [],
+      gasSaving: false,
       openChat: null,
       activeConv: null,
       newsSeen: firstSeen(localStorage.getItem("hangar") !== null),
@@ -324,6 +327,7 @@ export const useStore = create<State>()(
         chatColors: s.chatColors,
         chatNames: s.chatNames,
         starredChats: s.starredChats,
+        gasSaving: s.gasSaving,
         openChat: s.openChat,
         newsSeen: s.newsSeen,
       }),

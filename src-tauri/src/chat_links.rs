@@ -17,14 +17,27 @@ pub(super) fn claude_level(level: &str) -> bool {
     matches!(level, "" | "low" | "medium" | "high" | "xhigh" | "max")
 }
 
+/// A model as `claude --model` takes it: "sonnet", or a full name. "" = the settings decide.
+pub(super) fn claude_model(model: &str) -> bool {
+    model.len() <= 80 && !model.starts_with('-') && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-[]".contains(&b))
+}
+
+/// The model a chat was started on, when one was picked for it.
+fn own_model(job: Option<&Value>) -> String {
+    let flags = job.and_then(|j| j["respawnFlags"].as_array()).cloned().unwrap_or_default();
+    let model = flags.windows(2).find(|p| p[0] == "--model").and_then(|p| p[1].as_str()).unwrap_or("");
+    if claude_model(model) { model.into() } else { String::new() }
+}
+
 #[tauri::command]
 pub async fn new_claude_chat(
     cwd: String,
     name: String,
     prompt: String,
     effort: String,
+    model: Option<String>,
 ) -> Result<String, String> {
-    claude_start(cwd, name, prompt, effort, None).await
+    claude_start(cwd, name, prompt, effort, model.unwrap_or_default(), None).await
 }
 
 fn allowed(app: &AppHandle, c: &ChatSession) -> bool {
@@ -198,13 +211,15 @@ pub async fn continue_chat(
             codex_chat_new(c.cwd, c.name, prompt, profile, Some(effort)).await
         }
         "claude" => {
+            // At another effort it stays on the model that was picked for it.
+            let model = if resume.is_some() { own_model(job_state(&c.id).as_ref()) } else { String::new() };
             // A command line has a size limit. Use the existing terminal transport for
             // long conversations rather than dropping the oldest messages.
             if prompt.encode_utf16().count() < 10000 {
-                return claude_start(c.cwd, c.name, prompt, effort, resume).await;
+                return claude_start(c.cwd, c.name, prompt, effort, model, resume).await;
             }
             let id =
-                claude_start(c.cwd.clone(), c.name.clone(), String::new(), effort, resume).await?;
+                claude_start(c.cwd.clone(), c.name.clone(), String::new(), effort, model, resume).await?;
             tauri::async_runtime::spawn_blocking(move || {
                 for _ in 0..40 {
                     if let Some(sid) =
@@ -381,6 +396,15 @@ pub async fn ask_chat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picked_model_stays_with_its_chat() {
+        assert_eq!(own_model(Some(&json!({"respawnFlags": ["--effort", "low", "--model", "sonnet"]}))), "sonnet");
+        assert_eq!(own_model(Some(&json!({"respawnFlags": ["--model"]}))), "");
+        assert_eq!(own_model(None), "");
+        assert!(claude_model("") && claude_model("claude-opus-x[1m]"));
+        assert!(!claude_model("--dangerous") && !claude_model("a b") && !claude_model("a;b"));
+    }
     #[test]
     fn return_only_the_requested_turn() {
         let mut rows = vec![json!({"role":"assistant","text":"previous"})];

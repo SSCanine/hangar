@@ -62,7 +62,9 @@ import { CrewRoom } from "../components/CrewRoom";
 import { PartnerControls, PartnerJoinDialog, PartnerPanel, usePartner, type PartnerRoom } from "../components/CrewPartner";
 import { crew, type CrewShare } from "../lib/crew";
 import { NotesView } from "./NotesView";
-import { startFolder, started } from "../lib/newChatStart";
+import { startFolder, startIn, started } from "../lib/newChatStart";
+import { MODELS, startsWith, takesOver, withFresh } from "../lib/gasSaving";
+import { FreshStart, GasSwitch } from "../components/GasSaving";
 import { NO_THUMBS, ownThumb, projectThumb, type ChatThumbs } from "../lib/chatThumbs";
 import { ChatReader, ChatSearch, ChatSearchButton } from "../components/ChatSearch";
 import { listedChat, type SearchChat, type SearchHit } from "../lib/chatSearchCore";
@@ -424,7 +426,7 @@ const PAGE = 400;
  * it. A chat left at its end isn't in here: it opens at the end again. */
 const places = new Map<string, { n: number; into: number; limit: number }>();
 
-function ChatPane({ shared = true, c, voiceAllowed, onMoved, onTerminal, inject, jump, onJumped }: { shared?: boolean; c: ChatSession; voiceAllowed?: boolean; onMoved: (r: SentResult) => void; onTerminal: () => void; inject?: { text: string; n: number }; jump?: Jump; onJumped?: () => void }) {
+function ChatPane({ shared = true, c, voiceAllowed, onMoved, onTerminal, onFresh, inject, jump, onJumped }: { shared?: boolean; c: ChatSession; voiceAllowed?: boolean; onMoved: (r: SentResult) => void; onTerminal: () => void; onFresh?: (prompt: string) => void; inject?: { text: string; n: number }; jump?: Jump; onJumped?: () => void }) {
   const [msgs, setMsgs] = useState<ClaudeMessage[] | null>(null);
   // How many earlier messages were not read.
   const [base, setBase] = useState(0);
@@ -714,6 +716,7 @@ function ChatPane({ shared = true, c, voiceAllowed, onMoved, onTerminal, inject,
           <button className="text-gold" disabled={moving} onClick={()=>{setTarget(own);setLevel(c.effort ?? "");}}>Cancel</button>
         </div>}
       </div>}
+      {personal && onFresh && !blocked && <FreshStart key={c.id} c={c} msgs={msgs} working={working} free={!pending.length && !changing && !planner.enabled} ask={queue} go={onFresh} />}
       <div className="relative flex-1 min-h-0">
       <div ref={scroller} onScroll={onScroll} className="absolute inset-0 overflow-y-auto">
         <div ref={content} className="max-w-3xl mx-auto px-6 py-5 space-y-4">
@@ -903,7 +906,10 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string, sha
   useEffect(started, []);
   useEffect(() => void api.homeDir().then((h) => setCwd((c) => c || h)), []);
   const profile = useCodexProfile();
-  const [effort, setEffort] = useState("");
+  const gas = useStore((s) => s.gasSaving);
+  // null = not picked by hand, so gas saving may choose.
+  const [pickedEffort, setEffort] = useState<string | null>(null);
+  const [pickedModel, setPickedModel] = useState<string | null>(null);
   const [engine, setEngine] = useState(() => localStorage.getItem("chat.engine") === "codex" ? "codex" : "claude");
   const [keepName, saveName] = useDraft("new-chat:name");
   const [reviewName, editName] = useState("Dot review");
@@ -920,16 +926,20 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string, sha
   }, [review, local]);
   const att = useAttachments(review ? "dot-review" : "new-chat");
   // The model this chat will run on: Claude Code's setting for this folder (it can differ per folder).
-  const [model, setModel] = useState<{ model: string; source: string } | null>(null);
+  // undefined = being looked up, null = not known.
+  const [model, setModel] = useState<{ model: string; source: string } | null | undefined>(undefined);
   useEffect(() => {
     let alive = true;
     if (engine !== "claude") return;
+    setModel(undefined);
     const t = setTimeout(() => void api.chatsDefaultModel(cwd.trim()).then((m) => alive && setModel(m)).catch(() => alive && setModel(null)), 250);
     return () => {
       alive = false;
       clearTimeout(t);
     };
   }, [cwd, engine]);
+  const { model: runs } = startsWith(gas && model !== undefined, engine, model?.model ?? "", pickedModel, null);
+  const { effort } = startsWith(gas, engine, "", null, pickedEffort);
   const planner = usePlanner(review ? "review-plan" : "new-chat", {
     target: { cwd: cwd.trim(), engine, account: engine === "codex" ? String(profile) : "" },
     blocked: busy || att.busy,
@@ -943,9 +953,15 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string, sha
     if (!approved && planner.intercept(text)) return;
     setBusy(true);
     try {
+      // Started before the folder's own model was known: look first, so it runs on what the menu would show.
+      const usual = model !== undefined || engine !== "claude" ? model : await api.chatsDefaultModel(cwd.trim()).catch(() => null);
+      const { model: runs } = startsWith(gas, engine, usual?.model ?? "", pickedModel, pickedEffort);
       const auto = (original?.trim() || prompt.trim() || baseName(att.files[0] ?? "")).split("\n")[0].slice(0, 48).trim();
       const title = name.trim() || auto;
-      const id = await api.chatsNew(cwd.trim(), title, text, engine, profile, effort);
+      const id = await api.chatsNew(cwd.trim(), title, text, engine, profile, effort, runs);
+      // A chat that takes over a long one gets its star.
+      const from = takesOver(original ?? prompt);
+      if (from) useStore.getState().set({ starredChats: carryStar(useStore.getState().starredChats, from, { id, session_id: "" }) });
       if (approved) composer.move(review ? "review-plan" : "new-chat", id);
       composer.remember(id, original ?? prompt);
       if (!original || original === attachBlock(prompt, att.files)) {
@@ -981,7 +997,7 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string, sha
         {review ? <p className="text-gold">Review this email and choose the local assistant. Starting the chat will share the text below with that assistant.</p> : <DotChoices select={setDotSlot} disabled={busy} />}
         <div className="grid grid-cols-2 gap-2" role="group" aria-label="Assistant">
           {["Claude", "Codex"].map(label => <button key={label} aria-pressed={engine === label.toLowerCase()}
-            onClick={() => {setEngine(label.toLowerCase()); setEffort("");}}
+            onClick={() => {setEngine(label.toLowerCase()); setEffort(null);}}
             className={clsx("rounded-xl py-3 font-medium border", engine === label.toLowerCase() ? "border-gold bg-gold/10 text-gold" : "border-line text-dim hover:text-moon")}>{label}</button>)}
         </div>
         <div className="flex flex-wrap gap-3">
@@ -1007,11 +1023,14 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string, sha
           className="w-full px-3.5 py-3 rounded-xl bg-night border border-line focus:outline-none focus:border-gold resize-none text-[14.5px]"
         />
         <AttachBar files={att.files} busy={att.busy} onRemove={att.remove} />
-        {engine === "claude" && model && (
-          <p className="flex items-center gap-2 text-[13px]" title={model.source ? `Set by ${model.source}` : "No model is set in Claude Code's settings for this folder"}>
+        {engine === "claude" && (
+          <p className="flex items-center gap-2 text-[13px]" title={model?.source ? `Set by ${model.source}` : "No model is set in Claude Code's settings for this folder"}>
             <span className="text-faint">Model</span>
-            <span className="px-2 h-6 inline-flex items-center rounded-md bg-raise text-moon font-medium">{modelLabel(model.model) || "Claude Code's default"}</span>
-            <span className="text-faint">{model.model ? "from your Claude Code settings" : "nothing is set for this folder"}</span>
+            <select aria-label="Model" disabled={busy} value={runs} onChange={(e) => setPickedModel(e.target.value)} className="h-8 px-2 bg-night border border-line rounded-lg text-moon">
+              <option value="">{modelLabel(model?.model ?? "") || "Claude Code's default"}</option>
+              {MODELS.map((m) => <option key={m} value={m}>{m[0].toUpperCase() + m.slice(1)}, newest</option>)}
+            </select>
+            <span className="text-faint">{runs ? (pickedModel === null ? "gas saving picked this" : "for this chat only") : model === undefined ? "looking…" : model?.model ? "from your Claude Code settings" : "nothing is set for this folder"}</span>
           </p>
         )}
         <div className="flex flex-wrap items-center gap-2">
@@ -1031,6 +1050,8 @@ function NewChat({ review, onDone }: { review?: string; onDone: (id: string, sha
             {busy ? "Starting…" : planner.enabled ? "Make plan" : "Start chat"}
           </button>
         </div>
+        {!review && <GasSwitch className="pt-1" />}
+        {!review && gas && <p className="text-[12.5px] text-dim">A small job? <button className="text-gold hover:underline underline-offset-2" onClick={() => setLocal(true)}>Start it on a local model</button>: that uses none of your limits.</p>}
         {!review && <ShareNew chosen={friends} onChange={setFriends} busy={busy} />}
         </>}
       </div>
@@ -1244,6 +1265,24 @@ export function ChatsView() {
       .shares()
       .then((l) => setMyShares((l ?? []).filter((s) => s.kind === "chat" && s.chat)))
       .catch(() => {});
+  // What New chat was filled in with last, to tell it from your own words.
+  const filled = useRef({ prompt: "", name: "" });
+  /** New chat, filled in to go on with a long chat's work. What was already typed there is kept below it. */
+  function openFresh(c: ChatSession, prompt: string) {
+    putDraft("new-chat", { text: withFresh(prompt, draftOf("new-chat")?.text ?? "", filled.current.prompt) });
+    const name = draftOf("new-chat:name")?.text.trim() ?? "";
+    if (!name || name === filled.current.name) putDraft("new-chat:name", { text: c.name });
+    filled.current = { prompt, name: c.name };
+    localStorage.setItem("chat.engine", isCodex(c) ? "codex" : "claude");
+    startIn(c.cwd);
+    setFinding(false);
+    setSel(null);
+    setPane(null);
+    setCrewSel(null);
+    setRenaming(null);
+    setNewOpen(true);
+  }
+
   /** Shares a chat just started from New chat with the friends picked there, from its first message on. */
   async function shareNew(id: string, { peers, title }: NewShare) {
     try {
@@ -1289,6 +1328,19 @@ export function ChatsView() {
         setJoinedLinks((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
       })
       .catch(() => {});
+  // Which chats friends can read is known: until then none is taken for yours alone.
+  const [sharesKnown, setSharesKnown] = useState(false);
+  async function lookShares() {
+    try {
+      if ((await crew.status())?.enabled) {
+        await crew.shares(); // fails while Crew is still starting
+        await Promise.all([reloadShares(), reloadLinks()]);
+      }
+      setSharesKnown(true);
+    } catch {
+      // Looked at again in 20 seconds.
+    }
+  }
   const [joinFor, setJoinFor] = useState<{ room: PartnerRoom; title: string } | null>(null);
   useEffect(() => {
     let alive = true;
@@ -1306,7 +1358,8 @@ export function ChatsView() {
       });
     look();
     void reloadLinks();
-    const t = setInterval(() => (look(), void reloadLinks()), 20000);
+    void lookShares();
+    const t = setInterval(() => (look(), void reloadLinks(), void lookShares()), 20000);
     return () => {
       alive = false;
       clearInterval(t);
@@ -2076,7 +2129,7 @@ export function ChatsView() {
             onPick={(s) => split.setPane(i, s)}
             onFocus={(c) => (select(c.id), showMode(c.id, "chat"))}
             renderChat={(c) => isLocal(c) ? <LocalPane key={c.id} id={c.id} voice={sel === c.id ? LocalVoice : undefined}/> : (
-              <ChatPane shared={!!shareOf(c) || joinedLinks.some(j => j.chat === c.id || (!!c.session_id && j.session === c.session_id))} key={c.id} c={c} voiceAllowed={sel === c.id && !shareOf(c) && !joinedLinks.some(j => j.chat === c.id || (!!j.session && j.session === c.session_id))} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} />
+              <ChatPane shared={!!shareOf(c) || joinedLinks.some(j => j.chat === c.id || (!!c.session_id && j.session === c.session_id))} key={c.id} c={c} voiceAllowed={sel === c.id && !shareOf(c) && !joinedLinks.some(j => j.chat === c.id || (!!j.session && j.session === c.session_id))} onMoved={(r) => moved(c.id, r)} onTerminal={() => (select(c.id), showMode(c.id, "term"))} onFresh={sharesKnown ? (prompt) => openFresh(c, prompt) : undefined} />
             )}
             renderNotes={() => <NotesView embedded />}
             className="flex-1"
@@ -2213,7 +2266,7 @@ export function ChatsView() {
           })}
           {newOpen && <NewChat onDone={(id, share) => (void refresh().then(() => select(id)), share && void shareNew(id, share))} />}
           {!newOpen && cur && curMode === "chat" && (isLocal(cur) ? <LocalPane key={cur.id} id={cur.id} voice={LocalVoice}/> :
-            <ChatPane shared={!!curShare || !!curJoined} key={cur.id} c={cur} voiceAllowed={sel === cur.id && !shareOf(cur) && !joinedLinks.some(j => j.chat === cur.id || (!!j.session && j.session === cur.session_id))} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} inject={injectHere} jump={jump?.id === cur.id ? jump : undefined} onJumped={() => setJump(null)} />
+            <ChatPane shared={!!curShare || !!curJoined} key={cur.id} c={cur} voiceAllowed={sel === cur.id && !shareOf(cur) && !joinedLinks.some(j => j.chat === cur.id || (!!j.session && j.session === cur.session_id))} onMoved={(r) => moved(cur.id, r)} onTerminal={() => showMode(cur.id, "term")} onFresh={sharesKnown ? (prompt) => openFresh(cur, prompt) : undefined} inject={injectHere} jump={jump?.id === cur.id ? jump : undefined} onJumped={() => setJump(null)} />
           )}
           {!newOpen && cur && curNote && <p className="p-6 text-dim text-[13.5px] max-w-lg">{curNote}</p>}
           {!newOpen && !cur && crewSel && (
