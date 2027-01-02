@@ -11,6 +11,12 @@ export interface NewsItem {
 
 export const NEWS: NewsItem[] = [
   {
+    id: "phone-view-only",
+    date: "2027-01-02",
+    title: "A phone that can only look",
+    text: "In Settings, Phone remote, each paired phone has a View only switch. It can then read your chats, notes, tools and meters, but not send, start, stop or change anything, at home or away.",
+  },
+  {
     id: "codex-app-chats",
     date: "2027-01-02",
     title: "Read your chats from the Codex app",

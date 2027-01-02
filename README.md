@@ -204,6 +204,8 @@ Use the full path of `pythonw.exe` if it isn't on PATH. Then run `powershell -Ex
 
 **Phone remote (home Wi-Fi).** Settings > Phone remote > switch it on, then Pair a phone. If your network is set to Public, run `scripts\allow-remote-firewall.ps1` as administrator once (it opens port 3622 to your local network only).
 
+**View only.** Each paired phone has a *View only* switch in the same card. Such a phone reads chats, notes, tools, sound and meters, and Hangar refuses everything else it asks for: sending, starting, stopping, closing, the Terminal, tool pages, sound changes and Lock PC. It counts at once, at home and away.
+
 **Away from home.** In the same card, switch on *Away from home*, then press *Pair a phone* and scan the QR code with the phone's camera. The phone opens Hangar's phone link page (a static page in this repo's `docs/phone`, served by GitHub Pages), which connects to your PC over an encrypted [iroh](https://iroh.computer) link and pairs in one go. Add it to the Home Screen to keep it. Nothing opens on your router, and there is no account to set up.
 - The QR code carries your PC's key and a link secret. They stay on the phone; the website never sees them (they're after the `#` in the address). The phone still needs its own pairing token for every request, exactly as at home.
 - Traffic goes directly between phone and PC when the networks allow it, otherwise through a public relay that only passes encrypted data along. Pages load more slowly than at home on the first visit; after that they're cached on the phone.

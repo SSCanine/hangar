@@ -300,6 +300,7 @@ export const api = {
   duetFind: (): Promise<SearchChat[]> => (inTauri ? invoke("chat_search_duet") : Promise.resolve(mockDuetChats())),
   remoteAway: (on: boolean): Promise<RemoteStatus> => invoke("remote_away", { on }),
   remoteAwayReset: (): Promise<RemoteStatus> => invoke("remote_away_reset"),
+  remoteViewOnly: (id: string, on: boolean): Promise<RemoteStatus> => invoke("remote_view_only", { id, on }),
   remoteRevoke: (id: string): Promise<RemoteStatus> => invoke("remote_revoke", { id }),
   ptyOpen: (key: string, program: string, args: string[], cwd: string, cols: number, rows: number): Promise<boolean> =>
     inTauri ? invoke("pty_open", { key, program, args, cwd, cols, rows }) : Promise.resolve(false),

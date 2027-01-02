@@ -358,6 +358,7 @@ pub fn run() {
             remote::remote_pair,
             remote::remote_pair_cancel,
             remote::remote_revoke,
+            remote::remote_view_only,
             remote::remote_away,
             remote::remote_away_reset,
             handoffs::handoffs_sources,

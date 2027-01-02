@@ -256,6 +256,8 @@ export interface RemoteDevice {
   created: number;
   last_seen: number;
   last_ip: string;
+  /** It can look but not change anything. */
+  view_only: boolean;
 }
 
 export interface RemotePairing {

@@ -62,6 +62,9 @@ struct Device {
     last_seen: i64,
     #[serde(default)]
     last_ip: String,
+    /// It may look but not change anything (see `view_only_may`).
+    #[serde(default)]
+    view_only: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -184,8 +187,9 @@ impl Ctx {
         Ok(out)
     }
 
-    /// The paired device a token belongs to; notes when and from where it was last seen.
-    fn device_for(&self, token: &str, seen_from: &str) -> Option<String> {
+    /// The paired device a token belongs to and whether it is view only; notes when and from where it
+    /// was last seen.
+    fn device_for(&self, token: &str, seen_from: &str) -> Option<(String, bool)> {
         let hash = hash(token);
         let c = self.load();
         let d = c.devices.iter().find(|d| d.hash == hash)?;
@@ -205,7 +209,12 @@ impl Ctx {
                 }
             });
         }
-        Some(d.id.clone())
+        Some((d.id.clone(), d.view_only))
+    }
+
+    /// Still paired, and not view only.
+    fn in_control(&self, device: &str) -> bool {
+        self.load().devices.iter().any(|d| d.id == device && !d.view_only)
     }
 
     fn logs(&self) -> PathBuf {
@@ -332,6 +341,32 @@ fn to_json<T: Serialize>(v: T) -> Value {
 #[derive(Clone)]
 struct DeviceId(String);
 
+/// What a view-only phone may ask for. Everything else under /api/ and every tool page is refused, so
+/// a new route is closed to it until someone puts it here. Reading only: nothing on this list may change
+/// anything on the PC. (Watching the Terminal isn't on it: that attaches a console and sets its size.)
+const VIEW_ONLY_READS: [&str; 10] = [
+    "/api/me",
+    "/api/overview",
+    "/api/tools",
+    "/api/chats",
+    "/api/chat",
+    "/api/chat/file",
+    "/api/chat/thumb",
+    "/api/sound",
+    "/api/pc/lock",
+    "/api/notes",
+];
+
+/// The path is compared as it came in: one written in another way is refused.
+fn view_only_may(method: &Method, path: &str) -> bool {
+    matches!(*method, Method::GET | Method::HEAD) && VIEW_ONLY_READS.contains(&path)
+}
+
+fn view_only_refusal() -> Response {
+    let text = "This phone is view only. To change that, open Hangar on the PC: Settings > Phone remote.";
+    (StatusCode::FORBIDDEN, Json(json!({ "error": text, "view_only": true }))).into_response()
+}
+
 fn bearer(headers: &HeaderMap) -> String {
     headers
         .get(header::AUTHORIZATION)
@@ -365,7 +400,8 @@ async fn gate(State(ctx): State<Arc<Ctx>>, ConnectInfo(addr): ConnectInfo<Socket
         // The cookie never counts here: only a Bearer token opens the API.
         let token = bearer(req.headers());
         match (!token.is_empty()).then(|| ctx.device_for(&token, &seen_from)).flatten() {
-            Some(id) => {
+            Some((_, true)) if !view_only_may(req.method(), &path) => return view_only_refusal(),
+            Some((id, _)) => {
                 req.extensions_mut().insert(DeviceId(id));
             }
             None => return not_paired(&ctx),
@@ -378,16 +414,15 @@ async fn gate(State(ctx): State<Arc<Ctx>>, ConnectInfo(addr): ConnectInfo<Socket
             None => toolproxy::cookie_value(req.headers(), toolproxy::TOOL_COOKIE).and_then(|c| {
                 let (dev, left) = ctx.tools.check(&c, Instant::now())?;
                 // The device must still be paired; an unpaired phone's cookie is dead.
-                if ctx.load().devices.iter().any(|d| d.id == dev) {
-                    cookie_auth = Some((c, left));
-                    Some(dev)
-                } else {
-                    None
-                }
+                let view_only = ctx.load().devices.iter().find(|d| d.id == dev)?.view_only;
+                cookie_auth = Some((c, left));
+                Some((dev, view_only))
             }),
         };
         match id {
-            Some(id) => {
+            // A tool's page can change whatever the tool can, and opening it may start the tool.
+            Some((_, true)) => return view_only_refusal(),
+            Some((id, _)) => {
                 req.extensions_mut().insert(DeviceId(id));
             }
             None => {
@@ -557,6 +592,7 @@ async fn pair(State(ctx): State<Arc<Ctx>>, Json(b): Json<PairBody>) -> ApiResult
         created: now_ms(),
         last_seen: now_ms(),
         last_ip: String::new(),
+        view_only: false,
     };
     let id = device.id.clone();
     ctx.edit(|c| c.devices.push(device))?;
@@ -568,12 +604,12 @@ async fn me(State(ctx): State<Arc<Ctx>>, headers: HeaderMap) -> ApiResult {
     let h = hash(token.trim());
     let c = ctx.load();
     let d = c.devices.iter().find(|d| d.hash == h);
-    Ok(Json(json!({ "device": d.map(|d| d.id.clone()), "name": d.map(|d| d.name.clone()) })))
+    Ok(Json(json!({ "device": d.map(|d| d.id.clone()), "name": d.map(|d| d.name.clone()), "view_only": d.is_some_and(|d| d.view_only) })))
 }
 
 // ---------- Overview ----------
 
-async fn overview(State(ctx): State<Arc<Ctx>>) -> ApiResult {
+async fn overview(State(ctx): State<Arc<Ctx>>, Extension(DeviceId(device)): Extension<DeviceId>) -> ApiResult {
     let (sys, gpu) = tokio::join!(system::sys_stats(), system::gpu_stats());
     let inbox_text = std::fs::read(ctx.dir.join("inbox.jsonl")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let mut recent = inbox::parse_lines(&inbox_text, 25);
@@ -600,6 +636,7 @@ async fn overview(State(ctx): State<Arc<Ctx>>) -> ApiResult {
         "home": chats::start_dir(),
         "open_tools": ctx.registry().ok().map(|r| open_tools(&r)).unwrap_or_default(),
         "page": page_build().1,
+        "view_only": !ctx.in_control(&device),
     })))
 }
 
@@ -1024,7 +1061,7 @@ impl Drop for Leave {
 /// Opens a chat's terminal for the phone and streams it as server-sent events:
 /// `hello` {shared, cols, rows}, `replay` and `data` (base64 console output), `size` (the PC
 /// window resized it), `exit`. Only `claude attach` of a background session Hangar lists, never a shell.
-async fn term_stream(Query(q): Query<TermQuery>) -> Result<Response, ApiErr> {
+async fn term_stream(State(ctx): State<Arc<Ctx>>, Extension(DeviceId(device)): Extension<DeviceId>, Query(q): Query<TermQuery>) -> Result<Response, ApiErr> {
     let c = listed_background(&q.id).await?;
     let (id, cwd) = (q.id.clone(), c.cwd.clone());
     let (cols, rows) = (if q.cols == 0 { 50 } else { q.cols.min(400) }, if q.rows == 0 { 24 } else { q.rows.min(200) });
@@ -1040,7 +1077,9 @@ async fn term_stream(Query(q): Query<TermQuery>) -> Result<Response, ApiErr> {
     let mut tick = tokio::time::interval(Duration::from_secs(15));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let state = (first.into_iter(), view.rx, leave, tick, false);
-    let stream = futures_util::stream::unfold(state, move |(mut first, mut rx, leave, mut tick, done)| async move {
+    // Unpaired or made view only while the Terminal is open: the stream ends with the next tick.
+    let allowed = Arc::new(move || ctx.in_control(&device));
+    let stream = futures_util::stream::unfold(state, move |(mut first, mut rx, leave, mut tick, done)| { let allowed = allowed.clone(); async move {
         if done {
             return None;
         }
@@ -1058,10 +1097,15 @@ async fn term_stream(Query(q): Query<TermQuery>) -> Result<Response, ApiErr> {
                     return Some((Ok(frame), (first, rx, leave, tick, end)));
                 }
                 // Keeps iOS from dropping a quiet stream, and notices a phone that left.
-                _ = tick.tick() => return Some((Ok(Bytes::from_static(b": k\n\n")), (first, rx, leave, tick, false))),
+                _ = tick.tick() => {
+                    if !allowed() {
+                        return Some((Ok(sse("exit", "")), (first, rx, leave, tick, true)));
+                    }
+                    return Some((Ok(Bytes::from_static(b": k\n\n")), (first, rx, leave, tick, false)));
+                }
             }
         }
-    });
+    } });
     let mut res = Response::new(Body::from_stream(stream));
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
     res.headers_mut().insert("x-accel-buffering", HeaderValue::from_static("no"));
@@ -1498,6 +1542,7 @@ pub struct DeviceView {
     created: i64,
     last_seen: i64,
     last_ip: String,
+    view_only: bool,
 }
 
 #[derive(Serialize)]
@@ -1577,6 +1622,7 @@ fn view(st: &RemoteState) -> RemoteView {
                 created: d.created,
                 last_seen: d.last_seen,
                 last_ip: d.last_ip,
+                view_only: d.view_only,
             })
             .collect(),
         error: st.ctx.read().err().unwrap_or_else(|| st.error.lock().unwrap_or_else(|e| e.into_inner()).clone()),
@@ -1643,6 +1689,21 @@ pub fn remote_away_reset(st: tauri::State<'_, RemoteState>) -> Result<RemoteView
     let link = st.link().ok_or("Away from home is off.")?;
     link.reset().map_err(|e| e.to_string())?;
     Ok(view(&st))
+}
+
+/// Lets one phone only look, or gives it control back. Counts from its next request.
+#[tauri::command]
+pub fn remote_view_only(st: tauri::State<'_, RemoteState>, id: String, on: bool) -> Result<RemoteView, String> {
+    set_view_only(&st.ctx, &id, on)?;
+    Ok(view(&st))
+}
+
+fn set_view_only(ctx: &Ctx, id: &str, on: bool) -> Result<(), String> {
+    let found = ctx.edit(|c| c.devices.iter_mut().find(|d| d.id == id).map(|d| d.view_only = on).is_some())?;
+    if on {
+        ctx.tools.drop_device(id);
+    }
+    found.then_some(()).ok_or_else(|| "That phone isn't paired anymore.".into())
 }
 
 /// Unpairs one device; its token stops working on its next request.
@@ -1912,6 +1973,84 @@ mod tests {
         assert_eq!(send(json!({})).await.unwrap().json::<Value>().await.unwrap(), json!({"locked":true}));
         assert_eq!(pc().locks, 1);
         let _ = std::fs::remove_dir_all(&ctx.dir);
+    }
+
+    /// Every route in `router`, read from this file, so a route added later is in the test by itself.
+    fn all_routes() -> Vec<String> {
+        let source = include_str!("remote.rs").replace("\r\n", "\n");
+        let body = source.split("pub fn router(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        let found: Vec<String> = body.split(".route(\"").skip(1).map(|r| r.split('"').next().unwrap().to_string()).collect();
+        assert_eq!(found.len(), body.matches(".route(").count(), "every route is written as .route(\"/path\"");
+        assert!(found.len() > 30 && !body.contains(".nest") && !body.contains(".merge"));
+        found
+    }
+
+    /// A view-only phone gets the reads on the list and is refused everything else, at home and over
+    /// the phone link, with its token and with a tool cookie from before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_view_only_phone_changes_nothing_on_any_route() {
+        let ctx = test_ctx("viewonly");
+        let token = pair_test_device(&ctx, "p1");
+        let base = serve_test(ctx.clone()).await;
+        let c = test_client();
+        let cookie = mint_cookie(&c, &base, &token).await;
+        set_view_only(&ctx, "p1", true).unwrap();
+        // Made after the switch, as if it slipped through at the same moment.
+        let late = format!("{}={}", toolproxy::TOOL_COOKIE, ctx.tools.mint("p1", Instant::now()));
+
+        let (mut open, mut refused) = (Vec::new(), 0);
+        for route in all_routes() {
+            let path = route.replace("{id}", "x1").replace("{action}", "start").replace("{file}", "xterm.js").replace("{*rest}", "x1/");
+            if !(path.starts_with("/api/") && path != "/api/pair" || path.starts_with("/t/")) {
+                continue; // the page itself, its files and pairing: no token, nothing of yours
+            }
+            for method in [Method::GET, Method::HEAD, Method::POST, Method::PUT, Method::PATCH, Method::DELETE, Method::OPTIONS] {
+                if view_only_may(&method, &path) {
+                    open.push(format!("{method} {path}"));
+                    continue;
+                }
+                for away in [false, true] {
+                    let mut r = c.request(method.clone(), format!("{base}{path}")).header("Authorization", bearer_of(&token)).header("content-type", "application/json").body("{}");
+                    if away {
+                        r = r.header(crew::phone::VIA_HEADER, "1");
+                    }
+                    let r = r.send().await.unwrap();
+                    assert_eq!(r.status(), 403, "{method} {path}");
+                    if method != Method::HEAD {
+                        assert_eq!(r.json::<Value>().await.unwrap()["view_only"], true, "{method} {path}");
+                    }
+                    refused += 1;
+                }
+            }
+        }
+        // Written out again on purpose: opening one more to view-only phones takes a decision in two places.
+        let reads = ["/api/me", "/api/overview", "/api/tools", "/api/chats", "/api/chat", "/api/chat/file", "/api/chat/thumb", "/api/sound", "/api/pc/lock", "/api/notes"];
+        open.sort();
+        let mut want: Vec<String> = reads.iter().flat_map(|p| [format!("GET {p}"), format!("HEAD {p}")]).collect();
+        want.sort();
+        assert_eq!(open, want);
+        assert!(refused > 300, "{refused}");
+
+        // Other ways to write a path get nowhere.
+        for path in ["/api/me/", "//api/me", "/api//me", "/api/%6de", "/API/me", "/api/notes/../me", "/api/chat/thumb/x"] {
+            assert!(!view_only_may(&Method::GET, path), "{path}");
+        }
+        assert_eq!(c.get(format!("{base}/t/x1/")).header("Cookie", cookie).send().await.unwrap().status(), 401, "signed out of tool pages");
+        assert_eq!(c.get(format!("{base}/t/x1/")).header("Cookie", late).send().await.unwrap().status(), 403);
+
+        let me = || async { c.get(format!("{base}/api/me")).header("Authorization", bearer_of(&token)).send().await.unwrap().json::<Value>().await.unwrap()["view_only"].clone() };
+        assert_eq!(me().await, true);
+        set_view_only(&ctx, "p1", false).unwrap();
+        assert_eq!(me().await, false);
+        assert_eq!(c.post(format!("{base}/api/tool-session")).header("Authorization", bearer_of(&token)).send().await.unwrap().status(), 200);
+        assert!(set_view_only(&ctx, "nobody", true).is_err());
+        let _ = std::fs::remove_dir_all(&ctx.dir);
+    }
+
+    #[test]
+    fn phones_paired_before_view_only_keep_control() {
+        let d: Device = serde_json::from_str(r#"{"id":"a","name":"Phone","hash":"h","created":1,"last_seen":1}"#).unwrap();
+        assert!(!d.view_only);
     }
 
     fn write_test_registry(dir: &std::path::Path, tools: Value) -> PathBuf {
